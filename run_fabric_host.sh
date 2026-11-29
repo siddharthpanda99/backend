@@ -15,6 +15,9 @@
 #                                + editable common_lib --no-deps)
 #   toolchains/image/.venv     — native image worker venv (torch+diffusers):
 #                                torch 2.6+cu124, torchvision, editable common_lib
+#   toolchains/three-d/.venv   — native 3D worker venv (mesh IO, rembg/onnx,
+#                                opencv; NO torch — the GPU stages reuse the
+#                                ComfyUI interpreter declared in pipeline.yaml)
 #   toolchains/{ace-step,cosyvoice,fish-speech,seed-vc,stable-audio}/.venv
 #                             — created/empty; deps are NOT auto-installed unless
 #                               --install-toolchains is passed (audio stacks are
@@ -148,6 +151,9 @@ IMAGE_MARKER="$IMAGE_VENV/.fabric-image-synced"
 SDCLI_MARKER="$IMAGE_SDCLI_VENV/.fabric-image-sdcli-synced"
 SDCLI_VENV_DIR="$IMAGE_SDCLI_VENV/.venv"
 SDCLI_PY="$SDCLI_VENV_DIR/bin/python"
+THREE_D_VENV="$TOOLCHAINS_ROOT/three-d"
+THREE_D_PY="$THREE_D_VENV/.venv/bin/python"
+THREE_D_MARKER="$THREE_D_VENV/.fabric-three-d-synced"
 
 echo "!!! FABRIC ONE-SHOT START (host mode) !!!"
 echo "Toolchains:    $TOOLCHAINS_ROOT"
@@ -181,6 +187,19 @@ status_report() {
     echo "  Hardlinks only work same-filesystem; everything here lives on /."
     echo "  Space hogs to watch: 'uv cache prune' (drops unreferenced wheels; safe),"
     echo "  and per-toolchain torch versions that differ from 2.6.0+cu124."
+    # Duplicate-dependency audit: same-version wheels are hardlinked for free, so
+    # the only real waste is two venvs stuck on *different* builds of the same
+    # CUDA stack (each costs its own ~5 GB) or on a pre-existing system python.
+    local dedup="$MONOREPO/scripts/venv_dedup_report.py"
+    if [[ -f "$dedup" ]]; then
+        echo ""
+        if command -v python3 >/dev/null 2>&1; then
+            python3 "$dedup" 2>/dev/null | sed -n '/torch builds per CUDA family/,$p'
+        else
+            echo "  (venv_dedup_report.py needs python3 on PATH)"
+        fi
+    fi
+    echo ""
 }
 
 if [[ "$STATUS" -eq 1 ]]; then
@@ -195,7 +214,7 @@ cleanup() {
 trap cleanup SIGINT SIGTERM EXIT
 
 # ── [1/7] Terminate stale fabric processes ────────────────────────────────────
-echo "[1/7] Terminating stale fabric processes on port $PORT..."
+echo "[1/8] Terminating stale fabric processes on port $PORT..."
 if command -v fuser >/dev/null 2>&1; then
     fuser -k "${PORT}/tcp" 2>/dev/null || true
 fi
@@ -210,9 +229,9 @@ venv_python() { printf '%s/bin/python' "$1/.venv"; }
 # ── [2/7] Control-plane venv (toolchains/fabric) ───────────────────────────────
 FABRIC_PY="$(venv_python "$FABRIC_VENV")"
 if [[ "$SKIP_INSTALL" -eq 1 ]]; then
-    echo "[2/7] --skip-install: keeping existing venvs"
+    echo "[2/8] --skip-install: keeping existing venvs"
 else
-    echo "[2/7] Provisioning control-plane venv: $FABRIC_VENV"
+    echo "[2/8] Provisioning control-plane venv: $FABRIC_VENV"
     if ! have_uv; then
         echo "WARNING: 'uv' not found — cannot provision venvs." >&2
     else
@@ -243,9 +262,9 @@ echo "        control plane OK: $FABRIC_PY"
 # ── [3/7] GGUF/Vulkan image worker venv (toolchains/image-sdcli) ───────────────
 SDCLI_PY="$SDCLI_VENV_DIR/bin/python"
 if [[ "$SKIP_INSTALL" -eq 1 ]]; then
-    echo "[3/7] --skip-install: keeping existing image-sdcli venv"
+    echo "[3/8] --skip-install: keeping existing image-sdcli venv"
 else
-    echo "[3/7] Provisioning GGUF/Vulkan image worker venv: $IMAGE_SDCLI_VENV"
+    echo "[3/8] Provisioning GGUF/Vulkan image worker venv: $IMAGE_SDCLI_VENV"
     if ! have_uv; then
         echo "WARNING: 'uv' not found — cannot provision image-sdcli venv." >&2
     else
@@ -280,13 +299,13 @@ if ! ("$SDCLI_PY" -c "import common_lib.nexus_workers.image_gen" 2>/tmp/fabric_s
 fi
 echo "        image-sdcli worker OK: $SDCLI_PY"
 
-# ── [4/7] Image worker venv (toolchains/image) ─────────────────────────────────
+# ── [4/8] Image worker venv (toolchains/image) ─────────────────────────────────
 IMAGE_PY="$(venv_python "$IMAGE_VENV")"
 mkdir -p "$IMAGE_VENV"
 if [[ "$SKIP_INSTALL" -eq 1 ]]; then
-    echo "[4/7] --skip-install: keeping existing image venv"
+    echo "[4/8] --skip-install: keeping existing image venv"
 else
-    echo "[4/7] Provisioning image worker venv: $IMAGE_VENV"
+    echo "[4/8] Provisioning image worker venv: $IMAGE_VENV"
     if ! have_uv; then
         echo "WARNING: 'uv' not found — cannot provision image venv." >&2
     else
@@ -321,7 +340,52 @@ if ! ("$IMAGE_PY" -c "import common_lib.nexus_workers.image_gen" 2>/tmp/fabric_i
 fi
 echo "        image worker OK: $IMAGE_PY"
 
-# ── [5/7] Audio toolchain venvs (report; provision only on --install-toolchains) ─
+# ── [5/8] 3D toolchain venv (toolchains/three-d) ───────────────────────────────
+# One isolated venv per modality, exactly like toolchains/image. This one stays
+# torch-free on purpose: torch + the CUDA runtime is ~4.8 GB and uv holds no
+# unpacked cu12x wheels to hardlink from, so a second torch venv would cost a
+# full re-download on a disk that is already 98% full. The 3D GPU stages resolve
+# to the ComfyUI interpreter instead (pipeline.yaml: python: "comfyui").
+mkdir -p "$THREE_D_VENV"
+if [[ "$SKIP_INSTALL" -eq 1 ]]; then
+    echo "[5/8] --skip-install: keeping existing three-d venv"
+else
+    echo "[5/8] Provisioning 3D worker venv: $THREE_D_VENV"
+    if ! have_uv; then
+        echo "WARNING: 'uv' not found — cannot provision three-d venv." >&2
+    else
+        if [[ ! -x "$THREE_D_PY" ]]; then
+            uv venv "$THREE_D_VENV/.venv" --python 3.11 || echo "WARNING: could not create $THREE_D_VENV/.venv" >&2
+        fi
+        if [[ -x "$THREE_D_PY" ]] && { [[ ! -f "$THREE_D_MARKER" ]] || ! "$THREE_D_PY" -c "import trimesh, rembg, cv2, onnxruntime, yaml, common_lib" >/dev/null 2>&1; }; then
+            if [[ -f "$THREE_D_VENV/requirements.txt" ]]; then
+                uv pip install --python "$THREE_D_PY" -r "$THREE_D_VENV/requirements.txt" \
+                    || echo "WARNING: three-d requirements install failed" >&2
+            else
+                echo "WARNING: $THREE_D_VENV/requirements.txt missing — installing the minimum" >&2
+                uv pip install --python "$THREE_D_PY" trimesh rembg onnxruntime \
+                    opencv-python-headless pygltflib fast-simplification numpy pillow PyYAML \
+                    || echo "WARNING: three-d dep install failed" >&2
+            fi
+            uv pip install --python "$THREE_D_PY" --no-deps -e "$COMMON_LIB_PROJECT" \
+                || echo "WARNING: editable common_lib install failed" >&2
+            touch "$THREE_D_MARKER"
+        else
+            echo "        three-d venv already provisioned (marker present, imports OK)"
+        fi
+    fi
+fi
+if [[ ! -x "$THREE_D_PY" ]]; then
+    # Non-fatal: this is not a fabric worker venv and 3D is optional per host.
+    echo "WARNING: 3D toolchain venv missing: $THREE_D_PY (re-run without --skip-install)" >&2
+elif ! ("$THREE_D_PY" -c "import trimesh, rembg, cv2, onnxruntime, yaml" 2>/tmp/fabric_three_d_import_error.log); then
+    echo "WARNING: 3D toolchain is missing imports in $THREE_D_PY:" >&2
+    cat /tmp/fabric_three_d_import_error.log >&2
+else
+    echo "        three-d toolchain OK: $THREE_D_PY"
+fi
+
+# ── [6/8] Audio toolchain venvs (report; provision only on --install-toolchains) ─
 CONSTRAINTS="$TOOLCHAINS_ROOT/constraints.txt"
 cat > "$CONSTRAINTS" <<'EOF'
 # Generated by run_fabric_host.sh — keeps cosyvoice on the SAME wheels as the
@@ -376,7 +440,7 @@ provision_audio_venv() {
 }
 
 if [[ "$INSTALL_TOOLCHAINS" -eq 1 ]]; then
-    echo "[5/7] Provisioning audio toolchain venvs (per-toolchain manifests)..."
+    echo "[6/8] Provisioning audio toolchain venvs (per-toolchain manifests)..."
 
     # cosyvoice: 2 phases — torch from the cu124 index first, then the manifest
     # from PyPI only (no extra index → no tqdm downgrade trap).
@@ -430,7 +494,7 @@ if [[ "$INSTALL_TOOLCHAINS" -eq 1 ]]; then
     #   seed-vc      — no model weights on disk (seed_vc worker would have nothing to run)
     #   stable-audio — no fabric worker adapter exists for stable-audio (venv would be dead code)
 else
-    echo "[5/7] Audio toolchains (report only — pass --install-toolchains to provision):"
+    echo "[6/8] Audio toolchains (report only — pass --install-toolchains to provision):"
     for tc in "${AUDIO_TOOLCHAINS[@]}"; do
         tdir="$TOOLCHAINS_ROOT/$tc"
         if [[ -x "$tdir/.venv/bin/python" ]]; then
@@ -442,7 +506,7 @@ else
 fi
 
 # ── [6/7] GPU sanity (informational) ──────────────────────────────────────────
-echo "[6/7] Checking GPU visibility (informational only)..."
+echo "[7/8] Checking GPU visibility (informational only)..."
 if command -v nvidia-smi >/dev/null 2>&1; then
     nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader || true
 else
@@ -452,15 +516,16 @@ mkdir -p "$NEXUS_LOG_DIR" "$NEXUS_IMAGE_OUTPUT_DIR" "$NEXUS_AUDIO_OUTPUT_DIR"
 
 if [[ "$INSTALL_ONLY" -eq 1 ]]; then
     echo ""
-    echo "[7/7] --install-only: venvs provisioned and imports verified. Not starting the server."
+    echo "[8/8] --install-only: venvs provisioned and imports verified. Not starting the server."
     echo "      fabric control: $FABRIC_PY"
     echo "      image-sdcli:    $SDCLI_PY"
     echo "      image worker:   $IMAGE_PY"
+    echo "      three-d:        $THREE_D_PY"
     exit 0
 fi
 
 # ── [7/7] Start the fabric ─────────────────────────────────────────────────────
-echo "[7/7] Starting Fabric server on $HOST:$PORT..."
+echo "[8/8] Starting Fabric server on $HOST:$PORT..."
 for _ in 1 2 3 4 5 6 7 8 9 10; do
     if command -v ss >/dev/null 2>&1 && ss -tlnH "sport = :$PORT" 2>/dev/null | grep -q .; then
         sleep 1
