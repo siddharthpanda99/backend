@@ -429,6 +429,102 @@ def prune_router_definitions(entries: List[dict]) -> List[dict]:
     return kept
 
 
+# ── Agent Factory (lazy routers) ─────────────────────────────
+def _agent_factory_missions_router():
+    from app.modules.agent_factory.missions.routes import router
+
+    return router
+
+
+def _agent_factory_agents_router():
+    from app.modules.agent_factory.agents.routes import router
+
+    return router
+
+
+def _agent_factory_work_items_router():
+    from app.modules.agent_factory.work_items.routes import router
+
+    return router
+
+
+def _agent_factory_formulas_router():
+    from app.modules.agent_factory.formulas.routes import router
+
+    return router
+
+
+def _agent_factory_convoys_router():
+    from app.modules.agent_factory.convoys.routes import router
+
+    return router
+
+
+def _agent_factory_dispatch_router():
+    from app.modules.agent_factory.dispatch.routes import router
+
+    return router
+
+
+def _agent_factory_communication_router():
+    from app.modules.agent_factory.communication.routes import router
+
+    return router
+
+
+def _agent_factory_supervision_router():
+    from app.modules.agent_factory.supervision.routes import router
+
+    return router
+
+
+def _agent_factory_refinery_router():
+    from app.modules.agent_factory.refinery.routes import router
+
+    return router
+
+
+def _agent_factory_packs_router():
+    from app.modules.agent_factory.packs.routes import router
+
+    return router
+
+
+def _agent_factory_reconciliation_router():
+    from app.modules.agent_factory.reconciliation.routes import router
+
+    return router
+
+
+def _agent_factory_health_router():
+    from app.modules.agent_factory.health.routes import router
+
+    return router
+
+
+def _agent_factory_events_router():
+    from app.modules.agent_factory.events.routes import router
+
+    return router
+
+
+def _agent_factory_commands_router():
+    from app.modules.agent_factory.commands.routes import router
+    return router
+
+
+def _agent_factory_resources_router():
+    from app.modules.agent_factory.resources.routes import router
+
+    return router
+
+
+def _agent_factory_swarm_router():
+    from app.modules.agent_factory.swarm.routes import router
+
+    return router
+
+
 def register_routers(
     app: FastAPI,
     api_prefix: str,
@@ -1307,6 +1403,11 @@ def register_routers(
 
     def _life_cycle_assessment_router():
         from app.modules.life_cycle_assessment.routes import router
+
+        return router
+
+    def _etrm_router():
+        from app.modules.etrm.routes import router
 
         return router
 
@@ -2621,6 +2722,144 @@ def register_routers(
             "auth": True,
             "module": "agentic_pipelines",
         },
+        # ── Agent Factory (Multi-agent orchestration) ───────────────
+        {
+            "router": _agent_factory_missions_router,
+            "prefix": "/agent-factory/missions",
+            "tags": ["Agent Factory — Missions"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.missions",
+        },
+        {
+            "router": _agent_factory_agents_router,
+            "prefix": "/agent-factory/agents",
+            "tags": ["Agent Factory — Agents"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.agents",
+        },
+        {
+            "router": _agent_factory_work_items_router,
+            "prefix": "/agent-factory/work-items",
+            "tags": ["Agent Factory — Work Items"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.work_items",
+        },
+        {
+            "router": _agent_factory_formulas_router,
+            "prefix": "/agent-factory/formulas",
+            "tags": ["Agent Factory — Formulas"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.formulas",
+        },
+        {
+            "router": _agent_factory_convoys_router,
+            "prefix": "/agent-factory/convoys",
+            "tags": ["Agent Factory — Convoys"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.convoys",
+        },
+        # ── Agent Factory — Dispatch & Scheduling (Phase 3) ─────────
+        {
+            "router": _agent_factory_dispatch_router,
+            "prefix": "/agent-factory/dispatch",
+            "tags": ["Agent Factory"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.dispatch",
+        },
+        # ── Agent Factory — Communication (Phase 5) ────────────────
+        {
+            "router": _agent_factory_communication_router,
+            "prefix": "/agent-factory/communication",
+            "tags": ["Agent Factory — Communication"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.communication",
+        },
+        # ── Agent Factory — Supervision (Phase 6) ──────────────────
+        {
+            "router": _agent_factory_supervision_router,
+            "prefix": "/agent-factory/supervision",
+            "tags": ["Agent Factory — Supervision"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.supervision",
+        },
+        # ── Agent Factory — Refinery (Phase 7) ─────────────────────
+        {
+            "router": _agent_factory_refinery_router,
+            "prefix": "/agent-factory/refinery",
+            "tags": ["Agent Factory — Refinery"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.refinery",
+        },
+        # ── Agent Factory — Packs & Orders (Phase 8) ───────────────
+        {
+            "router": _agent_factory_packs_router,
+            "prefix": "/agent-factory/packs",
+            "tags": ["Agent Factory — Packs & Orders"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.packs",
+        },
+        # ── Agent Factory — Reconciliation ─────────────────────────
+        {
+            "router": _agent_factory_reconciliation_router,
+            "prefix": "/agent-factory/reconciliation",
+            "tags": ["Agent Factory — Reconciliation"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.reconciliation",
+        },
+        # ── Agent Factory — Health & Status ────────────────────────
+        {
+            "router": _agent_factory_health_router,
+            "prefix": "/agent-factory",
+            "tags": ["Agent Factory — Health"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory",
+        },
+        # ── Agent Factory — Events ─────────────────────────────────
+        {
+            "router": _agent_factory_events_router,
+            "prefix": "/agent-factory/events",
+            "tags": ["Agent Factory — Events"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.events",
+        },
+        # ── Agent Factory — Resources ──────────────────────────────
+        {
+            "router": _agent_factory_commands_router,
+            "prefix": "/agent-factory/commands",
+            "tags": ["Agent Factory — Commands"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.commands",
+        },
+        {
+            "router": _agent_factory_resources_router,
+            "prefix": "/agent-factory/resources",
+            "tags": ["Agent Factory — Resources"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.resources",
+        },
+        {
+            "router": _agent_factory_swarm_router,
+            "prefix": "/agent-factory/swarm",
+            "tags": ["Agent Factory — Swarm"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.swarm",
+        },
         # ── DAW ────────────────────────────────────────────────────
         {
             "router": _daw_router,
@@ -3183,6 +3422,14 @@ def register_routers(
             "tags": ["Life Cycle Assessment"],
             "auth": True,
             "module": "life_cycle_assessment",
+        },
+        # ── ETRM (Energy Trading and Risk Management) ──────────────────
+        {
+            "router": _etrm_router,
+            "prefix": "/etrm",
+            "tags": ["ETRM"],
+            "auth": True,
+            "module": "etrm",
         },
         # ── Nexus Studio (Custom GPT Builder) ───────────────────────────
         {

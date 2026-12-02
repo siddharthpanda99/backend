@@ -97,7 +97,7 @@ class AddStageRequest(BaseModel):
 # =============================================================================
 
 
-@router.post("/formulas", response_model=dict)
+@router.post("", response_model=dict)
 async def create_formula(req: FormulaCreateRequest) -> dict[str, Any]:
     """Create a new formula (DRAFT status)."""
     try:
@@ -121,7 +121,7 @@ async def create_formula(req: FormulaCreateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.get("/formulas/{formula_id}", response_model=dict)
+@router.get("/{formula_id}", response_model=dict)
 async def get_formula(
     formula_id: str, tenant_id: str = "default", version: int | None = None
 ) -> dict[str, Any]:
@@ -138,7 +138,7 @@ async def get_formula(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.get("/formulas", response_model=dict)
+@router.get("", response_model=dict)
 async def list_formulas(
     tenant_id: str = "default",
     status: str | None = None,
@@ -158,7 +158,7 @@ async def list_formulas(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.get("/formulas/{formula_id}/versions", response_model=dict)
+@router.get("/{formula_id}/versions", response_model=dict)
 async def list_formula_versions(
     formula_id: str, tenant_id: str = "default"
 ) -> dict[str, Any]:
@@ -175,7 +175,7 @@ async def list_formula_versions(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.patch("/formulas/{formula_id}", response_model=dict)
+@router.patch("/{formula_id}", response_model=dict)
 async def update_formula(formula_id: str, req: FormulaUpdateRequest) -> dict[str, Any]:
     """Update formula (only in DRAFT status)."""
     try:
@@ -206,7 +206,7 @@ async def update_formula(formula_id: str, req: FormulaUpdateRequest) -> dict[str
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.post("/formulas/{formula_id}/status", response_model=dict)
+@router.post("/{formula_id}/status", response_model=dict)
 async def transition_formula_status(
     formula_id: str, req: TransitionRequest, tenant_id: str = "default"
 ) -> dict[str, Any]:
@@ -225,7 +225,7 @@ async def transition_formula_status(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.post("/formulas/{formula_id}/validate", response_model=dict)
+@router.post("/{formula_id}/validate", response_model=dict)
 async def validate_formula(
     formula_id: str, tenant_id: str = "default", version: int | None = None
 ) -> dict[str, Any]:
@@ -242,7 +242,7 @@ async def validate_formula(
         raise HTTPException(status_code=500, detail=str(exc))
 
 
-@router.delete("/formulas/{formula_id}", response_model=dict)
+@router.delete("/{formula_id}", response_model=dict)
 async def delete_formula(formula_id: str, tenant_id: str = "default") -> dict[str, Any]:
     """Delete a formula (only in DRAFT or ARCHIVED status)."""
     try:
@@ -413,5 +413,53 @@ async def add_molecule_stage(
         raise HTTPException(
             status_code=exc.details.get("http_status", 500), detail=str(exc)
         )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# =============================================================================
+# Execution (spec §11.2/§11.3 + transport requirement)
+# =============================================================================
+
+
+def _dispatch_service():
+    """Dispatch service on the shared engine (thin transport; logic in common_lib)."""
+    from common_lib.modules.agent_factory.dispatch.service import DispatchService
+
+    return DispatchService(engine=memory_store.engine)
+
+
+@router.post("/{formula_id}/execute", response_model=dict)
+async def execute_formula(
+    formula_id: str, req: dict[str, Any] | None = None, tenant_id: str = "default"
+) -> dict[str, Any]:
+    """Instantiate a PUBLISHED formula as a molecule and execute it (canonical /execute)."""
+    try:
+        _check_enabled(tenant_id)
+        inputs = ((req or {}).get("inputs", {}) or {})
+        molecule = _molecule_service.create_molecule(
+            MoleculeCreate(formula_id=UUID(formula_id), inputs=inputs, tenant_id=tenant_id),
+            tenant_id,
+        )
+        result = _molecule_service.execute_molecule(
+            molecule.id, tenant_id, dispatch_svc=_dispatch_service()
+        )
+        return {"molecule_id": str(molecule.id), **result}
+    except AgentFactoryError as exc:
+        raise HTTPException(status_code=exc.details.get("http_status", 500), detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/molecules/{molecule_id}/execute", response_model=dict)
+async def execute_molecule_route(molecule_id: str, tenant_id: str = "default") -> dict[str, Any]:
+    """Execute an existing molecule (molecule execution exposure)."""
+    try:
+        _check_enabled(tenant_id)
+        return _molecule_service.execute_molecule(
+            UUID(molecule_id), tenant_id, dispatch_svc=_dispatch_service()
+        )
+    except AgentFactoryError as exc:
+        raise HTTPException(status_code=exc.details.get("http_status", 500), detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))

@@ -177,7 +177,7 @@ def _safe_uuid(value: str | None) -> UUID | None:
 
 
 # Pack Manifest routes
-@router.post("/packs", response_model=dict)
+@router.post("", response_model=dict)
 async def create_pack(req: PackManifestCreateRequest) -> dict[str, Any]:
     """Create a pack manifest."""
     try:
@@ -206,7 +206,7 @@ async def create_pack(req: PackManifestCreateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/packs/{pack_id}", response_model=dict)
+@router.get("/{pack_id}", response_model=dict)
 async def get_pack(pack_id: UUID, tenant_id: str = "default") -> dict[str, Any]:
     """Get a pack manifest."""
     try:
@@ -219,7 +219,7 @@ async def get_pack(pack_id: UUID, tenant_id: str = "default") -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/packs", response_model=dict)
+@router.get("", response_model=dict)
 async def list_packs(
     status: str | None = None,
     pack_type: str | None = None,

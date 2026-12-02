@@ -12,6 +12,7 @@ from app.modules.agent_factory.agents.routes import router as agents_router
 from app.modules.agent_factory.work_items.routes import router as work_items_router
 from app.modules.agent_factory.formulas.routes import router as formulas_router
 from app.modules.agent_factory.convoys.routes import router as convoys_router
+from app.modules.agent_factory.events.routes import router as events_router
 
 __all__ = [
     "missions_router",
@@ -19,4 +20,5 @@ __all__ = [
     "work_items_router",
     "formulas_router",
     "convoys_router",
+    "events_router",
 ]
