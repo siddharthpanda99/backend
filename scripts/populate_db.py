@@ -24,7 +24,9 @@ from common_lib.modules.data_storage.database.connection import engine, init_db
 from common_lib.modules.project_management.init_db import get_pm_metadata
 from common_lib.modules.secrets_manager.init_db import get_sm_metadata
 from common_lib.modules.integration.ports.data_storage.database import PureBase
-from common_lib.modules.integration.ports.agents.orchestration_models import get_sd_models
+from common_lib.modules.integration.ports.agents.orchestration_models import (
+    get_sd_models,
+)
 import common_lib.modules.memory.blueprint_models
 import common_lib.modules.auth.users.models
 from common_lib.modules.auth.users.models import User
@@ -35,6 +37,14 @@ from common_lib.modules.rbac.service import seed_roles
 from scripts.seed_pm_data import seed_pm_data
 from scripts.seed_schema_data import seed_schema_data
 from scripts.seed_all_scenarios import seed as seed_all_scenarios
+
+
+def ensure_extensions() -> None:
+    """Enable required PostgreSQL extensions."""
+    with engine.connect() as conn:
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
+        conn.commit()
+    print("[1/5] PostgreSQL extensions verified.")
 
 
 def ensure_schemas() -> None:
@@ -55,7 +65,7 @@ def ensure_schemas() -> None:
         for s in schemas:
             conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {s};"))
         conn.commit()
-    print("[1/5] Database schemas verified.")
+    print("[2/5] Database schemas verified.")
 
 
 def ensure_tables() -> None:
@@ -66,7 +76,10 @@ def ensure_tables() -> None:
     SQLModel.metadata.create_all(engine)
     PureBase.metadata.create_all(engine)
     try:
-        from common_lib.modules.image_processing.nodes_registry.models import Base as NodeBase
+        from common_lib.modules.image_processing.nodes_registry.models import (
+            Base as NodeBase,
+        )
+
         NodeBase.metadata.create_all(engine)
     except Exception as _node_err:
         print(f"Warning: NodeBase tables skipped: {_node_err}")
@@ -75,7 +88,11 @@ def ensure_tables() -> None:
 
 def ensure_users_and_rbac() -> None:
     with engine.connect() as conn:
-        conn.execute(text("SELECT setval(pg_get_serial_sequence('users', 'id'), COALESCE((SELECT MAX(id) FROM users), 0) + 1, false);"))
+        conn.execute(
+            text(
+                "SELECT setval(pg_get_serial_sequence('users', 'id'), COALESCE((SELECT MAX(id) FROM users), 0) + 1, false);"
+            )
+        )
         conn.commit()
 
     with Session(engine) as session:
@@ -133,11 +150,12 @@ def populate() -> None:
     print("=" * 60)
     print("STARTING PLATFORM DATABASE POPULATION")
     print("=" * 60)
+    ensure_extensions()
     ensure_schemas()
     ensure_tables()
     ensure_users_and_rbac()
 
-    print("[4/5] Seeding domain data...")
+    print("[5/5] Seeding domain data...")
     print("  -> Seeding Project Management data...")
     try:
         seed_pm_data()

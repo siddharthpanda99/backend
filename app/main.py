@@ -112,6 +112,13 @@ async def lifespan(app: FastAPI):
             _startup_info("Database connection established successfully.")
 
             from common_lib.modules.data_storage.database.connection import init_db
+            from sqlalchemy import text
+
+            # Enable pgvector extension for vector embeddings
+            with engine.connect() as connection:
+                connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
+                connection.commit()
+            _startup_info("pgvector extension verified.")
 
             # Register metadata BEFORE init_db()
             from common_lib.modules.project_management.init_db import get_pm_metadata
@@ -930,20 +937,57 @@ def _spawn_background_tasks(app: FastAPI):
             except Exception as ei:
                 print(f"Warning: Embedding registry sync failed: {ei}")
 
+            # Ensure entity tables exist via SQLModel (no manual scripts).
+            # `CommandDefinitionRecord` must be imported so `SQLModel.metadata`
+            # includes `command_definitions` before `create_all`.
+            try:
+                from sqlmodel import SQLModel
+                from common_lib.modules.orchestration.command.models import (  # noqa: F401
+                    CommandDefinitionRecord,
+                )
+                from common_lib.modules.orchestration.entities.generic_entity import (  # noqa: F401
+                    GenericEntity,
+                )
+
+                _mem_engine = getattr(common_memory, "engine", None) or getattr(
+                    common_memory, "_engine", None
+                )
+                print(
+                    "Startup: SQLModel auto-create engine=",
+                    _mem_engine is not None,
+                    "command_definitions_registered=",
+                    "command_definitions" in SQLModel.metadata.tables,
+                    "generic_entities_registered=",
+                    "generic_entities" in SQLModel.metadata.tables,
+                )
+                if _mem_engine is not None:
+                    SQLModel.metadata.create_all(_mem_engine)
+                    print("Startup: SQLModel.metadata.create_all completed")
+                else:
+                    print("Warning: SQLModel table auto-create skipped (no engine)")
+            except Exception as e:
+                print(f"Warning: SQLModel table auto-create failed: {e}")
+
             report = sync_manager.sync_all_from_files()
-            
+
             # Also sync @node tools from Python code to DB (for tool search via DB)
             from common_lib.modules.common.feature_flags import is_enabled
-            if is_enabled('ORCHESTRATION_NODE_TOOL_SYNC'):
+
+            if is_enabled("ORCHESTRATION_NODE_TOOL_SYNC"):
                 from common_lib.modules.orchestration.infrastructure.sync.generic_sync import (
                     generic_sync_entity_type,
                 )
                 from common_lib.paths import COMMON_LIB_SRC
-                node_tool_imported, node_tool_skipped, node_tool_errors = generic_sync_entity_type(
-                    'node_tool', str(COMMON_LIB_SRC), common_memory, force=False
+
+                node_tool_imported, node_tool_skipped, node_tool_errors = (
+                    generic_sync_entity_type(
+                        "node_tool", str(COMMON_LIB_SRC), common_memory, force=False
+                    )
                 )
                 if node_tool_imported > 0:
-                    print(f"[Sync] @node tools: {node_tool_imported} imported, {node_tool_skipped} skipped")
+                    print(
+                        f"[Sync] @node tools: {node_tool_imported} imported, {node_tool_skipped} skipped"
+                    )
 
             t_count = len(common_memory.list_tool_definitions())
             w_count = len(common_memory.list_workflow_definitions())
