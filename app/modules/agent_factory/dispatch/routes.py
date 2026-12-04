@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.dispatch.models import AgentPoolCreate
 from common_lib.modules.agent_factory.dispatch.service import DispatchService
 from common_lib.modules.agent_factory.exceptions import (
@@ -22,7 +22,7 @@ from common_lib.modules.agent_factory.exceptions import (
 
 router = APIRouter()
 
-_service = DispatchService(engine=memory_store.engine)
+_service = DispatchService(engine=get_agent_factory_engine())
 
 
 def _translate(exc: AgentFactoryError) -> HTTPException:

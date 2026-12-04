@@ -25,7 +25,7 @@ from common_lib.modules.agent_factory.agents.models import (
     AgentSessionUpdate,
     HandoffRecord,
 )
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.agents.service import (
     AgentProfileService,
     AgentInstanceService,
@@ -34,10 +34,10 @@ from common_lib.modules.agent_factory.agents.service import (
 
 router = APIRouter()
 
-# Services (shared nexus_db engine via memory_store)
-_profile_service = AgentProfileService(engine=memory_store.engine)
-_instance_service = AgentInstanceService(engine=memory_store.engine)
-_session_service = AgentSessionService(engine=memory_store.engine)
+# Services (shared nexus_db engine via the Agent Factory engine (psycopg2-pinned))
+_profile_service = AgentProfileService(engine=get_agent_factory_engine())
+_instance_service = AgentInstanceService(engine=get_agent_factory_engine())
+_session_service = AgentSessionService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:

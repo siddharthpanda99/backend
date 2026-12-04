@@ -519,6 +519,18 @@ def _agent_factory_resources_router():
     return router
 
 
+def _agent_factory_rigs_router():
+    from app.modules.agent_factory.rigs.routes import router
+
+    return router
+
+
+def _agent_factory_teams_router():
+    from app.modules.agent_factory.teams.routes import router
+
+    return router
+
+
 def _agent_factory_swarm_router():
     from app.modules.agent_factory.swarm.routes import router
 
@@ -2859,6 +2871,22 @@ def register_routers(
             "auth": True,
             "module": "agent_factory",
             "feature_flag": "agent_factory.swarm",
+        },
+        {
+            "router": _agent_factory_rigs_router,
+            "prefix": "/agent-factory/rigs",
+            "tags": ["Agent Factory — Rigs"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.rigs",
+        },
+        {
+            "router": _agent_factory_teams_router,
+            "prefix": "/agent-factory/teams",
+            "tags": ["Agent Factory — Teams"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.teams",
         },
         # ── DAW ────────────────────────────────────────────────────
         {

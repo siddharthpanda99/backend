@@ -27,12 +27,12 @@ from common_lib.modules.agent_factory.work_items.models import (
     WorkItemStatusTransition,
     WorkItemUpdate,
 )
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.work_items.service import WorkItemService
 
 router = APIRouter()
 
-_service = WorkItemService(engine=memory_store.engine)
+_service = WorkItemService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:

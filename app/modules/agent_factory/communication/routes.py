@@ -29,7 +29,7 @@ from common_lib.modules.agent_factory.communication.models import (
     ContextPrimeRequest,
     MailboxSubscriptionCreate,
 )
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.communication.service import CommunicationService
 
 router = APIRouter()
@@ -129,8 +129,8 @@ class MailboxSubscriptionCreateRequest(BaseModel):
     tenant_id: str = "default"
 
 
-# Service instance (shared nexus_db engine via memory_store)
-_service = CommunicationService(engine=memory_store.engine)
+# Service instance (shared nexus_db engine via the Agent Factory engine (psycopg2-pinned))
+_service = CommunicationService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:

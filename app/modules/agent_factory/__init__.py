@@ -4,7 +4,7 @@ Routers are registered at runtime by ``app.core.routers.register_routers``
 via lazy ``from app.modules.agent_factory.<feature>.routes import router``
 factories. The package-level re-exports below are absolute (no relative
 imports) and do not create any tables; services are constructed inside each
-``routes`` module with the shared ``memory_store.engine`` (nexus_db).
+``routes`` module with the shared ``get_agent_factory_engine()`` (nexus_db).
 """
 
 from app.modules.agent_factory.missions.routes import router as missions_router

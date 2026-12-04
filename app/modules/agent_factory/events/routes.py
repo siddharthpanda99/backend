@@ -13,7 +13,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.events.schemas import (
     EventPublishRequest,
     EventPublishResponse,
@@ -39,7 +39,7 @@ router = APIRouter()
 def _get_service() -> EventStoreService:
     """Get EventStoreService with shared memory store engine."""
     if not hasattr(_get_service, "_instance"):
-        _get_service._instance = EventStoreService(engine=memory_store.engine)
+        _get_service._instance = EventStoreService(engine=get_agent_factory_engine())
     return _get_service._instance
 
 

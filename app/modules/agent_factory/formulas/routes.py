@@ -27,7 +27,7 @@ from common_lib.modules.agent_factory.formulas.models import (
     MoleculeExecuteRequest,
     MoleculeUpdate,
 )
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.formulas.service import (
     FormulaService,
     MoleculeService,
@@ -35,8 +35,8 @@ from common_lib.modules.agent_factory.formulas.service import (
 
 router = APIRouter()
 
-_formula_service = FormulaService(engine=memory_store.engine)
-_molecule_service = MoleculeService(engine=memory_store.engine)
+_formula_service = FormulaService(engine=get_agent_factory_engine())
+_molecule_service = MoleculeService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:
@@ -426,7 +426,7 @@ def _dispatch_service():
     """Dispatch service on the shared engine (thin transport; logic in common_lib)."""
     from common_lib.modules.agent_factory.dispatch.service import DispatchService
 
-    return DispatchService(engine=memory_store.engine)
+    return DispatchService(engine=get_agent_factory_engine())
 
 
 @router.post("/{formula_id}/execute", response_model=dict)

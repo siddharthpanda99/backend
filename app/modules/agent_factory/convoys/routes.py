@@ -17,7 +17,7 @@ from common_lib.modules.agent_factory.exceptions import (
     ConflictError,
 )
 from common_lib.modules.agent_factory.feature_flags import AGENT_FACTORY_CONVOYS_ENABLED
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.convoys.models import (
     ConvoyAssignRequest,
     ConvoyCreate,
@@ -27,7 +27,7 @@ from common_lib.modules.agent_factory.convoys.service import ConvoyService
 
 router = APIRouter()
 
-_service = ConvoyService(engine=memory_store.engine)
+_service = ConvoyService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:

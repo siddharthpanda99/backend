@@ -28,7 +28,7 @@ from common_lib.modules.agent_factory.packs.models import (
     OrderStatus,
     DeduplicationStrategy,
 )
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.packs.service import PackService
 
 router = APIRouter()
@@ -153,8 +153,8 @@ class TransitionRequest(BaseModel):
     new_status: str
 
 
-# Service instance (shared nexus_db engine via memory_store)
-_service = PackService(engine=memory_store.engine)
+# Service instance (shared nexus_db engine via the Agent Factory engine (psycopg2-pinned))
+_service = PackService(engine=get_agent_factory_engine())
 
 
 def _check_packs_enabled(tenant_id: str = "default") -> None:
@@ -367,7 +367,7 @@ async def create_order(req: OrderCreateRequest) -> dict[str, Any]:
             retry_delay_seconds=req.retry_delay_seconds,
             timeout_seconds=req.timeout_seconds,
             depends_on=req.depends_on or [],
-            metadata=req.metadata or {},
+            pack_pack_metadata=req.metadata or {},
             created_by=_safe_uuid(req.created_by),
         )
         result = _service.create_order(order, req.tenant_id)
@@ -448,7 +448,7 @@ async def update_order(
             retry_delay_seconds=req.retry_delay_seconds,
             timeout_seconds=req.timeout_seconds,
             depends_on=req.depends_on,
-            metadata=req.metadata,
+            pack_pack_metadata=req.metadata,
             status=OrderStatus(req.status) if req.status else None,
         )
         result = _service.update_order(order_id, update, tenant_id)

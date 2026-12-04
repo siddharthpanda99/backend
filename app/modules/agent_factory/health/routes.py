@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.feature_flags import AGENT_FACTORY_ENABLED
 from common_lib.modules.agent_factory.missions.service import MissionService
 from common_lib.modules.agent_factory.agents.service import (
@@ -23,17 +23,17 @@ from common_lib.modules.agent_factory.packs.service import PackService
 
 router = APIRouter()
 
-# Services share the nexus_db engine via memory_store
-_missions = MissionService(engine=memory_store.engine)
-_profiles = AgentProfileService(engine=memory_store.engine)
-_instances = AgentInstanceService(engine=memory_store.engine)
-_sessions = AgentSessionService(engine=memory_store.engine)
-_work_items = WorkItemService(engine=memory_store.engine)
-_formulas = FormulaService(engine=memory_store.engine)
-_convoys = ConvoyService(engine=memory_store.engine)
-_dispatch = DispatchService(engine=memory_store.engine)
-_supervision = SupervisionService(engine=memory_store.engine)
-_packs = PackService(engine=memory_store.engine)
+# Services share the nexus_db engine via the Agent Factory engine (psycopg2-pinned)
+_missions = MissionService(engine=get_agent_factory_engine())
+_profiles = AgentProfileService(engine=get_agent_factory_engine())
+_instances = AgentInstanceService(engine=get_agent_factory_engine())
+_sessions = AgentSessionService(engine=get_agent_factory_engine())
+_work_items = WorkItemService(engine=get_agent_factory_engine())
+_formulas = FormulaService(engine=get_agent_factory_engine())
+_convoys = ConvoyService(engine=get_agent_factory_engine())
+_dispatch = DispatchService(engine=get_agent_factory_engine())
+_supervision = SupervisionService(engine=get_agent_factory_engine())
+_packs = PackService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:

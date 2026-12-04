@@ -130,6 +130,17 @@ async def lifespan(app: FastAPI):
 
             init_db()
             _startup_info("Database initialized and models registered.")
+
+            # Persist Agent Factory config/tenant flags in the app database.
+            try:
+                from app.core.agent_factory_bootstrap import (
+                    bind_agent_factory_config_service,
+                )
+
+                bind_agent_factory_config_service()
+                _startup_info("Agent Factory config service bound to the database.")
+            except Exception as e:
+                _startup_warn(f"Agent Factory config binding failed: {e}")
             break
         except Exception as e:
             if attempt < max_retries - 1:

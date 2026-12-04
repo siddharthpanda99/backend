@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.exceptions import (
     AgentFactoryError,
     FeatureDisabledError,
@@ -25,7 +25,7 @@ router = APIRouter()
 
 
 def _get_service() -> SwarmService:
-    return SwarmService(engine=memory_store.engine)
+    return SwarmService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:

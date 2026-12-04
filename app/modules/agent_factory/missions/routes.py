@@ -18,7 +18,7 @@ from common_lib.modules.agent_factory.exceptions import (
 from common_lib.modules.agent_factory.feature_flags import (
     AGENT_FACTORY_MISSIONS_ENABLED,
 )
-from common_lib.core.memory import memory_store
+from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.missions.models import (
     MissionCreate,
     MissionProgress,
@@ -60,8 +60,8 @@ class TransitionRequest(BaseModel):
     new_status: str
 
 
-# Service instance (shared nexus_db engine via memory_store)
-_service = MissionService(engine=memory_store.engine)
+# Service instance (shared nexus_db engine via the Agent Factory engine (psycopg2-pinned))
+_service = MissionService(engine=get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:
