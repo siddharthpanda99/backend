@@ -1762,6 +1762,11 @@ def register_routers(
 
         return dev_mode_router
 
+    def _image_processing_background_removal_router():
+        from app.modules.image_processing.routes import background_removal_router
+
+        return background_removal_router
+
     def _data_storage_router():
         from app.modules.data_storage.routes.router import router
 
@@ -3627,6 +3632,15 @@ def register_routers(
             "tags": ["Dev Mode Image Generation"],
             "auth": True,
             "module": "image_processing",
+        },
+        # ── Background Removal (Local ONNX Models) ───────────────────
+        {
+            "router": _image_processing_background_removal_router,
+            "prefix": "/image-processing/background-removal",
+            "tags": ["Background Removal"],
+            "auth": True,
+            "module": "image_processing",
+            "feature_flag": "image_processing.background_removal",
         },
         # ── Data Storage ──────────────────────────────────────────
         {
