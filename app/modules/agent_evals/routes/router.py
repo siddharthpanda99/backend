@@ -46,16 +46,40 @@ from common_lib.modules.agent_evals.nodes import (
 )
 from common_lib.modules.agent_evals.service import AgentEvalsService
 from common_lib.modules.auth.authorization import PlatformIdentity
+from common_lib.modules.plugins.node import get_node_metadata
 
 router = APIRouter()
 
 # One service. No module-global mutable state in `common_lib`; service is stateless.
 _service = AgentEvalsService()
 
+
+def _registered_node_names() -> list[str]:
+    """Actual `@node` names reused from `modules.nodes_registry`, not Python attr names.
+
+    Reads metadata attached by `@node`; does not create or query a second
+    registry. Falls back to exported wrapper names only if metadata is absent.
+    """
+    names: list[str] = []
+    exported = list(getattr(agent_evals_nodes, "__all__", []) or [])
+    for attr_name in exported:
+        wrapper = getattr(agent_evals_nodes, attr_name, None)
+        metadata = get_node_metadata(wrapper) if callable(wrapper) else None
+        registered_name = metadata.get("name") if metadata else None
+        names.append(str(registered_name or attr_name))
+    return sorted(set(names))
+
+
 # Reused `@node` capability names (not a second registry).
-_NODE_NAMES: list[str] = list(getattr(agent_evals_nodes, "__all__", []) or [])
+_NODE_NAMES: list[str] = _registered_node_names() or list(
+    getattr(agent_evals_nodes, "__all__", []) or []
+)
 
 MAX_LIMIT: int = 200
+
+# Responses remain typed; no `any`. Detailed field shapes live in `@node`
+# output schemas / `agent_evals.schemas`, not duplicated router contracts.
+_JSON_OBJECT_RESPONSE = dict[str, object]
 
 
 def _http(exc: AgentEvalsError) -> HTTPException:
@@ -85,7 +109,7 @@ def _unwrap_node(payload: Any) -> Any:
 # ── auth + flag + health ────────────────────────────────────────────────────
 
 
-@router.get("/health")
+@router.get("/health", response_model=_JSON_OBJECT_RESPONSE)
 async def health(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
 ) -> dict[str, Any]:
@@ -98,7 +122,7 @@ async def health(
         raise _http(exc) from exc
 
 
-@router.get("/flag")
+@router.get("/flag", response_model=_JSON_OBJECT_RESPONSE)
 async def flag(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
 ) -> dict[str, Any]:
@@ -115,7 +139,7 @@ async def flag(
         raise _http(exc) from exc
 
 
-@router.get("/require-enabled")
+@router.get("/require-enabled", response_model=_JSON_OBJECT_RESPONSE)
 async def require_enabled(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
     flag: str = Query(default=ENABLED_FLAG, max_length=256),
@@ -131,7 +155,7 @@ async def require_enabled(
     return {"enabled": True, "flag": name, "master": ENABLED_FLAG}
 
 
-@router.get("/schema-status")
+@router.get("/schema-status", response_model=_JSON_OBJECT_RESPONSE)
 async def schema_status(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
 ) -> dict[str, Any]:
@@ -148,7 +172,7 @@ async def schema_status(
 # ── evaluator (reuse `@node`; no duplicate `evaluation`/`hitl`) ─────────────
 
 
-@router.post("/evaluator/validate")
+@router.post("/evaluator/validate", response_model=_JSON_OBJECT_RESPONSE)
 async def evaluator_validate(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
     body: dict[str, Any],
@@ -167,7 +191,7 @@ async def evaluator_validate(
         raise _http(exc) from exc
 
 
-@router.post("/evaluator/evaluate")
+@router.post("/evaluator/evaluate", response_model=_JSON_OBJECT_RESPONSE)
 async def evaluator_evaluate(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
     body: dict[str, Any],
@@ -193,7 +217,7 @@ async def evaluator_evaluate(
 # ── async jobs (no persisted schema; no dup `jobs`/`hitl`/`evaluation`) ─────
 
 
-@router.post("/jobs/evaluator/evaluate")
+@router.post("/jobs/evaluator/evaluate", response_model=_JSON_OBJECT_RESPONSE)
 async def evaluator_evaluate_job(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
     body: dict[str, Any],
@@ -226,7 +250,7 @@ async def evaluator_evaluate_job(
 # ── paginated reused nodes ──────────────────────────────────────────────────
 
 
-@router.get("/nodes")
+@router.get("/nodes", response_model=_JSON_OBJECT_RESPONSE)
 async def list_nodes(
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
     limit: int = Query(default=50, ge=1, le=MAX_LIMIT),
