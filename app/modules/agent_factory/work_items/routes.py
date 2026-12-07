@@ -135,6 +135,24 @@ async def create_work_item(req: WorkItemCreateRequest) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(exc))
 
 
+@router.get("/deadlocks", response_model=dict)
+async def detect_deadlocks(
+    tenant_id: str = "default",
+    mission_id: str | None = None,
+    stale_after_seconds: int = 3600,
+) -> dict[str, Any]:
+    """Detect dependency/parent cycles and stale active work (NAOE §21)."""
+    try:
+        _check_enabled(tenant_id)
+        return _service.detect_deadlocks(
+            tenant_id,
+            mission_id=UUID(mission_id) if mission_id else None,
+            stale_after_seconds=stale_after_seconds,
+        )
+    except AgentFactoryError as exc:
+        raise HTTPException(status_code=exc.details.get("http_status", 500), detail=str(exc))
+
+
 @router.get("/{item_id}", response_model=dict)
 async def get_work_item(item_id: str, tenant_id: str = "default") -> dict[str, Any]:
     """Get work item by ID."""

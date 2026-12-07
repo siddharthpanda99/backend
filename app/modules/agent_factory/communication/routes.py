@@ -49,6 +49,8 @@ class MailboxMessageCreateRequest(BaseModel):
     artifact_references: list[str] | None = None
     expires_at: str | None = None
     parent_message_id: str | None = None
+    resolve_mentions: bool = True
+    participant_agent_ids: list[str] | None = None
     tenant_id: str = "default"
 
 
@@ -167,8 +169,23 @@ async def send_message(req: MailboxMessageCreateRequest) -> dict[str, Any]:
             expires_at=req.expires_at,
             parent_message_id=_safe_uuid(req.parent_message_id),
         )
-        result = _service.send_message(message, req.tenant_id)
-        return result.model_dump(mode="json")
+        participant_ids = None
+        if req.participant_agent_ids is not None:
+            participant_ids = [
+                uid
+                for uid in (_safe_uuid(v) for v in req.participant_agent_ids)
+                if uid is not None
+            ]
+        result = _service.send_message(
+            message,
+            req.tenant_id,
+            resolve_mentions=req.resolve_mentions,
+            participant_agent_ids=participant_ids,
+            return_audit=True,
+        )
+        payload = result.message.model_dump(mode="json")
+        payload["fanout"] = result.fanout.model_dump(mode="json")
+        return payload
     except InvalidArgumentError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except ResourceNotFoundError as e:

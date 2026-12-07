@@ -62,6 +62,13 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+def _agent_evals_router():
+    """Thin `agent_evals` router; flag `agent_evals.enabled` OFF; no schema."""
+    from app.modules.agent_evals.routes import router
+
+    return router
+
+
 def _dynamic_workflow_router():
     from app.modules.workflows.routes.dynamic import router
 
@@ -510,6 +517,7 @@ def _agent_factory_events_router():
 
 def _agent_factory_commands_router():
     from app.modules.agent_factory.commands.routes import router
+
     return router
 
 
@@ -531,8 +539,50 @@ def _agent_factory_teams_router():
     return router
 
 
+def _agent_factory_orchestration_router():
+    from app.modules.agent_factory.orchestration.routes import router
+
+    return router
+
+
 def _agent_factory_swarm_router():
     from app.modules.agent_factory.swarm.routes import router
+
+    return router
+
+
+def _agent_factory_context_router():
+    from app.modules.agent_factory.context.routes import router
+
+    return router
+
+
+def _agent_factory_timeline_router():
+    from app.modules.agent_factory.timeline.routes import router
+
+    return router
+
+
+def _agent_factory_artifacts_router():
+    from app.modules.agent_factory.artifacts.routes import router
+
+    return router
+
+
+def _agent_factory_workspaces_router():
+    from app.modules.agent_factory.workspaces.routes import router
+
+    return router
+
+
+def _agent_factory_verification_router():
+    from app.modules.agent_factory.verification.routes import router
+
+    return router
+
+
+def _agent_factory_permission_grants_router():
+    from app.modules.agent_factory.permissions.routes import router
 
     return router
 
@@ -2873,6 +2923,48 @@ def register_routers(
             "feature_flag": "agent_factory.swarm",
         },
         {
+            "router": _agent_factory_context_router,
+            "prefix": "/agent-factory/context/packets",
+            "tags": ["Agent Factory — Context"],
+            "auth": True,
+            "module": "agent_factory",
+        },
+        {
+            "router": _agent_factory_timeline_router,
+            "prefix": "/agent-factory/timeline",
+            "tags": ["Agent Factory — Timeline"],
+            "auth": True,
+            "module": "agent_factory",
+        },
+        {
+            "router": _agent_factory_artifacts_router,
+            "prefix": "/agent-factory/artifacts",
+            "tags": ["Agent Factory — Artifacts"],
+            "auth": True,
+            "module": "agent_factory",
+        },
+        {
+            "router": _agent_factory_workspaces_router,
+            "prefix": "/agent-factory/workspaces",
+            "tags": ["Agent Factory — Workspaces"],
+            "auth": True,
+            "module": "agent_factory",
+        },
+        {
+            "router": _agent_factory_verification_router,
+            "prefix": "/agent-factory/verification",
+            "tags": ["Agent Factory — Verification"],
+            "auth": True,
+            "module": "agent_factory",
+        },
+        {
+            "router": _agent_factory_permission_grants_router,
+            "prefix": "/agent-factory/permission-grants",
+            "tags": ["Agent Factory — Permission Grants"],
+            "auth": True,
+            "module": "agent_factory",
+        },
+        {
             "router": _agent_factory_rigs_router,
             "prefix": "/agent-factory/rigs",
             "tags": ["Agent Factory — Rigs"],
@@ -2887,6 +2979,14 @@ def register_routers(
             "auth": True,
             "module": "agent_factory",
             "feature_flag": "agent_factory.teams",
+        },
+        {
+            "router": _agent_factory_orchestration_router,
+            "prefix": "/agent-factory/orchestration",
+            "tags": ["Agent Factory — Orchestration"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.orchestration",
         },
         # ── DAW ────────────────────────────────────────────────────
         {
@@ -3700,6 +3800,15 @@ def register_routers(
             "auth": True,
             "module": "assignments",
             "feature_flag": "ASSIGNMENTS_ENABLED",
+        },
+        # Thin `agent_evals`; -> /api/v1/agent-evals; flag OFF; no schema; no dup eval/hitl
+        {
+            "router": _agent_evals_router,
+            "prefix": "/agent-evals",
+            "tags": ["Agent Evals"],
+            "auth": True,
+            "module": "agent_evals",
+            "feature_flag": "agent_evals.enabled",
         },
     ]
 

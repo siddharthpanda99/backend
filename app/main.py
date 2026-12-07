@@ -318,6 +318,8 @@ def _spawn_background_tasks(app: FastAPI):
             _wire_integration_bridges,
             _seed_observability_yaml,
             _seed_self_learning_configs,
+            _seed_agent_factory_team_templates,
+            _seed_agent_factory_swarm_compositions,
             _sync_registry_from_files,
             _seed_ui_nodes,
             _resume_model_downloads,
@@ -917,6 +919,30 @@ def _spawn_background_tasks(app: FastAPI):
                     print("Startup: Self-learning sample configs already seeded")
         except Exception as se:
             print(f"Warning: Self-learning config seeding failed: {se}")
+
+    def _seed_agent_factory_team_templates():
+        try:
+            from app.core.agent_factory_bootstrap import (
+                seed_agent_factory_team_templates,
+            )
+
+            created = seed_agent_factory_team_templates()
+            if created:
+                _startup_info(f"Agent Factory team templates seeded: {created}")
+        except Exception as e:
+            _startup_warn(f"Agent Factory team template seeding failed: {e}")
+
+    def _seed_agent_factory_swarm_compositions():
+        try:
+            from app.core.agent_factory_bootstrap import (
+                seed_agent_factory_swarm_compositions,
+            )
+
+            created = seed_agent_factory_swarm_compositions()
+            if created:
+                _startup_info(f"Agent Factory swarm compositions seeded: {created}")
+        except Exception as e:
+            _startup_warn(f"Agent Factory swarm composition seeding failed: {e}")
 
     def _sync_registry_from_files():
         if settings.SKIP_REGISTRY_SYNC:

@@ -21,6 +21,8 @@ from common_lib.modules.agent_factory.feature_flags import (
 from common_lib.modules.agent_factory.db import get_agent_factory_engine
 from common_lib.modules.agent_factory.missions.models import (
     MissionCreate,
+    MissionMilestoneCreate,
+    MissionMilestoneUpdate,
     MissionProgress,
     MissionUpdate,
 )
@@ -212,3 +214,73 @@ async def delete_mission(mission_id: str, tenant_id: str = "default") -> dict[st
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+class MilestoneCreateRequest(BaseModel):
+    name: str
+    description: str | None = None
+    due_at: str | None = None
+    order_index: int = 0
+    acceptance_criteria: list[str] = []
+    tenant_id: str = "default"
+
+
+class MilestoneUpdateRequest(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    due_at: str | None = None
+    order_index: int | None = None
+    acceptance_criteria: list[str] | None = None
+    status: str | None = None
+    tenant_id: str = "default"
+
+
+@router.post("/{mission_id}/milestones", response_model=dict)
+async def create_milestone(mission_id: str, req: MilestoneCreateRequest) -> dict[str, Any]:
+    try:
+        row = _service.create_milestone(
+            UUID(mission_id),
+            MissionMilestoneCreate(
+                name=req.name,
+                description=req.description,
+                due_at=req.due_at,
+                order_index=req.order_index,
+                acceptance_criteria=req.acceptance_criteria,
+            ),
+            req.tenant_id,
+        )
+        return row.model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise HTTPException(status_code=exc.details.get("http_status", 400), detail=str(exc))
+
+
+@router.get("/{mission_id}/milestones", response_model=dict)
+async def list_milestones(mission_id: str, tenant_id: str = "default") -> dict[str, Any]:
+    try:
+        rows = _service.list_milestones(UUID(mission_id), tenant_id)
+        return {"milestones": [row.model_dump(mode="json") for row in rows]}
+    except AgentFactoryError as exc:
+        raise HTTPException(status_code=exc.details.get("http_status", 404), detail=str(exc))
+
+
+@router.patch("/{mission_id}/milestones/{milestone_id}", response_model=dict)
+async def update_milestone(
+    mission_id: str, milestone_id: str, req: MilestoneUpdateRequest
+) -> dict[str, Any]:
+    try:
+        row = _service.update_milestone(
+            UUID(mission_id),
+            UUID(milestone_id),
+            MissionMilestoneUpdate(
+                name=req.name,
+                description=req.description,
+                due_at=req.due_at,
+                order_index=req.order_index,
+                acceptance_criteria=req.acceptance_criteria,
+                status=req.status,
+            ),
+            req.tenant_id,
+        )
+        return row.model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise HTTPException(status_code=exc.details.get("http_status", 400), detail=str(exc))

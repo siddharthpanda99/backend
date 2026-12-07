@@ -2,23 +2,37 @@
 
 Routers are registered at runtime by ``app.core.routers.register_routers``
 via lazy ``from app.modules.agent_factory.<feature>.routes import router``
-factories. The package-level re-exports below are absolute (no relative
-imports) and do not create any tables; services are constructed inside each
-``routes`` module with the shared ``get_agent_factory_engine()`` (nexus_db).
+factories.  The package-level re-exports below are lazy so importing one
+submodule never builds every sibling router (and its database service) as a
+collection-time side effect.
 """
 
-from app.modules.agent_factory.missions.routes import router as missions_router
-from app.modules.agent_factory.agents.routes import router as agents_router
-from app.modules.agent_factory.work_items.routes import router as work_items_router
-from app.modules.agent_factory.formulas.routes import router as formulas_router
-from app.modules.agent_factory.convoys.routes import router as convoys_router
-from app.modules.agent_factory.events.routes import router as events_router
+from __future__ import annotations
 
-__all__ = [
-    "missions_router",
-    "agents_router",
-    "work_items_router",
-    "formulas_router",
-    "convoys_router",
-    "events_router",
-]
+from importlib import import_module
+from typing import Any
+
+_EXPORTS = {
+    "missions_router": ("app.modules.agent_factory.missions.routes", "router"),
+    "agents_router": ("app.modules.agent_factory.agents.routes", "router"),
+    "work_items_router": ("app.modules.agent_factory.work_items.routes", "router"),
+    "formulas_router": ("app.modules.agent_factory.formulas.routes", "router"),
+    "convoys_router": ("app.modules.agent_factory.convoys.routes", "router"),
+    "events_router": ("app.modules.agent_factory.events.routes", "router"),
+    "orchestration_router": (
+        "app.modules.agent_factory.orchestration.routes",
+        "router",
+    ),
+}
+
+__all__ = list(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    try:
+        module_name, attribute = _EXPORTS[name]
+    except KeyError as exc:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}") from exc
+    value = getattr(import_module(module_name), attribute)
+    globals()[name] = value
+    return value
