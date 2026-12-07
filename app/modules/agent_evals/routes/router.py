@@ -198,9 +198,10 @@ async def evaluator_evaluate(
 ) -> dict[str, Any]:
     """Thin `agent_evals.evaluator.evaluate`. `requires_approval` honored upstream.
 
-    No concrete evaluator bound; honest `execution_status=skipped`,
-    `outcome=not_evaluated`, NOT target pass. No schema. No dup `evaluation`.
-    """
+    Real concrete evaluator dispatch; `execution_status` DISTINCT from
+    `outcome`; evaluator error != target `pass` / `fail`; `persisted` iff
+    existing `evals.agent_evals_*` schema; no schema change. No dup
+    `evaluation`."""
     _ = identity
     _require_enabled(_service)
     evaluator_metadata = body.get("evaluator_metadata") or {}
@@ -214,7 +215,7 @@ async def evaluator_evaluate(
         raise _http(exc) from exc
 
 
-# ── async jobs (no persisted schema; no dup `jobs`/`hitl`/`evaluation`) ─────
+# ── async jobs (conditional `evals` persistence; no dup `jobs`/`hitl`/`evaluation`) ─
 
 
 @router.post("/jobs/evaluator/evaluate", response_model=_JSON_OBJECT_RESPONSE)
@@ -240,7 +241,9 @@ async def evaluator_evaluate_job(
         return {
             "async": True,
             "job_kind": "agent_evals.evaluator.evaluate",
-            "persisted": False,  # no schema; no second job registry
+            "persisted": bool(
+                payload.get("persisted")
+            ),  # evals schema inserted iff exists
             "result": payload,
         }
     except AgentEvalsError as exc:

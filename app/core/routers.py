@@ -557,6 +557,18 @@ def _agent_factory_context_router():
     return router
 
 
+def _agent_factory_trust_router():
+    from app.modules.agent_factory.trust.routes import router
+
+    return router
+
+
+def _agent_factory_memory_router():
+    from app.modules.agent_factory.memory.routes import router
+
+    return router
+
+
 def _agent_factory_timeline_router():
     from app.modules.agent_factory.timeline.routes import router
 
@@ -2926,6 +2938,21 @@ def register_routers(
             "router": _agent_factory_context_router,
             "prefix": "/agent-factory/context/packets",
             "tags": ["Agent Factory — Context"],
+            "auth": True,
+            "module": "agent_factory",
+        },
+        {
+            "router": _agent_factory_trust_router,
+            "prefix": "/agent-factory/trust",
+            "tags": ["Agent Factory — Trust Boundary"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.trust",
+        },
+        {
+            "router": _agent_factory_memory_router,
+            "prefix": "/agent-factory/memory",
+            "tags": ["Agent Factory — Memory"],
             "auth": True,
             "module": "agent_factory",
         },

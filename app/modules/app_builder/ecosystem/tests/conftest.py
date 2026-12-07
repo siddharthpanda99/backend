@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 from common_lib.modules.data_storage.database.connection import get_session
 
 # Import all ecosystem models so they register in SQLModel.metadata
-from common_lib.modules.app_builder.ecosystem import (  # noqa: F401
+from common_lib.modules.app_builder.ecosystem.models import (  # noqa: F401
     AppRecord,
     SocialPostRecord,
     BlogArticleRecord,

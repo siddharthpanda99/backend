@@ -115,9 +115,18 @@ def test_evaluator_validate_reuses_node_when_flag_on() -> None:
         set_flag(ENABLED_FLAG, False)
 
 
-def test_async_evaluator_job_no_persisted_schema() -> None:
+def test_async_evaluator_job_no_persisted_schema_unknown_evaluator_honest(
+    monkeypatch: Any,
+) -> None:
     set_flag(ENABLED_FLAG, True)
     try:
+        from common_lib.modules.agent_evals.runs.orchestrator import (
+            get_agent_eval_runner,
+        )
+
+        monkeypatch.setattr(
+            get_agent_eval_runner(), "_persist_result", lambda *args, **kwargs: False
+        )
         client = _client()
         resp = client.post(
             f"{PREFIX}/jobs/evaluator/evaluate",
@@ -126,10 +135,12 @@ def test_async_evaluator_job_no_persisted_schema() -> None:
         assert resp.status_code == 200
         body = resp.json()
         assert body["async"] is True
-        assert body["persisted"] is False
+        assert body["persisted"] == body["result"]["persisted"]
         assert body["job_kind"] == "agent_evals.evaluator.evaluate"
         result = body["result"]
-        assert result["execution_status"] == "skipped"
+        assert result["execution_status"] == "failed"
         assert result["outcome"] == "not_evaluated"
+        assert result["outcome"] != "pass"
+        assert result["failure_diagnostic"]["code"] == "AGENT_EVALS_UNKNOWN_EVALUATOR"
     finally:
         set_flag(ENABLED_FLAG, False)
