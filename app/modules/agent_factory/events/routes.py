@@ -29,7 +29,10 @@ from common_lib.modules.agent_factory.events.schemas import (
     EventStatsResponse,
     EventStoreHealthResponse,
 )
-from common_lib.modules.agent_factory.events.service import EventStoreService
+from common_lib.modules.agent_factory.events.service import (
+    EventStoreService,
+    get_shared_event_store_service,
+)
 from common_lib.modules.agent_factory.feature_flags import AGENT_FACTORY_EVENTS_ENABLED
 from common_lib.modules.agent_factory.exceptions import FeatureDisabledError
 
@@ -37,10 +40,8 @@ router = APIRouter()
 
 
 def _get_service() -> EventStoreService:
-    """Get EventStoreService with shared memory store engine."""
-    if not hasattr(_get_service, "_instance"):
-        _get_service._instance = EventStoreService(engine=get_agent_factory_engine())
-    return _get_service._instance
+    """Get the shared EventStoreService for the current engine."""
+    return get_shared_event_store_service(get_agent_factory_engine())
 
 
 def _check_enabled(tenant_id: str = "default") -> None:

@@ -25,7 +25,6 @@ from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_WRITE,
     _audit_request,
     i2w_deps,
-    i2w_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -60,7 +59,7 @@ async def generate_workflow(
     ``i2w_generate_and_execute`` wrapper. Auth + RBAC + rate limit are
     enforced by the dependency stack.
     """
-    identity = await i2w_identity(request=request)  # not strictly needed
+    identity = request.state.i2w_identity
     trace_id = request.headers.get("X-Trace-ID", "")
     defaults: Dict[str, Any] = {
         "user_id_hash": str(getattr(identity, "subject_id", "anon")),
@@ -107,7 +106,7 @@ async def generate_workflow_stream(
     progress event. If the wrapper does not support progress events we
     fall back to a single ``"done"`` event with the final result.
     """
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     trace_id = request.headers.get("X-Trace-ID", "")
     defaults: Dict[str, Any] = {
         "user_id_hash": str(getattr(identity, "subject_id", "anon")),

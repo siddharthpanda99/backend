@@ -23,7 +23,6 @@ from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_WRITE,
     _audit_request,
     i2w_deps,
-    i2w_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,7 +37,7 @@ async def _invoke_plan(
     wrapper: str,
     action: str,
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     trace_id = request.headers.get("X-Trace-ID", "")
     defaults: Dict[str, Any] = {
         "user_id_hash": str(getattr(identity, "subject_id", "anon")),
@@ -94,7 +93,7 @@ async def plan_dry_run(request: Request, body: Dict[str, Any]) -> Dict[str, Any]
     tree; the docs plan for one but it has not landed yet). The
     handler composes the two existing wrappers.
     """
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     plan_dict = body.get("plan") or body
     try:
         validation = invoke_i2w("i2w_validate_plan", plan=plan_dict)
@@ -123,7 +122,7 @@ async def get_plan_yaml(plan_id: str, request: Request) -> Dict[str, Any]:
     plan store; this endpoint is a convenience that emits the
     YAML via ``i2w_emit_yaml`` (re-serialising the stored plan).
     """
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plan.get_yaml")
     # The actual retrieval is delegated to the workflows router's
     # helper. For now we acknowledge with a small response.

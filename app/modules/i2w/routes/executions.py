@@ -25,7 +25,6 @@ from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_READ,
     _audit_request,
     i2w_deps,
-    i2w_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -44,7 +43,7 @@ async def list_executions(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.list")
     try:
         return invoke_i2w("i2w_list_executions", limit=limit, offset=offset)
@@ -59,7 +58,7 @@ async def list_executions(
     response_model=None,
 )
 async def get_execution(execution_id: str, request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.get")
     try:
         return invoke_i2w("i2w_get_execution", execution_id=execution_id)
@@ -74,7 +73,7 @@ async def get_execution(execution_id: str, request: Request) -> Dict[str, Any]:
     response_model=None,
 )
 async def replay_events(execution_id: str, request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.events")
     # The dispatch service exposes a progress emitter; the docs'
     # ``i2w_dispatch_progress`` wrapper is the canonical entry point.
@@ -101,7 +100,7 @@ async def cancel_execution(
     request: Request,
     body: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.cancel")
     try:
         return invoke_i2w(
@@ -123,7 +122,7 @@ async def approve_execution(
     execution_id: str,
     request: Request,
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.approve")
     # Approval is a WS-frame event; the REST surface acknowledges
     # and forwards. No dedicated wrapper yet.
@@ -144,7 +143,7 @@ async def deny_execution(
     execution_id: str,
     request: Request,
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.deny")
     return {
         "status": "accepted",
@@ -163,7 +162,7 @@ async def retry_execution(
     execution_id: str,
     request: Request,
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.retry")
     # Retry triggers a fresh dispatch on the same plan; the WS
     # channel streams the new attempt.
@@ -183,8 +182,9 @@ async def retry_execution(
 async def rollback_execution(
     execution_id: str,
     request: Request,
+    body: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.executions.rollback")
     try:
         return invoke_i2w(

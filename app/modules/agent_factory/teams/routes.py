@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from common_lib.modules.agent_factory.db import get_agent_factory_engine
@@ -28,6 +28,15 @@ def get_team_service() -> TeamService:
 
 class TeamCreateRequest(BaseModel):
     name: str
+    description: str | None = None
+    members: list[dict[str, Any]] | None = None
+    org_relationships: dict[str, Any] | None = None
+    metadata: dict[str, Any] | None = None
+    tenant_id: str = "default"
+
+
+class TeamUpdateRequest(BaseModel):
+    name: str | None = None
     description: str | None = None
     members: list[dict[str, Any]] | None = None
     org_relationships: dict[str, Any] | None = None
@@ -176,6 +185,23 @@ async def instantiate_team_template(
     try:
         return service.instantiate_template(
             template_id, req.team_name, req.tenant_id
+        ).model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.patch("/{team_id}", response_model=dict)
+async def update_team(
+    team_id: UUID,
+    req: TeamUpdateRequest,
+    tenant_id: str | None = Query(default=None),
+    service: TeamService = Depends(get_team_service),
+) -> dict[str, Any]:
+    """Partially update a team; tenant ownership is enforced."""
+    try:
+        data = req.model_dump(exclude_unset=True, exclude={"tenant_id"})
+        return service.update_team(
+            team_id, data, tenant_id or req.tenant_id
         ).model_dump(mode="json")
     except AgentFactoryError as exc:
         raise _handle_error(exc) from exc

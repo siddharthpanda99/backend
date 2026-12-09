@@ -26,7 +26,6 @@ from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_WRITE,
     _audit_request,
     i2w_deps,
-    i2w_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -45,7 +44,7 @@ async def list_training_records(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.records.list")
     try:
         return invoke_i2w("i2w_training_list_records", limit=limit, offset=offset)
@@ -60,7 +59,7 @@ async def list_training_records(
     response_model=None,
 )
 async def get_training_record(record_id: str, request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.records.get")
     # The single-record getter is part of the docs' planned set;
     # surface 501 + a clear pointer to the list endpoint.
@@ -85,7 +84,7 @@ async def record_feedback(
     request: Request,
     body: Dict[str, Any],
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.feedback")
     try:
         return invoke_i2w(
@@ -108,7 +107,7 @@ async def export_training_record(
     request: Request,
     body: Optional[Dict[str, Any]] = Body(default=None),
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.export")
     try:
         return invoke_i2w(
@@ -127,7 +126,7 @@ async def export_training_record(
     response_model=None,
 )
 async def list_datasets(request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.datasets.list")
     # The list-datasets wrapper is part of the docs' planned set
     # (it maps to the Phase 5 ``list_datasets`` method). Until the
@@ -151,7 +150,7 @@ async def run_training_eval(
     request: Request,
     body: Dict[str, Any],
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.eval")
     try:
         return invoke_i2w("i2w_training_evaluate", **body)
@@ -166,7 +165,7 @@ async def run_training_eval(
     response_model=None,
 )
 async def get_eval_result(eval_id: str, request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.eval.get")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -185,7 +184,7 @@ async def get_eval_result(eval_id: str, request: Request) -> Dict[str, Any]:
     response_model=None,
 )
 async def list_golden_records(request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.training.golden.list")
     # Golden records live on disk in tests/regression/scenarios/
     # (per docs/10 §6). Phase 5 stores them in the DB but the

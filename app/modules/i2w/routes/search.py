@@ -25,7 +25,6 @@ from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_READ,
     _audit_request,
     i2w_deps,
-    i2w_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,7 +39,7 @@ async def _invoke_search(
     wrapper: str,
     action: str,
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action=action)
     try:
         return invoke_i2w(wrapper, **body)

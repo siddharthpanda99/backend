@@ -30,7 +30,6 @@ from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_WRITE,
     _audit_request,
     i2w_deps,
-    i2w_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -61,7 +60,7 @@ async def list_plans(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.list")
     # The plan-store list wrapper is not yet registered. We surface
     # an honest 501 + a hint, not a 200 with empty data.
@@ -86,7 +85,7 @@ async def list_plans(
     response_model=None,
 )
 async def get_plan(plan_id: str, request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.get")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -106,7 +105,7 @@ async def get_plan(plan_id: str, request: Request) -> Dict[str, Any]:
     response_model=None,
 )
 async def save_plan(request: Request, body: Dict[str, Any]) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.save")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -130,7 +129,7 @@ async def update_plan(
     request: Request,
     body: Dict[str, Any],
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.update")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -150,7 +149,7 @@ async def update_plan(
     response_model=None,
 )
 async def delete_plan(plan_id: str, request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.delete")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -170,7 +169,7 @@ async def delete_plan(plan_id: str, request: Request) -> Dict[str, Any]:
     response_model=None,
 )
 async def list_plan_versions(plan_id: str, request: Request) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.versions")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -194,7 +193,7 @@ async def execute_saved_plan(
     request: Request,
     body: Optional[Dict[str, Any]] = Body(default=None),
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.execute")
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
@@ -221,7 +220,7 @@ async def refine_plan(
     request: Request,
     body: Dict[str, Any],
 ) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     _audit_request(request, identity, action="i2w.plans.refine")
     # Refinement maps to i2w_resolve_ambiguity today (multi-turn
     # ask-user loop); the dedicated i2w_refine_plan wrapper is part

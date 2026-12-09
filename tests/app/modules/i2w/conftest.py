@@ -15,18 +15,39 @@ import os
 from typing import Any, Dict, List
 from unittest.mock import patch
 
+# Test modules import app wiring during collection, so these must be in the
+# environment before those imports. DISABLE_AUTH is restored from the
+# pre-suite snapshot in tests/conftest.py after the module finishes.
+_I2W_ENABLED_PREVIOUS = os.environ.get("I2W_ENABLED")
+os.environ.update({"DISABLE_AUTH": "true", "I2W_ENABLED": "true"})
+
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-# Enable test auth bypass BEFORE any imports that touch settings.
-os.environ.setdefault("DISABLE_AUTH", "true")
-# Also flip the I2W master flag on so endpoints are not 404'd.
-os.environ.setdefault("I2W_ENABLED", "true")
+
+@pytest.fixture(scope="module", autouse=True)
+def _test_env(disable_auth_original):
+    from app.core.settings import get_settings
+
+    os.environ.update({"DISABLE_AUTH": "true", "I2W_ENABLED": "true"})
+    get_settings.cache_clear()
+    try:
+        yield
+    finally:
+        if disable_auth_original is None:
+            os.environ.pop("DISABLE_AUTH", None)
+        else:
+            os.environ["DISABLE_AUTH"] = disable_auth_original
+        if _I2W_ENABLED_PREVIOUS is None:
+            os.environ.pop("I2W_ENABLED", None)
+        else:
+            os.environ["I2W_ENABLED"] = _I2W_ENABLED_PREVIOUS
+        get_settings.cache_clear()
 
 
 @pytest.fixture
-def i2w_app() -> FastAPI:
+def i2w_app(_test_env) -> FastAPI:
     """Return a FastAPI app with the I2W router mounted at /api/v1/i2w."""
     from app.modules.i2w import router as i2w_router
 
@@ -212,7 +233,8 @@ def mock_identity_dep():
     ]
     identity.is_admin = False
 
-    async def _fake_identity(*args, **kwargs):
+    async def _fake_identity(request: Request):
+        request.state.i2w_identity = identity
         return identity
 
     return identity
@@ -243,7 +265,8 @@ def client_authenticated(i2w_app, mock_identity_dep, request) -> TestClient:
     ]
     identity.is_admin = False
 
-    async def _fake_identity(*args, **kwargs):
+    async def _fake_identity(request: Request):
+        request.state.i2w_identity = identity
         return identity
 
     # Both names must be overridden — the rate-limit dep also

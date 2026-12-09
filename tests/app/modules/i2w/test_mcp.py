@@ -27,13 +27,15 @@ def mcp_server():
 @pytest.fixture
 def mock_invoke():
     """Patch ``invoke_i2w`` so the tools don't touch real services."""
-    from app.modules.i2w.routes import _helpers
+    from app.mcp.tools import i2w as i2w_tools
 
     def fake(name, defaults=None, **kwargs):
         return {"status": "ok", "wrapper": name, "echo": kwargs}
 
-    with patch.object(_helpers, "invoke_i2w", side_effect=fake):
-        yield fake
+    # The tools module imports invoke_i2w at module scope, so patching
+    # _helpers alone would leave the real wrapper bound.
+    with patch.object(i2w_tools, "invoke_i2w", side_effect=fake) as mock:
+        yield mock
 
 
 def _tools_dict(mcp):
@@ -114,9 +116,14 @@ class TestToolExecution:
         assert result["status"] == "ok"
         assert "stages" in result
         # Each per-stage health was queried
-        wrappers_called = {
-            c["name"] for c in mock_invoke.mock_calls if hasattr(c, "__iter__")
-        }
+        wrappers_called = {call.args[0] for call in mock_invoke.call_args_list}
+        assert {
+            "i2w_ingest_health",
+            "i2w_reasoning_health",
+            "i2w_planning_health",
+            "i2w_dispatch_health",
+            "i2w_search_health",
+        } <= wrappers_called
         # Just assert the aggregated response has all five stages
         assert {"ingest", "reason", "plan", "dispatch", "search"} <= set(
             result["stages"]

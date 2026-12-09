@@ -19,13 +19,13 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
 from app.modules.i2w.routes._helpers import invoke_i2w
 from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_READ,
     _audit_request,
-    i2w_identity,
+    require_i2w_master_flag,
 )
 from common_lib.modules.orchestration.instruction_to_workflow.feature_flags import (
     is_instruction_to_workflow_enabled,
@@ -39,7 +39,8 @@ _is_i2w_enabled = is_instruction_to_workflow_enabled
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# All probes, including /health, are invisible when the master I2W flag is off.
+router = APIRouter(dependencies=[Depends(require_i2w_master_flag())])
 
 
 def _stage_health(wrapper: str) -> Dict[str, Any]:

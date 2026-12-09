@@ -66,6 +66,7 @@ async def resolve_permission(
     project_id: str | None = None,
     mission_id: str | None = None,
     execution_id: str | None = None,
+    user_id: str | None = None,
     agent_id: str | None = None,
     task_id: str | None = None,
 ) -> dict[str, Any]:
@@ -76,6 +77,7 @@ async def resolve_permission(
             project_id=project_id,
             mission_id=mission_id,
             execution_id=execution_id,
+            user_id=user_id,
             agent_id=agent_id,
             task_id=task_id,
         )

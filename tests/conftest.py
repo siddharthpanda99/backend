@@ -13,7 +13,40 @@ collection time would initialise its database configuration before test modules
 
 from __future__ import annotations
 
+import os
+
 import pytest
+
+# Captured before any test module can install its auth bypass.
+_ORIGINAL_DISABLE_AUTH = os.environ.get("DISABLE_AUTH")
+
+
+def _clear_settings_cache() -> None:
+    from app.core.settings import get_settings
+
+    get_settings.cache_clear()
+
+
+def _restore_disable_auth() -> None:
+    if _ORIGINAL_DISABLE_AUTH is None:
+        os.environ.pop("DISABLE_AUTH", None)
+    else:
+        os.environ["DISABLE_AUTH"] = _ORIGINAL_DISABLE_AUTH
+    _clear_settings_cache()
+
+
+@pytest.fixture(scope="module")
+def disable_auth_original():
+    """Return the pre-suite DISABLE_AUTH value for module-local restoration."""
+    return _ORIGINAL_DISABLE_AUTH
+
+
+@pytest.fixture(scope="module", autouse=True)
+def preserve_disable_auth():
+    """Prevent a module's auth bypass from leaking into later modules."""
+    _clear_settings_cache()
+    yield
+    _restore_disable_auth()
 
 
 @pytest.fixture(autouse=True)

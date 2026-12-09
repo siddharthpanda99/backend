@@ -134,11 +134,17 @@ I2WIdentity = PlatformIdentity
 
 
 async def i2w_identity(
+    request: Request,
     identity: Annotated[PlatformIdentity, Depends(get_current_identity)],
 ) -> PlatformIdentity:
     """Standard JWT identity. Returns the same ``PlatformIdentity`` that the
     rest of the platform uses. The handler can pull ``tenant_id`` and the
-    ``user_id_hash`` off this object."""
+    ``user_id_hash`` off this object.
+
+    The resolved identity is cached on ``request.state`` so handlers can
+    read it without re-invoking this dependency directly.
+    """
+    request.state.i2w_identity = identity
     return identity
 
 

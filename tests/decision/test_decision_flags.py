@@ -29,9 +29,10 @@ from __future__ import annotations
 
 import os
 
-# Route tests here cover flag semantics, not RBAC. Follow the repo-wide
-# convention for exercising a permission-guarded route in isolation.
-os.environ.setdefault("DISABLE_AUTH", "true")
+# Auth is resolved while the router module below is imported, so the bypass
+# must be in the environment before that import. tests/conftest.py restores
+# the pre-suite value after this module.
+os.environ["DISABLE_AUTH"] = "true"
 
 import pytest
 from fastapi import FastAPI
@@ -48,6 +49,20 @@ from app.modules.decision.routes import router
 #: `require_coordination` layers it on top of the master, so it degrades
 #: cleanly and can always be re-enabled.
 COORDINATION_FLAG = "NEXUS_FF_DECISION_COORDINATION_ENABLED"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_disable_auth(disable_auth_original):
+    from app.core.settings import get_settings
+
+    os.environ["DISABLE_AUTH"] = "true"
+    get_settings.cache_clear()
+    yield
+    if disable_auth_original is None:
+        os.environ.pop("DISABLE_AUTH", None)
+    else:
+        os.environ["DISABLE_AUTH"] = disable_auth_original
+    get_settings.cache_clear()
 
 
 @pytest.fixture()

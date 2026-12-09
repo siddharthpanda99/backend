@@ -8,6 +8,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from common_lib.modules.agent_factory.db import get_agent_factory_engine
+from common_lib.modules.agent_factory.exceptions import ResourceNotFoundError
 from common_lib.modules.agent_factory.feature_flags import AGENT_FACTORY_ENABLED
 from common_lib.modules.agent_factory.commands.service import CommandService
 
@@ -34,6 +35,23 @@ async def list_commands(tenant_id: str = "default") -> dict[str, Any]:
         return {"commands": [c.model_dump() for c in _service.list_commands()]}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/help", response_model=dict)
+async def command_help(command: str | None = None, tenant_id: str = "default") -> dict[str, Any]:
+    """Bespoke help for one command, or an index of every registered command."""
+    _check_enabled(tenant_id)
+    try:
+        return _service.help(command)
+    except ResourceNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.get("/complete", response_model=dict)
+async def complete_command(text: str = "", tenant_id: str = "default") -> dict[str, Any]:
+    """Completion candidates for a partial slash command."""
+    _check_enabled(tenant_id)
+    return {"candidates": _service.complete(text)}
 
 
 @router.post("/execute", response_model=dict)

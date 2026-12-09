@@ -24,11 +24,28 @@ from __future__ import annotations
 
 import os
 
+# Auth is resolved while the router module below is imported, so the bypass
+# must be in the environment before that import. tests/conftest.py restores
+# the pre-suite value after this module.
+os.environ["DISABLE_AUTH"] = "true"
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("DISABLE_AUTH", "true")
+
+@pytest.fixture(scope="module", autouse=True)
+def _restore_disable_auth(disable_auth_original):
+    from app.core.settings import get_settings
+
+    os.environ["DISABLE_AUTH"] = "true"
+    get_settings.cache_clear()
+    yield
+    if disable_auth_original is None:
+        os.environ.pop("DISABLE_AUTH", None)
+    else:
+        os.environ["DISABLE_AUTH"] = disable_auth_original
+    get_settings.cache_clear()
 
 
 @pytest.fixture(scope="module")

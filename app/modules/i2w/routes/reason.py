@@ -18,7 +18,6 @@ from app.modules.i2w.routes.dependencies import (
     I2W_SCOPE_WRITE,
     _audit_request,
     i2w_deps,
-    i2w_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,7 +37,7 @@ router = APIRouter()
     response_model=None,
 )
 async def reason(request: Request, body: Dict[str, Any]) -> Dict[str, Any]:
-    identity = await i2w_identity(request=request)
+    identity = request.state.i2w_identity
     trace_id = request.headers.get("X-Trace-ID", "")
     defaults: Dict[str, Any] = {
         "user_id_hash": str(getattr(identity, "subject_id", "anon")),

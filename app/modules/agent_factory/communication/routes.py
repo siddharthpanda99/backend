@@ -236,6 +236,21 @@ async def get_message(message_id: UUID, tenant_id: str = "default") -> dict[str,
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.get("/mailbox/{message_id}/fanout", response_model=dict)
+async def get_message_fanout(
+    message_id: UUID, tenant_id: str = "default"
+) -> dict[str, Any]:
+    """Get the fan-out audit by primary message ID or any mailbox copy ID."""
+    try:
+        _check_enabled(tenant_id)
+        result = _service.get_message_fanout(message_id, tenant_id)
+        return result.model_dump(mode="json")
+    except ResourceNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except AgentFactoryError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @router.post("/mailbox/poll", response_model=dict)
 async def poll_mailbox(req: MailboxPollRequestModel) -> dict[str, Any]:
     """Poll mailbox for messages."""

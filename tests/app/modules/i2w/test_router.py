@@ -420,11 +420,12 @@ class TestWebSocket:
             raise
 
     def test_handshake_without_token(self, client_authenticated, enable_i2w_flag):
-        """Connect without a token → server closes the socket."""
+        """Connect without a token → server sends an auth error and closes."""
         try:
-            with pytest.raises(Exception):
-                with client_authenticated.websocket_connect("/api/v1/i2w/ws") as ws:
-                    ws.receive_text()
+            with client_authenticated.websocket_connect("/api/v1/i2w/ws") as ws:
+                data = json.loads(ws.receive_text())
+                assert data.get("type") == "error"
+                assert data.get("code") == "I2W_AUTH_MISSING"
         except RuntimeError as exc:
             if "no running event loop" in str(exc).lower():
                 pytest.skip("WS not available in this test env")

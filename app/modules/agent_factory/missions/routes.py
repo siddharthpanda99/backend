@@ -71,6 +71,18 @@ def _check_enabled(tenant_id: str = "default") -> None:
         raise HTTPException(status_code=403, detail="Mission management is disabled")
 
 
+def _raise_http(exc: Exception) -> None:
+    if isinstance(exc, FeatureDisabledError):
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if isinstance(exc, ResourceNotFoundError):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, StateTransitionError):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if isinstance(exc, InvalidArgumentError):
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
 @router.post("", response_model=dict)
 async def create_mission(req: MissionCreateRequest) -> dict[str, Any]:
     """Create a new mission."""
@@ -182,6 +194,21 @@ async def transition_status(
         raise HTTPException(
             status_code=exc.details.get("http_status", 500), detail=str(exc)
         )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/{mission_id}/approve", response_model=dict)
+async def approve_mission(
+    mission_id: str, tenant_id: str = "default"
+) -> dict[str, Any]:
+    """Approve a DRAFT mission and activate it."""
+    try:
+        _check_enabled(tenant_id)
+        mission = _service.approve_mission(UUID(mission_id), tenant_id)
+        return mission.model_dump(mode="json")
+    except AgentFactoryError as exc:
+        _raise_http(exc)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 
