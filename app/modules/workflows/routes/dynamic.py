@@ -62,6 +62,14 @@ class DynamicRunRequest(BaseModel):
         description="Runtime parameter overrides (applied last, highest priority)",
     )
     timeout: int = Field(600, description="Max execution time in seconds")
+    static: Optional[bool] = Field(
+        None,
+        description="True for deterministic static execution (no discovery/registry); False for full engine; None for preset detection",
+    )
+    trace_db: bool = Field(
+        False,
+        description="When running in static mode, persist trace events to observability DB",
+    )
 
 
 class DynamicValidateRequest(BaseModel):
@@ -85,6 +93,8 @@ def _submit_dynamic_run(
     workflow_id: Optional[str],
     overrides: Optional[Dict[str, Any]],
     timeout: int,
+    static: Optional[bool] = None,
+    trace_db: bool = False,
 ) -> JobRecord:
     """Register executors (idempotent) and submit a dynamic-run job."""
     ensure_workflow_executors_registered()
@@ -96,6 +106,8 @@ def _submit_dynamic_run(
             "workflow_id": workflow_id,
             "overrides": overrides or {},
             "timeout": timeout,
+            "static": static,
+            "trace_db": trace_db,
         },
         timeout=float(timeout),
     )
@@ -169,6 +181,8 @@ def dynamic_run(req: DynamicRunRequest):
         workflow_id=req.workflow_id,
         overrides=req.overrides,
         timeout=req.timeout,
+        static=req.static,
+        trace_db=req.trace_db,
     )
     return {"job_id": record.id, "status": record.status}
 
@@ -194,6 +208,8 @@ async def dynamic_run_stream(req: DynamicRunRequest):
         workflow_id=req.workflow_id,
         overrides=req.overrides,
         timeout=req.timeout,
+        static=req.static,
+        trace_db=req.trace_db,
     )
     return StreamingResponse(
         _poll_job_sse(record.id, req.timeout), media_type="text/event-stream"
@@ -379,6 +395,8 @@ async def dynamic_ws_run_stream(websocket: WebSocket):
                     workflow_id=msg.get("workflow_id"),
                     overrides=params if isinstance(params, dict) else None,
                     timeout=int(msg.get("timeout", 600)),
+                    static=msg.get("static"),
+                    trace_db=bool(msg.get("trace_db", False)),
                 )
                 current_job_id = record.id
                 await websocket.send_json(
