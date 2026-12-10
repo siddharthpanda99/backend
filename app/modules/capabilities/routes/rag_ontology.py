@@ -21,7 +21,7 @@ _FLAG = "rag.ontology.enabled"
 def _require_rag_ontology() -> None:
     """404 while the flag is OFF (route does not exist from the client's view)."""
     try:
-        from common_lib.modules.capability_registry.rag_ontology import (
+        from common_lib.modules.capabilities.capability_registry.rag_ontology import (
             is_rag_ontology_enabled,
         )
     except ImportError:
@@ -52,7 +52,7 @@ class SupportReportRequest(BaseModel):
 async def rag_ontology_status() -> dict[str, Any]:
     """Ontology diagnostics. Ungated by design (visible while OFF)."""
     try:
-        from common_lib.modules.capability_registry.rag_ontology import (
+        from common_lib.modules.capabilities.capability_registry.rag_ontology import (
             describe_rag_ontology,
         )
 
@@ -69,7 +69,7 @@ async def rag_ontology_list_ops(
     """List seed ops (flag-gated 404 while OFF)."""
     _require_rag_ontology()
     try:
-        from common_lib.modules.capability_registry.rag_ontology import list_ops
+        from common_lib.modules.capabilities.capability_registry.rag_ontology import list_ops
 
         ops = [d.to_dict() for d in list_ops(domain=domain, kind=kind)]  # type: ignore[arg-type]
         return {"ops": ops, "count": len(ops)}
@@ -84,7 +84,7 @@ async def rag_ontology_get_op(op_id: str) -> dict[str, Any]:
     """Resolve one op ID (latest version when unversioned). Flag-gated."""
     _require_rag_ontology()
     try:
-        from common_lib.modules.capability_registry.rag_ontology import resolve_version
+        from common_lib.modules.capabilities.capability_registry.rag_ontology import resolve_version
 
         return resolve_version(op_id).to_dict()
     except HTTPException:
@@ -100,7 +100,7 @@ async def rag_ontology_resolve(request: ResolveRequest) -> dict[str, Any]:
     """Rank candidate runtimes/loaders for required ops. Flag-gated."""
     _require_rag_ontology()
     try:
-        from common_lib.modules.capability_registry.matcher import resolve_candidates
+        from common_lib.modules.capabilities.capability_registry.matcher import resolve_candidates
 
         return {"ranked": resolve_candidates(request.required, request.candidates)}
     except HTTPException:
@@ -114,7 +114,7 @@ async def rag_ontology_support_report(request: SupportReportRequest) -> dict[str
     """Supported/unsupported split for one candidate. Flag-gated."""
     _require_rag_ontology()
     try:
-        from common_lib.modules.capability_registry.rag_ontology import support_report
+        from common_lib.modules.capabilities.capability_registry.rag_ontology import support_report
 
         return support_report(request.required, request.advertised)
     except HTTPException:
@@ -129,7 +129,7 @@ async def rag_ontology_seed() -> dict[str, Any]:
     _require_rag_ontology()
     try:
         from common_lib.modules.capabilities.rag_seed import seed_rag_capabilities
-        from common_lib.modules.capability_registry.rag_ontology import list_ops
+        from common_lib.modules.capabilities.capability_registry.rag_ontology import list_ops
 
         entries = [d.to_dict() for d in list_ops()]
         return seed_rag_capabilities(entries)
