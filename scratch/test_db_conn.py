@@ -11,7 +11,7 @@ sys.path.insert(0, str(COMMON_LIB_SRC))
 
 from common_lib.modules.data_storage.database.connection import get_db_settings, get_engine, get_session
 from sqlmodel import select, text
-from common_lib.modules.knowledge_hub.models import SourceConfigRecord
+from common_lib.modules.knowledge_engine.knowledge_hub.models import SourceConfigRecord
 
 def main():
     settings = get_db_settings()

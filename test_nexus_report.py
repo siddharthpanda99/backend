@@ -16,7 +16,7 @@ os.environ["MEMORY_BACKEND"] = "in_memory"
 os.environ["DB_URL"] = "sqlite:///:memory:"
 
 # Manually import our new nodes to ensure they are registered
-import common_lib.modules.db_studio.nodes.custom_reporting
+import common_lib.modules.db_studio.nodes.analytics.custom_reporting
 
 from common_lib.modules.core_infrastructure.registry.tool_registry import RegistryService
 

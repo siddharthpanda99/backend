@@ -599,6 +599,13 @@ def _agent_factory_permission_grants_router():
     return router
 
 
+def _monitoring_router():
+    """Lazy-load Monitoring API router."""
+    from app.modules.monitoring.routes.routers import router
+
+    return router
+
+
 def register_routers(
     app: FastAPI,
     api_prefix: str,
@@ -3403,6 +3410,14 @@ def register_routers(
             "tags": ["Monitoring & Observability"],
             "auth": True,
             "module": "db_studio",
+        },
+        {
+            "router": _monitoring_router,
+            "prefix": "/monitoring",
+            "tags": ["Monitoring"],
+            "auth": True,
+            "module": "monitoring",
+            "feature_flag": "observability.api_enabled",
         },
         # ── Security, Auth & Secret Management ──────────────────────────────────────────
         {
