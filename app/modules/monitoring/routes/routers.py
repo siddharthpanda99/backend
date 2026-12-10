@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter
 
-from . import metrics, traces, slos, alerts, health
+from . import metrics, traces, slos, alerts, health, logs
 
 router = APIRouter(prefix="/monitoring", tags=["Monitoring"])
 
@@ -12,3 +12,4 @@ router.include_router(traces.router)
 router.include_router(slos.router)
 router.include_router(alerts.router)
 router.include_router(health.router)
+router.include_router(logs.router)
