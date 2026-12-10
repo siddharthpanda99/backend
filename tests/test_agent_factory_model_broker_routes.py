@@ -20,6 +20,9 @@ from common_lib.modules.agent_factory.agents.runtime_adapter import (
     register_runtime_adapter,
     resolve_runtime_adapter,
 )
+from common_lib.modules.agent_factory.agents.runtime_exceptions import (
+    RuntimeAdapterUnavailableError,
+)
 from common_lib.modules.agent_factory.resources.broker import ModelBroker
 from common_lib.modules.agent_factory.resources.models import BudgetCreate, BudgetLevel
 from common_lib.modules.agent_factory.resources.service import ResourceAccountingService
@@ -61,6 +64,22 @@ class _RouteLifecycleAdapter(AgentRuntimeAdapter):
     def unload_model(self, model, execution_environment=None):
         self.calls.append(("unload", model, dict(execution_environment or {})))
         return {"unloaded": model}
+
+
+class _UnavailableRouteAdapter(_RouteLifecycleAdapter):
+    provider = "unavailable"
+
+    def warm_up_model(self, model, execution_environment=None):
+        raise RuntimeAdapterUnavailableError(
+            f"provider {self.provider!r} runtime is not reachable",
+            provider=self.provider,
+        )
+
+    def unload_model(self, model, execution_environment=None):
+        raise RuntimeAdapterUnavailableError(
+            f"provider {self.provider!r} runtime is not reachable",
+            provider=self.provider,
+        )
 
 
 @pytest.fixture()
@@ -281,6 +300,44 @@ def test_model_load_state_returns_503_for_unregistered_provider(broker_and_clien
     assert "unregistered-provider" in response.json()["detail"]
     stored = client.get(f"/agent-factory/resources/models/{model['id']}")
     assert stored.json()["load_state"] == "failed"
+
+
+def test_model_load_state_returns_503_for_unavailable_registered_adapter(
+    broker_and_client,
+):
+    _, _, client = broker_and_client
+    register_runtime_adapter("unavailable", _UnavailableRouteAdapter())
+    try:
+        model = _register(client, "unreachable-model", provider="unavailable")
+
+        response = client.patch(
+            f"/agent-factory/resources/models/{model['id']}/load-state",
+            json={"state": "loaded"},
+        )
+
+        assert response.status_code == 503, response.text
+        assert "runtime is not reachable" in response.json()["detail"]
+        stored = client.get(f"/agent-factory/resources/models/{model['id']}")
+        assert stored.json()["load_state"] == "failed"
+
+        # The unloaded transition runs the adapter's unload path, which is just as
+        # unavailable: same 503 and the same persisted failure marker.
+        unload_model = _register(
+            client, "unreachable-unload-model", provider="unavailable"
+        )
+        unload = client.patch(
+            f"/agent-factory/resources/models/{unload_model['id']}/load-state",
+            json={"state": "unloaded"},
+        )
+
+        assert unload.status_code == 503, unload.text
+        assert "runtime is not reachable" in unload.json()["detail"]
+        unloaded_stored = client.get(
+            f"/agent-factory/resources/models/{unload_model['id']}"
+        )
+        assert unloaded_stored.json()["load_state"] == "failed"
+    finally:
+        get_runtime_adapter_registry().unregister("unavailable")
 
 
 def test_model_broker_routes_enforce_tenant_isolation(broker_and_client):

@@ -37,23 +37,34 @@ from pathlib import Path
 
 import pytest
 
-# ── Test isolation: set env BEFORE any app/common_lib imports ──────────────
 _TEST_ROOT = Path(tempfile.mkdtemp(prefix="character_studio_tests_"))
-os.environ["CHARACTER_STUDIO_DB_URL"] = f"sqlite:///{_TEST_ROOT}/character_studio.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_ROOT}/platform_app.db"
-os.environ["NEXUS_SKIP_STARTUP_SEEDING"] = "1"
-os.environ["NEXUS_BG_DELAY_SECONDS"] = "0"
+_TEST_ENV = {
+    "CHARACTER_STUDIO_DB_URL": f"sqlite:///{_TEST_ROOT}/character_studio.db",
+    "DATABASE_URL": f"sqlite:///{_TEST_ROOT}/platform_app.db",
+    "NEXUS_SKIP_STARTUP_SEEDING": "1",
+    "NEXUS_BG_DELAY_SECONDS": "0",
+}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _character_studio_env():
+    previous = {key: os.environ.get(key) for key in _TEST_ENV}
+    os.environ.update(_TEST_ENV)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 # ── Repo-rooted fixture paths (absolute, referenced — never copied) ────────
-_REPO_ROOT = Path("/home/siddharth/Documents/Dev/agentic-platform")
-REFERENCE_IMAGE = (
-    _REPO_ROOT
-    / "resources/generated_content/aria_photoshoot/canonical_candidates/zimage/aria_canonical/0001_aria_canonical_front.png"
-)
-THREE_QUARTER_IMAGE = (
-    _REPO_ROOT
-    / "resources/generated_content/aria_photoshoot/canonical_candidates/zimage/aria_canonical/0002_aria_canonical_three_quarter.png"
-)
+# Tracked fixtures (tests/fixtures/character_studio, documented in its README):
+# resources/generated_content is gitignored, so fixtures must not live there.
+_FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "character_studio"
+REFERENCE_IMAGE = _FIXTURES_DIR / "aria_canonical_front.png"
+THREE_QUARTER_IMAGE = _FIXTURES_DIR / "aria_canonical_three_quarter.png"
 
 API = "/api/v1/character-studio"
 
@@ -107,7 +118,7 @@ def _wait_for_deferred_mount(client, timeout_s: float = 300.0) -> None:
 
 
 @pytest.fixture(scope="session")
-def client():
+def client(_character_studio_env):
     from app.main import app
     from fastapi.testclient import TestClient
 
@@ -435,7 +446,9 @@ def test_create_reference_asset_then_approve(client, reference_asset_id):
         f"created asset {reference_asset_id} not in references list"
     )
     assert target["asset_id_str"] == "test_aria_canonical_front"
-    assert target["approval_status"] == "pending"
+    # The session fixture creates *and* approves the canonical reference, so by
+    # the time this test runs the asset is already approved.
+    assert target["approval_status"] == "approved"
     assert target.get("width") == 1024
     assert target.get("height") == 1024
     # The stored path must be the original absolute path, never a copy
@@ -645,41 +658,34 @@ def test_generate_job_sd15_lifecycle(client, test_character):
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-@pytest.mark.order(100)
 def test_cancel_queued_job(client, test_character):
-    # Ensure character exists
-    resp = client.post(
-        f"{API}/characters",
-        json={
-            "character_id": CHARACTER_ID,
-            "name": "Aria Integration",
-            "description": "Integration test character (aria photoshoot fixture)",
-        },
-    )
-    assert resp.status_code in (200, 201), (
-        f"create failed: {resp.status_code} {resp.text}"
-    )
+    """Cancel a queued job through the API and confirm it stays cancelled.
 
-    resp = client.post(
-        f"{API}/characters/{CHARACTER_ID}/generate",
-        json={
-            "intent": "portrait",
-            "provider": "sd15",
-            "steps": 5,
-            "cfg": 1.0,
-            "seed": 42,
-        },
-    )
-    assert resp.status_code in (200, 202), (
-        f"generate failed: {resp.status_code} {resp.text}"
-    )
-    job_id = resp.json().get("job_id")
-    assert job_id, f"job_id missing: {resp.json()}"
+    The character comes from the ``test_character`` fixture (one creation for
+    the whole session) and the job is created through the service rather than
+    ``POST /generate``: that route dispatches an in-process worker, so the
+    cancel request would race a runner that can fail or finish first. A
+    service-created job is genuinely queued and stays queued -- the state the
+    cancellation contract is about -- with no ordering mark or sleep needed.
+    """
+    from common_lib.modules.image_processing.character_studio import operations as studio_ops
 
-    # Give the background worker a moment to pick up the job and check for cancellation
-    import time
-
-    time.sleep(1.0)
+    job = studio_ops.create_generation_job(
+        CHARACTER_ID,
+        intent="portrait",
+        provider="sd15",
+        style_profile=None,
+        checkpoint=None,
+        engine=None,
+        steps=5,
+        cfg=1.0,
+        seed=42,
+        policy=None,
+        prompt_override=None,
+        count=1,
+    )
+    assert job.status == "queued", f"new job is not queued: {job.status}"
+    job_id = str(job.job_id)
 
     resp = client.post(f"{API}/generation-jobs/{job_id}/cancel")
     assert resp.status_code == 200, f"cancel failed: {resp.status_code} {resp.text}"

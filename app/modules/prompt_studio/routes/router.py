@@ -164,7 +164,7 @@ def validate_prompt(payload: PromptValidateRequest) -> PromptValidateResponse:
 
 
 @router.get("/diff", response_model=dict[str, Any])
-def diff_versions(
+def diff_versions_legacy_path(
     from_version: str = Query(...),
     to_version: str = Query(...),
 ) -> dict[str, Any]:
@@ -317,68 +317,8 @@ def delete_skill(name: str) -> dict[str, bool]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
-# Prompt operations
-@router.post("/compose", response_model=PromptComposeResponse)
-async def compose_prompt(payload: PromptComposeRequest) -> PromptComposeResponse:
-    """Compose a full prompt for a role."""
-    try:
-        svc = get_prompt_studio_service()
-        result = await svc.compose_prompt(
-            role=payload.role,
-            base_version=payload.base_version,
-            include_skills=payload.include_skills,
-            variables=payload.variables,
-            policy_data=payload.policy_data,
-        )
-        return PromptComposeResponse(**result)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.post("/preview", response_model=PromptPreviewResponse)
-async def preview_prompt(payload: PromptPreviewRequest) -> PromptPreviewResponse:
-    """Preview a prompt version."""
-    try:
-        svc = get_prompt_studio_service()
-        result = await svc.preview_prompt(
-            version=payload.version,
-            role=payload.role,
-        )
-        return PromptPreviewResponse(**result)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.post("/validate", response_model=PromptValidateResponse)
-def validate_prompt(payload: PromptValidateRequest) -> PromptValidateResponse:
-    """Validate a prompt configuration."""
-    try:
-        svc = get_prompt_studio_service()
-        result = svc.validate_prompt_config(
-            parts=payload.parts,
-            team_sections=payload.team_sections,
-            skills=payload.skills,
-        )
-        return PromptValidateResponse(**result)
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.get("/diff", response_model=dict[str, Any])
-def diff_versions(
-    from_version: str = Query(...),
-    to_version: str = Query(...),
-) -> dict[str, Any]:
-    """Diff two prompt versions."""
-    try:
-        svc = get_prompt_studio_service()
-        return svc.diff_versions(from_version, to_version)
-    except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-
-
 @router.get("/history")
-def get_history() -> list[dict[str, Any]]:
+def get_history_legacy_path() -> list[dict[str, Any]]:
     """Get prompt version history."""
     svc = get_prompt_studio_service()
     return svc.get_history()

@@ -108,6 +108,58 @@ def test_team_template_registry_routes(client):
     assert teams.json()["count"] == 1
 
 
+def test_team_patch_updates_fields_and_enforces_tenant(client):
+    created = client.post(
+        "/agent-factory/teams",
+        json={"name": "Alpha", "description": "Before", "tenant_id": "tenant-a"},
+    )
+    assert created.status_code == 200, created.text
+    team_id = created.json()["id"]
+
+    patched = client.patch(
+        f"/agent-factory/teams/{team_id}",
+        json={
+            "name": "Alpha Prime",
+            "description": "After",
+            "members": [{"role": "lead"}, {"role": "reviewer"}],
+            "metadata": {"source": "patch-test"},
+            "tenant_id": "tenant-a",
+        },
+    )
+    assert patched.status_code == 200, patched.text
+    body = patched.json()
+    assert body["name"] == "Alpha Prime"
+    assert body["description"] == "After"
+    assert [member["role"] for member in body["members"]] == ["lead", "reviewer"]
+    assert body["metadata_json"] == {"source": "patch-test"}
+    assert body["tenant_id"] == "tenant-a"
+
+    foreign = client.patch(
+        f"/agent-factory/teams/{team_id}",
+        json={"name": "Hijacked", "tenant_id": "other"},
+    )
+    assert foreign.status_code == 404, foreign.text
+    foreign_query = client.patch(
+        f"/agent-factory/teams/{team_id}",
+        params={"tenant_id": "other"},
+        json={"name": "Hijacked"},
+    )
+    assert foreign_query.status_code == 404, foreign_query.text
+
+    unchanged = client.get(
+        f"/agent-factory/teams/{team_id}", params={"tenant_id": "tenant-a"}
+    )
+    assert unchanged.status_code == 200
+    assert unchanged.json()["name"] == "Alpha Prime"
+    assert (
+        client.patch(
+            "/agent-factory/teams/00000000-0000-0000-0000-000000000000",
+            json={"name": "Missing", "tenant_id": "tenant-a"},
+        ).status_code
+        == 404
+    )
+
+
 def test_startup_seed_helper_is_idempotent(monkeypatch):
     """The lifespan helper seeds the built-ins without requiring a request."""
     monkeypatch.setattr(FeatureFlagStore, "_instance", None)

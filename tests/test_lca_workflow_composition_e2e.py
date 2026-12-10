@@ -16,14 +16,20 @@ from typing import Any
 
 import pytest
 
-# Ensure all LCA features are live for this workflow run
-os.environ["LIFE_CYCLE_ASSESSMENT__ENABLED"] = "1"
-os.environ["LIFE_CYCLE_ASSESSMENT__SCHEMA"] = "1"
-os.environ["LIFE_CYCLE_ASSESSMENT__PERSISTENCE"] = "1"
-os.environ["LIFE_CYCLE_ASSESSMENT__INVENTORY"] = "1"
-os.environ["LIFE_CYCLE_ASSESSMENT__IMPACT_ASSESSMENT"] = "1"
-os.environ["LIFE_CYCLE_ASSESSMENT__SENSITIVITY"] = "1"
-os.environ["LIFE_CYCLE_ASSESSMENT__MONTE_CARLO"] = "1"
+# Ensure all LCA features are live for this workflow run.  The module-scoped
+# fixture re-applies and restores them so collection-time mutation cannot leak
+# into unrelated test modules.
+_LCA_ENV = {
+    "LIFE_CYCLE_ASSESSMENT__ENABLED": "1",
+    "LIFE_CYCLE_ASSESSMENT__SCHEMA": "1",
+    "LIFE_CYCLE_ASSESSMENT__PERSISTENCE": "1",
+    "LIFE_CYCLE_ASSESSMENT__INVENTORY": "1",
+    "LIFE_CYCLE_ASSESSMENT__IMPACT_ASSESSMENT": "1",
+    "LIFE_CYCLE_ASSESSMENT__SENSITIVITY": "1",
+    "LIFE_CYCLE_ASSESSMENT__MONTE_CARLO": "1",
+}
+_LCA_PREVIOUS_ENV = {key: os.environ.get(key) for key in _LCA_ENV}
+os.environ.update(_LCA_ENV)
 
 from common_lib.modules.data_storage.database.connection import init_db
 from common_lib.modules.workflows.service import WorkflowService
@@ -38,8 +44,17 @@ from common_lib.modules.workflows.subflows.executor import (
 
 @pytest.fixture(scope="module", autouse=True)
 def setup_environment():
-    """Ensure database connection and schema tables exist."""
-    init_db()
+    """Apply the LCA flags, ensure the schema, then restore the environment."""
+    os.environ.update(_LCA_ENV)
+    try:
+        init_db()
+        yield
+    finally:
+        for key, value in _LCA_PREVIOUS_ENV.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def test_lca_workflow_registry_discovery():

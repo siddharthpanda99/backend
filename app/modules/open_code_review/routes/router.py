@@ -3,12 +3,13 @@
 from fastapi import APIRouter
 
 from app.modules.open_code_review.routes import (
-    session_routes,
-    finding_routes,
     config_routes,
-    webhook_routes,
-    ruleset_routes,
+    diff_notes_routes,
+    finding_routes,
     mcp_routes,
+    ruleset_routes,
+    session_routes,
+    webhook_routes,
 )
 
 router = APIRouter()
@@ -16,6 +17,9 @@ router = APIRouter()
 # Include all sub-routers
 router.include_router(
     session_routes.router, prefix="/sessions", tags=["Code Review Sessions"]
+)
+router.include_router(
+    diff_notes_routes.router, prefix="/diff-notes", tags=["Code Review Diff Notes"]
 )
 router.include_router(
     finding_routes.router, prefix="/sessions", tags=["Code Review Findings"]

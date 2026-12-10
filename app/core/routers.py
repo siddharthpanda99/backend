@@ -727,6 +727,11 @@ def register_routers(
 
         return router
 
+    def _static_workflow_router():
+        from app.modules.workflows.routes.static import router
+
+        return router
+
     def _observability_router():
         from app.modules.workflows.routes.observability import router
 
@@ -1485,6 +1490,11 @@ def register_routers(
 
         return router
 
+    def _hospital_management_router():
+        from app.modules.hospital_management.routes import router
+
+        return router
+
     def _claude_mem_router():
         from common_lib.modules.memory.claude_mem_features.api.routes import router
 
@@ -2013,6 +2023,13 @@ def register_routers(
             "router": _workflows_router,
             "prefix": "/workflows",
             "tags": ["Workflows"],
+            "auth": True,
+            "module": "workflows",
+        },
+        {
+            "router": _static_workflow_router,
+            "prefix": "/workflows/static",
+            "tags": ["Static Workflows"],
             "auth": True,
             "module": "workflows",
         },
@@ -3590,6 +3607,14 @@ def register_routers(
             "tags": ["ETRM"],
             "auth": True,
             "module": "etrm",
+        },
+        # ── Hospital Management ────────────────────────────────────────
+        {
+            "router": _hospital_management_router,
+            "prefix": "/hospital",
+            "tags": ["Hospital Management"],
+            "auth": True,
+            "module": "hospital_management",
         },
         # ── Nexus Studio (Custom GPT Builder) ───────────────────────────
         {

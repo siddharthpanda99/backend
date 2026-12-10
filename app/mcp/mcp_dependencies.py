@@ -17,11 +17,6 @@ def resolve_memory_service() -> MemoryService:
     return get_memory_service()
 
 
-def resolve_agent_service():
-    """Helper to get agent service."""
-    return agent_service
-
-
 def resolve_system_service() -> SystemService:
     """Helper to get system service."""
     return SystemService()
@@ -44,27 +39,6 @@ def resolve_fleet_manager():
     from common_lib.modules.ai_models.llm.vllm_fleet_manager import vllm_fleet
 
     return vllm_fleet
-
-
-def resolve_runtime_session():
-    """Helper to get active agent session."""
-    from app.modules.agents.runtime.core import get_active_session
-
-    return get_active_session()
-
-
-def resolve_master_agent():
-    """Helper to get master agent instance."""
-    from app.modules.agents.runtime.core import get_master_agent
-
-    return get_master_agent()
-
-
-def resolve_engine_manager():
-    """Helper to get engine manager."""
-    from app.modules.agents.runtime.core import get_engine_manager
-
-    return get_engine_manager()
 
 
 _knowledge_engine_service_instance = None

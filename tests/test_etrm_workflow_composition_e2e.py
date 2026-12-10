@@ -16,35 +16,41 @@ from typing import Any
 
 import pytest
 
-# Ensure all ETRM features are live for this workflow run
-os.environ["ETRM__ENABLED"] = "1"
-os.environ["ETRM__SCHEMA"] = "1"
-os.environ["ETRM__PERSISTENCE"] = "1"
-os.environ["ETRM__REFERENCE_DATA"] = "1"
-os.environ["ETRM__TRADE_CAPTURE"] = "1"
-os.environ["ETRM__TRADE_LIFECYCLE"] = "1"
-os.environ["ETRM__CONFIRMATION_MATCHING"] = "1"
-os.environ["ETRM__ORDER_MANAGEMENT"] = "1"
-os.environ["ETRM__POSITION_ENGINE"] = "1"
-os.environ["ETRM__MARKET_DATA"] = "1"
-os.environ["ETRM__CURVE_CONSTRUCTION"] = "1"
-os.environ["ETRM__PRICING"] = "1"
-os.environ["ETRM__VALUATION"] = "1"
-os.environ["ETRM__PNL"] = "1"
-os.environ["ETRM__RISK"] = "1"
-os.environ["ETRM__LIMITS"] = "1"
-os.environ["ETRM__CREDIT"] = "1"
-os.environ["ETRM__COLLATERAL"] = "1"
-os.environ["ETRM__POWER"] = "1"
-os.environ["ETRM__GAS"] = "1"
-os.environ["ETRM__PHYSICAL"] = "1"
-os.environ["ETRM__INVENTORY"] = "1"
-os.environ["ETRM__SETTLEMENT"] = "1"
-os.environ["ETRM__INVOICE"] = "1"
-os.environ["ETRM__RECONCILIATION"] = "1"
-os.environ["ETRM__COMPLIANCE"] = "1"
-os.environ["ETRM__REPORTING"] = "1"
-os.environ["ETRM__EVENTS"] = "1"
+# Ensure all ETRM features are live for this workflow run.  The module-scoped
+# fixture re-applies and restores them so collection-time mutation cannot leak
+# into unrelated test modules.
+_ETRM_ENV = {
+    "ETRM__ENABLED": "1",
+    "ETRM__SCHEMA": "1",
+    "ETRM__PERSISTENCE": "1",
+    "ETRM__REFERENCE_DATA": "1",
+    "ETRM__TRADE_CAPTURE": "1",
+    "ETRM__TRADE_LIFECYCLE": "1",
+    "ETRM__CONFIRMATION_MATCHING": "1",
+    "ETRM__ORDER_MANAGEMENT": "1",
+    "ETRM__POSITION_ENGINE": "1",
+    "ETRM__MARKET_DATA": "1",
+    "ETRM__CURVE_CONSTRUCTION": "1",
+    "ETRM__PRICING": "1",
+    "ETRM__VALUATION": "1",
+    "ETRM__PNL": "1",
+    "ETRM__RISK": "1",
+    "ETRM__LIMITS": "1",
+    "ETRM__CREDIT": "1",
+    "ETRM__COLLATERAL": "1",
+    "ETRM__POWER": "1",
+    "ETRM__GAS": "1",
+    "ETRM__PHYSICAL": "1",
+    "ETRM__INVENTORY": "1",
+    "ETRM__SETTLEMENT": "1",
+    "ETRM__INVOICE": "1",
+    "ETRM__RECONCILIATION": "1",
+    "ETRM__COMPLIANCE": "1",
+    "ETRM__REPORTING": "1",
+    "ETRM__EVENTS": "1",
+}
+_ETRM_PREVIOUS_ENV = {key: os.environ.get(key) for key in _ETRM_ENV}
+os.environ.update(_ETRM_ENV)
 
 from common_lib.modules.data_storage.database.connection import init_db
 from common_lib.modules.workflows.service import WorkflowService
@@ -59,8 +65,17 @@ from common_lib.modules.workflows.subflows.executor import (
 
 @pytest.fixture(scope="module", autouse=True)
 def setup_environment():
-    """Ensure database connection and schema tables exist."""
-    init_db()
+    """Apply the ETRM flags, ensure the schema, then restore the environment."""
+    os.environ.update(_ETRM_ENV)
+    try:
+        init_db()
+        yield
+    finally:
+        for key, value in _ETRM_PREVIOUS_ENV.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def test_etrm_workflow_registry_discovery():

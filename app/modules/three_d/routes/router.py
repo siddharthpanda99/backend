@@ -168,28 +168,6 @@ async def generate_3d_async(request: ThreeDGenerateRequest):
     }
 
 
-@router.post("/generate/async")
-async def generate_3d_async(request: ThreeDGenerateRequest):
-    """
-    Queue a 3D generation job asynchronously.
-
-    Returns immediately with a job_id for polling. Use /jobs/{job_id} to check status.
-    """
-    # For now, run synchronously but return job-like response
-    # In production, submit to job queue
-    import uuid
-
-    job_id = str(uuid.uuid4())
-
-    service = get_three_d_service()
-    # Note: Real implementation would use job queue
-    return {
-        "status": "queued",
-        "job_id": job_id,
-        "message": "Job queued. Use /jobs/{job_id} to poll status.",
-    }
-
-
 # ── Model Management Endpoints ────────────────────────────────────────
 
 

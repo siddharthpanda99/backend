@@ -112,12 +112,12 @@ async def lifespan(app: FastAPI):
             _startup_info("Database connection established successfully.")
 
             from common_lib.modules.data_storage.database.connection import init_db
-            from sqlalchemy import text
 
-            # Enable pgvector extension for vector embeddings
+            # Enable pgvector extension for vector embeddings (PostgreSQL only)
             with engine.connect() as connection:
-                connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
-                connection.commit()
+                if connection.dialect.name == "postgresql":
+                    connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector;"))
+                    connection.commit()
             _startup_info("pgvector extension verified.")
 
             # Register metadata BEFORE init_db()

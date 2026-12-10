@@ -21,10 +21,26 @@ from pathlib import Path
 import pytest
 
 _TEST_ROOT = Path(tempfile.mkdtemp(prefix="char_studio_metrics_"))
-os.environ["CHARACTER_STUDIO_DB_URL"] = f"sqlite:///{_TEST_ROOT}/character_studio.db"
-os.environ["DATABASE_URL"] = f"sqlite:///{_TEST_ROOT}/platform_app.db"
-os.environ["NEXUS_SKIP_STARTUP_SEEDING"] = "1"
-os.environ["NEXUS_BG_DELAY_SECONDS"] = "0"
+_TEST_ENV = {
+    "CHARACTER_STUDIO_DB_URL": f"sqlite:///{_TEST_ROOT}/character_studio.db",
+    "DATABASE_URL": f"sqlite:///{_TEST_ROOT}/platform_app.db",
+    "NEXUS_SKIP_STARTUP_SEEDING": "1",
+    "NEXUS_BG_DELAY_SECONDS": "0",
+}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _character_studio_env():
+    previous = {key: os.environ.get(key) for key in _TEST_ENV}
+    os.environ.update(_TEST_ENV)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 API = "/api/v1/character-studio"
 
@@ -48,7 +64,7 @@ def _wait_for_deferred_mount(client, timeout_s: float = 300.0) -> None:
 
 
 @pytest.fixture(scope="session")
-def client():
+def client(_character_studio_env):
     from app.main import app
     from fastapi.testclient import TestClient
 

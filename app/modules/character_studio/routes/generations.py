@@ -10,12 +10,10 @@ from fastapi import APIRouter, HTTPException
 from common_lib.modules.common.feature_flags import is_enabled
 from app.modules.character_studio.routes.models import (
     GenerationBody,
-    GenerationBody,
     VariationsBody,
     ReferenceSheetBody,
     JobRead,
     ListResponse,
-    JobRead,
 )
 
 router = APIRouter()
@@ -65,43 +63,11 @@ def _job_kwargs(
     }
 
 
-def _schedule_generation_job(job: Any) -> None:
-    import asyncio
-
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        # No running loop (non-request context): job stays queued and can be
-        # drained by a dedicated worker via run_generation_job.
-        return
-    job_id = getattr(job, "job_id", job)
-    loop.create_task(_run_generation_job_background(job_id))
-
-
-async def _run_generation_job_background(job_id: Any) -> None:
-    """Worker: execute a queued generation job via common_lib."""
-    import asyncio
-    import logging
-
-    logger = logging.getLogger(__name__)
-    try:
-        ops = _ops()
-        result = await asyncio.to_thread(ops.run_generation_job, job_id)
-        logger.info(
-            "character_studio generation job %s -> %s",
-            job_id,
-            getattr(result, "status", None),
-        )
-    except Exception as exc:  # noqa: BLE001 - common_lib records failure itself
-        logger.exception("character_studio generation job %s crashed: %s", job_id, exc)
-
-
 def _ops():
-    from common_lib.modules.image_processing.character_studio.operations import (
-        run_generation_job,
-    )
+    """Return the operations module (the worker calls ``ops.run_generation_job``)."""
+    from common_lib.modules.image_processing.character_studio import operations
 
-    return run_generation_job
+    return operations
 
 
 def _schedule_generation_job(job: Any) -> None:
@@ -118,22 +84,42 @@ def _schedule_generation_job(job: Any) -> None:
     loop.create_task(_run_generation_job_background(job_id))
 
 
-def _job_kwargs(
-    body: "GenerationBody", count: int = 1, intent: Optional[str] = None
-) -> Dict[str, Any]:
-    return {
-        "intent": intent or body.intent,
-        "provider": body.provider,
-        "style_profile": body.style_profile,
-        "checkpoint": body.checkpoint,
-        "engine": None,
-        "steps": body.steps,
-        "cfg": body.cfg,
-        "seed": body.seed,
-        "policy": body.policy,
-        "prompt_override": body.prompt_override,
-        "count": count,
-    }
+async def _run_generation_job_background(job_id: Any) -> None:
+    """Worker: execute a queued generation job via common_lib.
+
+    ``run_generation_job`` records ``failed`` itself for pipeline errors, but a
+    crash outside its own guard (DB session, import, job lookup) would leave the
+    job non-terminal. The worker therefore marks the job ``failed`` with the
+    error as a last resort, so a crash can never leave a job running forever.
+    """
+    import asyncio
+    import logging
+
+    logger = logging.getLogger(__name__)
+    try:
+        ops = _ops()
+        result = await asyncio.to_thread(ops.run_generation_job, job_id)
+        logger.info(
+            "character_studio generation job %s -> %s",
+            job_id,
+            getattr(result, "status", None),
+        )
+    except Exception as exc:  # noqa: BLE001 - must never escape the worker
+        logger.exception("character_studio generation job %s crashed: %s", job_id, exc)
+        try:
+            failed = _ops().fail_generation_job(
+                job_id, f"{type(exc).__name__}: {exc}"
+            )
+        except Exception:  # noqa: BLE001 - job is already lost; keep the loop alive
+            logger.exception(
+                "character_studio generation job %s could not be marked failed", job_id
+            )
+        else:
+            logger.error(
+                "character_studio generation job %s recorded failed: %s",
+                job_id,
+                getattr(failed, "error", None),
+            )
 
 
 @router.post(

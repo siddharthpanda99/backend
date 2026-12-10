@@ -16,17 +16,13 @@ under test is what a CALLER observes.
 
 from __future__ import annotations
 
-import os
-
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("DISABLE_AUTH", "false")
-
-
 @pytest.fixture()
-def client() -> TestClient:
+def client(monkeypatch) -> TestClient:
+    monkeypatch.setenv("DISABLE_AUTH", "false")
     from app.modules.sessions.routes.index import router
 
     app = FastAPI()
