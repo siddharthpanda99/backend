@@ -744,6 +744,11 @@ def register_routers(
 
         return router
 
+    def _logs_router():
+        from app.modules.observability.routes import router
+
+        return router
+
     def _workflow_configs_router():
         from app.modules.workflows.routes.configs import router
 
@@ -3410,6 +3415,14 @@ def register_routers(
             "tags": ["Monitoring & Observability"],
             "auth": True,
             "module": "db_studio",
+        },
+        {
+            "router": _logs_router,
+            "prefix": "/logs",
+            "tags": ["Logs"],
+            "auth": True,
+            "module": "observability",
+            "feature_flag": "observability.logs_enabled",
         },
         {
             "router": _monitoring_router,
