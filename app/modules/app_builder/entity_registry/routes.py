@@ -11,6 +11,7 @@ carries NO own prefix — single-layer pattern, cf. etrm).
 /{id}/provision — Provision entity type (real pipeline)
 /{id}/ui-metadata — Auto-generated UI form/list/detail metadata
 /{id}/graphql/sdl|descriptor — GraphQL SDL + descriptor (Wave B)
+/graphql + /{id}/graphql — Live GraphQL execution (Wave I, 3 engines)
 /{id}/migrations/* — Per-app Alembic revisions (Wave A, flag-gated)
 /{id}/orchestrate — Orchestration dispatch (flag-gated)
 """
@@ -19,7 +20,7 @@ import logging
 from typing import Optional
 from contextlib import contextmanager
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Body, Path
+from fastapi import APIRouter, Depends, HTTPException, Query, Body, Path, Header
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -599,6 +600,139 @@ async def get_graphql_descriptor(
             status_code=404, detail=f"Entity type '{entity_type_id}' not found"
         )
     return build_graphql_descriptor(dict(entity_type.definition_json or {}))
+
+
+# ─── Live GraphQL execution (Wave I: strawberry | ariadne | graphene) ──
+# Thin transport: flag-gate, resolve engine (query param > env
+# APP_BUILDER_GRAPHQL_ENGINE > manifest > strawberry), delegate to the
+# common_lib GraphQLExecutionService (same EntityRuntimeService store as
+# REST). GraphQL field/validation errors return HTTP 200 with
+# {data, errors}; engine-config errors are typed HTTP errors.
+
+
+class _GraphQLExecuteRequest(BaseModel):
+    query: str
+    variables: Optional[dict] = None
+    operationName: Optional[str] = None
+    entity_type_id: Optional[str] = None
+
+
+def _graphql_roles(x_roles: Optional[str]) -> Optional[list[str]]:
+    if not x_roles:
+        return None
+    roles = [part.strip() for part in x_roles.split(",") if part.strip()]
+    return roles or None
+
+
+def _execute_graphql(
+    definitions: dict,
+    request: _GraphQLExecuteRequest,
+    engine: Optional[str],
+    db: Session,
+    x_roles: Optional[str],
+) -> dict:
+    from common_lib.modules.app_builder.entity_registry.errors import (
+        EntityValidationError,
+    )
+    from common_lib.modules.app_builder.entity_registry.graphql_engines import (
+        GraphQLExecutionService,
+    )
+    from common_lib.modules.app_builder.entity_registry.graphql_engines.errors import (
+        EngineUnavailableError,
+        UnknownGraphQLEngineError,
+    )
+
+    try:
+        return GraphQLExecutionService().execute_for_definitions(
+            definitions,
+            request.query,
+            variables=request.variables,
+            context={"db": db, "roles": _graphql_roles(x_roles)},
+            engine=engine,
+            operation_name=request.operationName,
+        )
+    except UnknownGraphQLEngineError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{exc.message} Valid engines: {', '.join(exc.valid_engines)}",
+        ) from exc
+    except EngineUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=exc.message) from exc
+    except EntityValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+
+
+@router.post("/graphql")
+async def execute_graphql_aggregate(
+    request: _GraphQLExecuteRequest,
+    engine: Optional[str] = Query(
+        None, description="GraphQL engine: strawberry | ariadne | graphene"
+    ),
+    x_roles: Optional[str] = Header(None, alias="X-Roles"),
+    db: Session = Depends(get_db_session),
+):
+    """Execute a GraphQL document against ALL active entity definitions.
+
+    This is the platform default execution path
+    (``POST /api/v1/entity-registry/graphql``; frontend
+    ``DEFAULT_GRAPHQL_ENDPOINT``). Set ``entity_type_id`` in the body to
+    scope execution to one entity type.
+    """
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_graphql_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.models import (
+        EntityTypeDefinitionRecord,
+    )
+
+    _require_flag(is_graphql_enabled(), "APP_BUILDER_RUNTIME_GRAPHQL_ENABLED")
+    from sqlalchemy import select
+
+    records = db.execute(select(EntityTypeDefinitionRecord)).scalars().all()
+    definitions = {
+        str(record.id): dict(record.definition_json or {})
+        for record in records
+        if getattr(record, "status", "active") != "archived"
+    }
+    if request.entity_type_id:
+        scoped = definitions.get(request.entity_type_id)
+        if scoped is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Entity type '{request.entity_type_id}' not found",
+            )
+        definitions = {request.entity_type_id: scoped}
+    if not definitions:
+        raise HTTPException(
+            status_code=422,
+            detail="No active entity definitions to execute GraphQL against",
+        )
+    return _execute_graphql(definitions, request, engine, db, x_roles)
+
+
+@router.post("/{entity_type_id}/graphql")
+async def execute_graphql_for_entity(
+    entity_type_id: str,
+    request: _GraphQLExecuteRequest,
+    engine: Optional[str] = Query(
+        None, description="GraphQL engine: strawberry | ariadne | graphene"
+    ),
+    x_roles: Optional[str] = Header(None, alias="X-Roles"),
+    db: Session = Depends(get_db_session),
+):
+    """Execute a GraphQL document against one entity type's schema."""
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_graphql_enabled,
+    )
+
+    _require_flag(is_graphql_enabled(), "APP_BUILDER_RUNTIME_GRAPHQL_ENABLED")
+    entity_type = service.get_entity_type(db, entity_type_id)
+    if not entity_type:
+        raise HTTPException(
+            status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+        )
+    definitions = {entity_type_id: dict(entity_type.definition_json or {})}
+    return _execute_graphql(definitions, request, engine, db, x_roles)
 
 
 class _MigrationGenerateRequest(BaseModel):
