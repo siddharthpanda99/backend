@@ -309,7 +309,7 @@ async def generate_prompts(request: GeneratePromptRequest):
         from common_lib.modules.image_processing.functions.text.dynamic_engine.wildcards import (
             WildcardManager,
         )
-        from common_lib.modules.wildcards.service import WildcardService
+        from common_lib.modules.prompt_studio.wildcards.service import WildcardService
 
         fallback_mgr = WildcardManager(str(WildcardService.DEFAULT_ROOT_DIR))
         db_wildcard_mgr = DbWildcardManager(fallback_mgr)

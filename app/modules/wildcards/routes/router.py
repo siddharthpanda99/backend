@@ -10,7 +10,7 @@ from common_lib.modules.data_storage.database.connection import (
     get_session,
     _get_db_service,
 )
-from common_lib.modules.wildcards.service import WildcardService
+from common_lib.modules.prompt_studio.wildcards.service import WildcardService
 from common_lib.modules.image_processing.vision.schemas import (
     WildcardRecordSchema,
     WildcardListResponse,
