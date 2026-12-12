@@ -15,7 +15,7 @@ from __future__ import annotations
 
 # (module, qualname) — the class is still there, the decorator is not.
 REMOVED_ENUM_CLASSES: list[tuple[str, str]] = [
-    ("common_lib.modules.adapters.interfaces", "EntityCategory"),
+    ("common_lib.modules.integration.interfaces.entity_contracts", "EntityCategory"),
     ("common_lib.modules.agentic_os.builders.base", "BuilderType"),
     ("common_lib.modules.agentic_os.config.schema", "FieldType"),
     ("common_lib.modules.agentic_os.sections.base", "SectionType"),
