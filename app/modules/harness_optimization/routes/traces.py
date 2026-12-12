@@ -8,14 +8,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
-from common_lib.modules.harness_optimization.service import (
+from common_lib.modules.orchestration.harness_optimization.service import (
     get_harness_optimization_service,
 )
-from common_lib.modules.harness_optimization.flags import (
+from common_lib.modules.orchestration.harness_optimization.flags import (
     is_hos_enabled,
     is_trace_collector_enabled,
 )
-from common_lib.modules.harness_optimization.exceptions import FeatureDisabledError
+from common_lib.modules.orchestration.harness_optimization.exceptions import FeatureDisabledError
 
 from app.modules.harness_optimization.routes.schemas import (
     TraceEventRead,

@@ -8,11 +8,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
-from common_lib.modules.harness_optimization.service import (
+from common_lib.modules.orchestration.harness_optimization.service import (
     get_harness_optimization_service,
 )
-from common_lib.modules.harness_optimization.flags import is_hos_enabled
-from common_lib.modules.harness_optimization.exceptions import FeatureDisabledError
+from common_lib.modules.orchestration.harness_optimization.flags import is_hos_enabled
+from common_lib.modules.orchestration.harness_optimization.exceptions import FeatureDisabledError
 
 from app.modules.harness_optimization.routes.schemas import (
     RunCreate,
@@ -103,7 +103,7 @@ def get_run(run_id: UUID, service=Depends(_get_service)):
 def cancel_run(run_id: UUID, service=Depends(_get_service)):
     """Cancel a running optimization run."""
     # Note: service doesn't have cancel_run yet
-    from common_lib.modules.harness_optimization.exceptions import HOSError
+    from common_lib.modules.orchestration.harness_optimization.exceptions import HOSError
 
     raise HOSError("Not implemented yet")
 
@@ -116,7 +116,7 @@ def cancel_run(run_id: UUID, service=Depends(_get_service)):
 def resume_run(run_id: UUID, service=Depends(_get_service)):
     """Resume an optimization run from a checkpoint if fingerprint-compatible."""
     # Note: service doesn't have resume_run yet
-    from common_lib.modules.harness_optimization.exceptions import HOSError
+    from common_lib.modules.orchestration.harness_optimization.exceptions import HOSError
 
     raise HOSError("Not implemented yet")
 
@@ -185,7 +185,7 @@ def list_executions(run_id: UUID, service=Depends(_get_service)):
 def get_execution(run_id: UUID, execution_id: UUID, service=Depends(_get_service)):
     """Get execution details by ID."""
     # Note: service doesn't have get_execution yet
-    from common_lib.modules.harness_optimization.exceptions import HOSError
+    from common_lib.modules.orchestration.harness_optimization.exceptions import HOSError
 
     raise HOSError("Not implemented yet")
 
