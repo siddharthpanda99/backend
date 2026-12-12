@@ -151,7 +151,7 @@ def test_key_id_contract_drift_is_real():
         "KeyService.get_key(key_id: int) in "
         "common_lib/modules/secrets_manager/keys_management/service.py:418 and the "
         "execute-engine test fixture in "
-        "app/modules/connectors/tests/test_execute_engine.py."
+        "common_lib/modules/plugins/connectors/tests/test_execute_engine.py."
     )
     with pytest.raises(Exception):
         Connection(
@@ -171,7 +171,9 @@ def test_execute_flow_fixture_uses_declared_key_id_type():
     """
     import inspect
 
-    from app.modules.connectors.tests.test_execute_engine import TestExecuteFlow
+    from common_lib.modules.plugins.connectors.tests.test_execute_engine import (
+        TestExecuteFlow,
+    )
 
     sig = inspect.signature(TestExecuteFlow._make_connection)
     assert sig.parameters["key_id"].default == "1"

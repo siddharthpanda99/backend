@@ -17,7 +17,10 @@ from common_lib.modules.plugins.connectors.registry import get_connector_registr
 from common_lib.modules.plugins.connectors.models.db import ConnectorRecord
 from common_lib.modules.data_storage.database.connection import get_session
 from sqlmodel import select
-from app.modules.connectors.providers import get_provider, get_registered_ids
+from common_lib.modules.plugins.connectors.execution.providers import (
+    get_provider,
+    get_registered_ids,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +47,13 @@ def _generate_schema_from_path(path: str) -> Dict[str, Any]:
     properties = {}
     for p in params:
         # Derive a human-readable description (specific patterns before generic underscore replace)
-        readable = p.replace("id_or_key", "ID or key").replace("_id", " ID").replace("_uuid", " UUID").replace("_slug", " slug").replace("_", " ")
+        readable = (
+            p.replace("id_or_key", "ID or key")
+            .replace("_id", " ID")
+            .replace("_uuid", " UUID")
+            .replace("_slug", " slug")
+            .replace("_", " ")
+        )
         properties[p] = {
             "type": "string",
             "description": f"{readable}",
@@ -70,7 +79,7 @@ def _get_fallback_endpoints() -> Dict[str, Dict[str, Any]]:
     if _FALLBACK_ENDPOINTS is not None:
         return _FALLBACK_ENDPOINTS
 
-    from app.modules.connectors.execute_engine import TOOL_ENDPOINTS
+    from common_lib.modules.plugins.connectors.execution.engine import TOOL_ENDPOINTS
 
     _FALLBACK_ENDPOINTS = {}
     for tool_id, (method, path) in TOOL_ENDPOINTS.items():
@@ -98,7 +107,7 @@ def _extract_provider_endpoints(provider_id: str) -> Dict[str, Dict[str, Any]]:
     # Pattern 1: Module-level _ENDPOINTS dicts (e.g. Atlassian provider)
     try:
         provider_module = importlib.import_module(
-            f"app.modules.connectors.providers.{provider_id}.provider"
+            f"common_lib.modules.plugins.connectors.execution.providers.{provider_id}.provider"
         )
         for attr_name in dir(provider_module):
             if attr_name.endswith("_ENDPOINTS") and attr_name != "ATLASSIAN_ENDPOINTS":
@@ -253,7 +262,6 @@ async def mcp_get_connector(connector_id: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
-
 @router.get("/provider-endpoints")
 async def mcp_connector_provider_endpoints(
     connector_id: Optional[str] = None,
@@ -289,7 +297,11 @@ async def mcp_connector_provider_endpoints(
             continue
 
         provider_cls = get_provider(pid)
-        display_name = getattr(provider_cls, "display_name", pid.title()) if provider_cls else pid.title()
+        display_name = (
+            getattr(provider_cls, "display_name", pid.title())
+            if provider_cls
+            else pid.title()
+        )
 
         endpoint_list = list(endpoints.values())
 
@@ -301,7 +313,8 @@ async def mcp_connector_provider_endpoints(
         if search:
             sl = search.lower()
             endpoint_list = [
-                e for e in endpoint_list
+                e
+                for e in endpoint_list
                 if sl in e["tool_id"].lower() or sl in e["url_path"].lower()
             ]
 
@@ -327,14 +340,14 @@ async def mcp_connector_provider_endpoints(
     if include_fallback:
         fallback = _get_fallback_endpoints()
         fallback_list = [
-            e for e in fallback.values()
-            if e["tool_id"] not in seen_tool_ids
+            e for e in fallback.values() if e["tool_id"] not in seen_tool_ids
         ]
 
         if search:
             sl = search.lower()
             fallback_list = [
-                e for e in fallback_list
+                e
+                for e in fallback_list
                 if sl in e["tool_id"].lower() or sl in e["url_path"].lower()
             ]
 

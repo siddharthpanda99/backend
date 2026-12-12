@@ -8,13 +8,15 @@ Each connector carries:
 
 Data is loaded from ``app/resources/connector_seeds.json``. That file is
 DERIVED from the real connector implementations by
-``app/modules/connectors/derive_connector_catalogue.py`` and is committed.
+``common_lib.modules.plugins.connectors.execution.catalogue`` and is
+committed. (The data file stays here in Backend; only the derivation logic
+moved to common_lib.)
 
 Used by the seed endpoint and lifespan startup.
 
 Note: the catalogue describes the *REST* connectors under
-``app/modules/connectors/providers/``. It is a different thing from the
-knowledge-ingestion sources under
+``common_lib/modules/plugins/connectors/execution/providers/``. It is a
+different thing from the knowledge-ingestion sources under
 ``common_lib/modules/plugins/native/`` (github, rss, s3, webdav, ...), which
 take credentials as constructor arguments and produce RawDocuments; they are
 registered through ``knowledge_engine.ingestion.registry`` instead.
@@ -81,11 +83,12 @@ def _describe_missing() -> str:
         f"{SEEDS_FILENAME} was not found in any of the "
         f"{len(_candidate_seed_paths())} candidate locations, so the connector "
         f"catalogue is empty and GET /api/v1/connectors/ returns 0 items. "
-        f"Restore it with: ./.venv/bin/python -m "
-        f"app.modules.connectors.derive_connector_catalogue (from "
+        f"Restore it with: uv run python -m "
+        f"common_lib.modules.plugins.connectors.execution.catalogue (from "
         f"Backend Monorepo/Backend). That file is derived from the connector "
-        f"providers under app/modules/connectors/providers/ and from "
-        f"execute_engine.TOOL_ENDPOINTS, and it is meant to be committed. "
+        f"providers under "
+        f"common_lib/modules/plugins/connectors/execution/providers/ and from "
+        f"execution.engine.TOOL_ENDPOINTS, and it is meant to be committed. "
         f"Searched: {_candidate_seed_paths()}"
     )
 
@@ -101,8 +104,8 @@ def get_connector_seeds() -> List[Dict[str, Any]]:
 
     The catalogue itself is no longer scraped out of this module. It is derived
     from the real connector implementations by
-    ``app/modules/connectors/derive_connector_catalogue.py`` and committed to
-    ``app/resources/connector_seeds.json``.
+    ``common_lib.modules.plugins.connectors.execution.catalogue`` and
+    committed to ``app/resources/connector_seeds.json``.
     """
     json_path = resolve_seeds_path()
     if json_path is None:

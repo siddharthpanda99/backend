@@ -5,8 +5,11 @@
 /api/v1/connectors/execute — execute a tool via a connection
 /api/v1/connections/{id}/audit — connection changelog
 
-All logic delegated to common_lib.modules.connectors.connection_service.ConnectionService.
-Execution engine is injected from Backend to avoid circular dependencies.
+All logic delegated to
+common_lib.modules.plugins.connectors.connection_service.ConnectionService.
+The execution engine lives in common_lib
+(``plugins.connectors.execution``); its ``execute`` callable is passed to
+ConnectionService so the service stays transport/engine-agnostic.
 """
 
 import logging
@@ -28,7 +31,7 @@ from common_lib.modules.plugins.connectors.schemas import (
     AuditListResponse,
 )
 from common_lib.modules.plugins.connectors.connection_service import ConnectionService
-from app.modules.connectors.execute_engine import get_execution_engine
+from common_lib.modules.plugins.connectors.execution.engine import get_execution_engine
 
 logger = logging.getLogger(__name__)
 
@@ -49,12 +52,17 @@ async def list_connections(
     app_id: Optional[str] = Query(None),
 ):
     res = ConnectionService.list_connections(
-        user_id=user_id, connector_id=connector_id, status=status,
-        search=search, offset=offset, limit=limit,
+        user_id=user_id,
+        connector_id=connector_id,
+        status=status,
+        search=search,
+        offset=offset,
+        limit=limit,
     )
     if app_id:
         filtered = [
-            item for item in res.items
+            item
+            for item in res.items
             if item.metadata_json and item.metadata_json.get("app_id") == app_id
         ]
         res.items = filtered
@@ -73,7 +81,9 @@ async def create_connection(data: ConnectionCreate, user_id: str = "default"):
 
 
 @router.put("/{connection_id}", response_model=ConnectionResponse)
-async def update_connection(connection_id: str, data: ConnectionUpdate, user_id: str = "default"):
+async def update_connection(
+    connection_id: str, data: ConnectionUpdate, user_id: str = "default"
+):
     return ConnectionService.update_connection(connection_id, data, user_id)
 
 
@@ -91,7 +101,9 @@ async def test_connection(connection_id: str, user_id: str = "default"):
 async def execute_tool_on_connection(connection_id: str, request: ToolExecuteRequest):
     eng = get_execution_engine()
     return ConnectionService.execute_tool_on_connection(
-        connection_id, request, eng.execute,
+        connection_id,
+        request,
+        eng.execute,
     )
 
 
@@ -100,14 +112,18 @@ async def execute_tool_on_connection(connection_id: str, request: ToolExecuteReq
 # ---------------------------------------------------------------------------
 
 
-@router.get("/{connection_id}/execute/history", response_model=ExecutionHistoryListResponse)
+@router.get(
+    "/{connection_id}/execute/history", response_model=ExecutionHistoryListResponse
+)
 async def get_execution_history(
     connection_id: str,
     tool_id: Optional[str] = None,
     offset: int = 0,
     limit: int = 50,
 ):
-    return ConnectionService.get_execution_history(connection_id, tool_id, offset, limit)
+    return ConnectionService.get_execution_history(
+        connection_id, tool_id, offset, limit
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +138,9 @@ async def get_connection_audit_log(
     offset: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=200),
 ):
-    return ConnectionService.get_connection_audit_log(connection_id, action, offset, limit)
+    return ConnectionService.get_connection_audit_log(
+        connection_id, action, offset, limit
+    )
 
 
 # ---------------------------------------------------------------------------

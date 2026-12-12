@@ -1,7 +1,7 @@
 """Backend Messaging Adapters — register Slack/Email dispatch with the gateway.
 
 These adapters bridge the pure common_lib MessagingGateway to the
-backend-specific ConnectorExecutionEngine and are registered during
+common_lib ConnectorExecutionEngine and are registered during
 application startup (e.g., in main.py's lifespan).
 
 Usage (in app startup):
@@ -25,7 +25,9 @@ logger = logging.getLogger(__name__)
 async def _slack_adapter(msg: Message) -> DispatchResult:
     """Dispatch a message to Slack via ConnectorExecutionEngine."""
     try:
-        from app.modules.connectors.execute_engine import ConnectorExecutionEngine
+        from common_lib.modules.plugins.connectors.execution.engine import (
+            ConnectorExecutionEngine,
+        )
         from common_lib.modules.plugins.connectors.models.connection import (
             Connection,
         )
@@ -48,13 +50,15 @@ async def _slack_adapter(msg: Message) -> DispatchResult:
             form_data=msg.metadata.get("form_data", {}),
         )
         return DispatchResult(
-            success=True, channel=msg.channel,
+            success=True,
+            channel=msg.channel,
             provider_response=result,
         )
     except Exception as e:
         logger.error(f"Slack adapter failed: {e}")
         return DispatchResult(
-            success=False, channel=msg.channel,
+            success=False,
+            channel=msg.channel,
             error=f"Slack dispatch failed: {e}",
         )
 
@@ -62,7 +66,9 @@ async def _slack_adapter(msg: Message) -> DispatchResult:
 async def _email_adapter(msg: Message) -> DispatchResult:
     """Dispatch a message as email via ConnectorExecutionEngine (SendGrid)."""
     try:
-        from app.modules.connectors.execute_engine import ConnectorExecutionEngine
+        from common_lib.modules.plugins.connectors.execution.engine import (
+            ConnectorExecutionEngine,
+        )
         from common_lib.modules.plugins.connectors.models.connection import (
             Connection,
         )
@@ -79,7 +85,11 @@ async def _email_adapter(msg: Message) -> DispatchResult:
             tool_id="sendgrid.send_email",
             params={
                 "personalizations": [{"to": [{"email": msg.recipient}]}],
-                "from": {"email": msg.metadata.get("from_email", "notifications@platform.local")},
+                "from": {
+                    "email": msg.metadata.get(
+                        "from_email", "notifications@platform.local"
+                    )
+                },
                 "subject": msg.subject,
                 "content": [{"type": "text/plain", "value": msg.body}],
             },
@@ -87,13 +97,15 @@ async def _email_adapter(msg: Message) -> DispatchResult:
             form_data=msg.metadata.get("form_data", {}),
         )
         return DispatchResult(
-            success=True, channel=msg.channel,
+            success=True,
+            channel=msg.channel,
             provider_response=result,
         )
     except Exception as e:
         logger.error(f"Email adapter failed: {e}")
         return DispatchResult(
-            success=False, channel=msg.channel,
+            success=False,
+            channel=msg.channel,
             error=f"Email dispatch failed: {e}",
         )
 
@@ -106,16 +118,17 @@ def register_messaging_adapters():
     gateway = get_messaging_gateway()
 
     gateway.register_adapter(
-        MessageChannel.SLACK, _slack_adapter,
+        MessageChannel.SLACK,
+        _slack_adapter,
         name="Slack via Connectors",
     )
     gateway.register_adapter(
-        MessageChannel.EMAIL, _email_adapter,
+        MessageChannel.EMAIL,
+        _email_adapter,
         name="Email via SendGrid",
     )
 
     logger.info(
-        "Messaging adapters registered: slack, email — "
-        "%d total external adapters",
+        "Messaging adapters registered: slack, email — %d total external adapters",
         len(gateway.get_registered_adapters()),
     )

@@ -19,6 +19,7 @@ Usage:
 import argparse
 import ast
 import importlib
+import importlib.util
 import inspect
 import logging
 import os
@@ -33,10 +34,23 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = SCRIPT_DIR.parent
-CONNECTORS_DIR = BACKEND_DIR / "app" / "modules" / "connectors"
-PROVIDERS_DIR = CONNECTORS_DIR / "providers"
-EXECUTE_ENGINE_PATH = CONNECTORS_DIR / "execute_engine.py"
-SEED_PATH = CONNECTORS_DIR.parent.parent / "resources" / "connector_seeds.json"
+# Provider implementations + execution engine moved to common_lib
+# (plugins/connectors/execution/); the seed data file stays in Backend.
+COMMON_LIB_CONNECTORS_DIR = (
+    BACKEND_DIR.parent
+    / "Python Libs"
+    / "common_lib"
+    / "src"
+    / "common_lib"
+    / "modules"
+    / "plugins"
+    / "connectors"
+)
+PROVIDERS_DIR = COMMON_LIB_CONNECTORS_DIR / "execution" / "providers"
+EXECUTE_ENGINE_PATH = COMMON_LIB_CONNECTORS_DIR / "execution" / "engine.py"
+SEED_PATH = BACKEND_DIR / "app" / "resources" / "connector_seeds.json"
+PROVIDERS_MODULE = "common_lib.modules.plugins.connectors.execution.providers"
+ENGINE_MODULE = "common_lib.modules.plugins.connectors.execution.engine"
 
 # Ensure project root is on sys.path (so we can import app modules)
 _SYS_PATH_SET = False
@@ -98,7 +112,9 @@ class PackageResult:
             if verbose or c.status == Check.FAIL:
                 lines.append(str(c))
         if not verbose and self.passed:
-            lines.append(f"  [OK] All {len(self.checks)} checks passed ({self.total_endpoints} endpoints)")
+            lines.append(
+                f"  [OK] All {len(self.checks)} checks passed ({self.total_endpoints} endpoints)"
+            )
         return "\n".join(lines)
 
 
@@ -115,7 +131,9 @@ def check_syntax(filepath: Path) -> Check:
         ast.parse(source, filename=str(filepath))
         return Check(name, Check.PASS)
     except SyntaxError as e:
-        return Check(name, Check.FAIL, f"{e.msg} at line {e.lineno}: {e.text and e.text.strip()}")
+        return Check(
+            name, Check.FAIL, f"{e.msg} at line {e.lineno}: {e.text and e.text.strip()}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -142,10 +160,12 @@ def check_provider_package(pkg_dir: Path) -> Optional[PackageResult]:
     # 3. Import check (can the module be loaded?)
     try:
         _ensure_path()
-        mod_name = f"app.modules.connectors.providers.{name}.provider"
+        mod_name = f"{PROVIDERS_MODULE}.{name}.provider"
         spec = importlib.util.find_spec(mod_name)
         if spec is None:
-            result.add(Check("Module import", Check.FAIL, f"module {mod_name} not found"))
+            result.add(
+                Check("Module import", Check.FAIL, f"module {mod_name} not found")
+            )
             return result
         mod = importlib.import_module(mod_name)
         result.add(Check("Module import", Check.PASS))
@@ -173,13 +193,24 @@ def check_provider_package(pkg_dir: Path) -> Optional[PackageResult]:
         result.add(Check("provider_id", Check.PASS, f"'{pid}'"))
 
     # 6. Inherits from proper base
-    from app.modules.connectors.providers.base import BaseConnectorProvider, RESTProvider
+    from common_lib.modules.plugins.connectors.execution.providers.base import (
+        BaseConnectorProvider,
+        RESTProvider,
+    )
 
     proper_base = issubclass(provider_cls, BaseConnectorProvider)
     if not proper_base:
-        result.add(Check("Base class", Check.FAIL, "does not inherit from BaseConnectorProvider"))
+        result.add(
+            Check(
+                "Base class", Check.FAIL, "does not inherit from BaseConnectorProvider"
+            )
+        )
     else:
-        base_name = "RESTProvider" if issubclass(provider_cls, RESTProvider) else "BaseConnectorProvider"
+        base_name = (
+            "RESTProvider"
+            if issubclass(provider_cls, RESTProvider)
+            else "BaseConnectorProvider"
+        )
         result.add(Check("Base class", Check.PASS, base_name))
 
     # 7. Endpoint validation
@@ -189,7 +220,11 @@ def check_provider_package(pkg_dir: Path) -> Optional[PackageResult]:
     # Also check for product-specific dictionaries (Atlassian pattern)
     for attr_name in dir(mod):
         attr_val = getattr(mod, attr_name)
-        if isinstance(attr_val, dict) and attr_name.endswith("_ENDPOINTS") and not attr_name.startswith("_"):
+        if (
+            isinstance(attr_val, dict)
+            and attr_name.endswith("_ENDPOINTS")
+            and not attr_name.startswith("_")
+        ):
             endpoints.update(attr_val)
 
     if not endpoints:
@@ -226,12 +261,15 @@ def check_provider_package(pkg_dir: Path) -> Optional[PackageResult]:
             dupes.add(tid)
         seen_ids.add(tid)
     if dupes:
-        result.add(Check("No duplicate tool IDs", Check.FAIL, f"duplicates: {sorted(dupes)}"))
+        result.add(
+            Check("No duplicate tool IDs", Check.FAIL, f"duplicates: {sorted(dupes)}")
+        )
     else:
         result.add(Check("No duplicate tool IDs", Check.PASS))
 
     # 9. Extract path parameters and check they match tool_id prefix
     import re
+
     param_re = re.compile(r"\{(\w+)\}")
     missing_params: List[str] = []
     for tid, ep_tuple in endpoints.items():
@@ -268,9 +306,11 @@ def check_fallback_endpoints() -> PackageResult:
     # Import and grab TOOL_ENDPOINTS
     try:
         _ensure_path()
-        mod = importlib.import_module("app.modules.connectors.execute_engine")
+        mod = importlib.import_module(ENGINE_MODULE)
         endpoints = getattr(mod, "TOOL_ENDPOINTS", {})
-        result.add(Check("Import TOOL_ENDPOINTS", Check.PASS, f"{len(endpoints)} entries"))
+        result.add(
+            Check("Import TOOL_ENDPOINTS", Check.PASS, f"{len(endpoints)} entries")
+        )
 
         valid_methods = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
         bad: List[str] = []
@@ -297,7 +337,11 @@ def check_fallback_endpoints() -> PackageResult:
                 dupes.add(tid)
             seen.add(tid)
         if dupes:
-            result.add(Check("No duplicate tool IDs", Check.FAIL, f"duplicates: {sorted(dupes)}"))
+            result.add(
+                Check(
+                    "No duplicate tool IDs", Check.FAIL, f"duplicates: {sorted(dupes)}"
+                )
+            )
         else:
             result.add(Check("No duplicate tool IDs", Check.PASS))
 
@@ -306,10 +350,18 @@ def check_fallback_endpoints() -> PackageResult:
         provider_tools = _collect_all_provider_tools()
         overlapping = set(endpoints.keys()) & provider_tools
         if overlapping:
-            result.add(Check("Fallback overlap with providers", Check.SKIP, f"{len(overlapping)} tools also defined in providers"))
+            result.add(
+                Check(
+                    "Fallback overlap with providers",
+                    Check.SKIP,
+                    f"{len(overlapping)} tools also defined in providers",
+                )
+            )
 
     except Exception as e:
-        result.add(Check("Import TOOL_ENDPOINTS", Check.FAIL, f"{type(e).__name__}: {e}"))
+        result.add(
+            Check("Import TOOL_ENDPOINTS", Check.FAIL, f"{type(e).__name__}: {e}")
+        )
 
     return result
 
@@ -325,7 +377,7 @@ def _collect_all_provider_tools() -> Set[str]:
         if not provider_py.exists():
             continue
         try:
-            mod_name = f"app.modules.connectors.providers.{pkg_dir.name}.provider"
+            mod_name = f"{PROVIDERS_MODULE}.{pkg_dir.name}.provider"
             mod = importlib.import_module(mod_name)
             provider_cls = getattr(mod, "Provider", None)
             if provider_cls and hasattr(provider_cls, "endpoints"):
@@ -351,11 +403,14 @@ def check_seed_crossref() -> PackageResult:
     provider_tools = _collect_all_provider_tools()
 
     if not SEED_PATH.exists():
-        result.add(Check("Seed file exists", Check.SKIP, "connector_seeds.json not found"))
+        result.add(
+            Check("Seed file exists", Check.SKIP, "connector_seeds.json not found")
+        )
         return result
 
     try:
         import json
+
         with open(SEED_PATH, "r", encoding="utf-8") as f:
             seeds = json.load(f)
 
@@ -364,16 +419,30 @@ def check_seed_crossref() -> PackageResult:
             for tool in seed.get("tools", []):
                 all_seeded.add(tool["id"])
 
-        result.add(Check("Seed loaded", Check.PASS, f"{len(all_seeded)} tool IDs in seeds"))
+        result.add(
+            Check("Seed loaded", Check.PASS, f"{len(all_seeded)} tool IDs in seeds")
+        )
 
         missing = all_seeded - provider_tools
         if missing:
-            result.add(Check("All seeded tools have endpoints", Check.FAIL, f"{len(missing)} missing: {sorted(missing)}"))
+            result.add(
+                Check(
+                    "All seeded tools have endpoints",
+                    Check.FAIL,
+                    f"{len(missing)} missing: {sorted(missing)}",
+                )
+            )
         else:
             result.add(Check("All seeded tools have endpoints", Check.PASS))
 
         # Also check count
-        result.add(Check("Total endpoints match", Check.PASS, f"{len(all_seeded)} seeded ≈ {len(provider_tools)} provider"))
+        result.add(
+            Check(
+                "Total endpoints match",
+                Check.PASS,
+                f"{len(all_seeded)} seeded ≈ {len(provider_tools)} provider",
+            )
+        )
 
     except Exception as e:
         result.add(Check("Seed cross-ref", Check.FAIL, f"{type(e).__name__}: {e}"))
@@ -387,11 +456,26 @@ def check_seed_crossref() -> PackageResult:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify all connector provider definitions")
-    parser.add_argument("connector", nargs="?", help="Check only a single connector (directory name)")
-    parser.add_argument("-v", "--verbose", action="store_true", help="Show all checks (not just failures)")
-    parser.add_argument("--skip-fallback", action="store_true", help="Skip fallback TOOL_ENDPOINTS check")
-    parser.add_argument("--skip-seed", action="store_true", help="Skip seed cross-reference check")
+    parser = argparse.ArgumentParser(
+        description="Verify all connector provider definitions"
+    )
+    parser.add_argument(
+        "connector", nargs="?", help="Check only a single connector (directory name)"
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="Show all checks (not just failures)",
+    )
+    parser.add_argument(
+        "--skip-fallback",
+        action="store_true",
+        help="Skip fallback TOOL_ENDPOINTS check",
+    )
+    parser.add_argument(
+        "--skip-seed", action="store_true", help="Skip seed cross-reference check"
+    )
     args = parser.parse_args()
 
     if not PROVIDERS_DIR.exists():
@@ -433,8 +517,12 @@ def main():
 
     # --- Summary ---
     total_checks = sum(len(r.checks) for r in all_results)
-    total_fails = sum(sum(1 for c in r.checks if c.status == Check.FAIL) for r in all_results)
-    total_skips = sum(sum(1 for c in r.checks if c.status == Check.SKIP) for r in all_results)
+    total_fails = sum(
+        sum(1 for c in r.checks if c.status == Check.FAIL) for r in all_results
+    )
+    total_skips = sum(
+        sum(1 for c in r.checks if c.status == Check.SKIP) for r in all_results
+    )
 
     verbose = args.verbose or has_failure
 
@@ -442,7 +530,9 @@ def main():
         print(result.summary(verbose=verbose))
 
     print(f"\n{'=' * 60}")
-    print(f"SUMMARY: {total_checks} checks, {total_fails} failures, {total_skips} skipped, {len(all_results)} packages")
+    print(
+        f"SUMMARY: {total_checks} checks, {total_fails} failures, {total_skips} skipped, {len(all_results)} packages"
+    )
     print(f"{'=' * 60}")
 
     sys.exit(1 if has_failure else 0)
