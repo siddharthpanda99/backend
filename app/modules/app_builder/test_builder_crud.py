@@ -23,8 +23,21 @@ SAMPLE_PRESET = {
     "description": "A test button preset",
     "version": "1.0.0",
     "category": "buttons",
-    "layout": {"x": 100, "y": 200, "width": 160, "height": 48, "zIndex": 10, "locked": False, "rotation": 0},
-    "style": {"background": "#6366f1", "color": "#ffffff", "fontSize": "14px", "fontWeight": 600},
+    "layout": {
+        "x": 100,
+        "y": 200,
+        "width": 160,
+        "height": 48,
+        "zIndex": 10,
+        "locked": False,
+        "rotation": 0,
+    },
+    "style": {
+        "background": "#6366f1",
+        "color": "#ffffff",
+        "fontSize": "14px",
+        "fontWeight": 600,
+    },
     "tags": ["test", "button"],
     "author": "Test Runner",
 }
@@ -92,6 +105,7 @@ SAMPLE_PLUGIN = {
 # Canvas Preset CRUD Tests
 # ═══════════════════════════════════════════════════════════════════
 
+
 class TestPresetCRUD:
     """CanvasPresetRecord: Create, Read, Update, Delete, List, Duplicate."""
 
@@ -115,7 +129,18 @@ class TestPresetCRUD:
 
     def test_create_preset_minimal(self, builder_client):
         """Should create a preset with minimal fields."""
-        minimal = {"name": "Minimal", "layout": {"x": 0, "y": 0, "width": 100, "height": 50, "zIndex": 0, "locked": False, "rotation": 0}}
+        minimal = {
+            "name": "Minimal",
+            "layout": {
+                "x": 0,
+                "y": 0,
+                "width": 100,
+                "height": 50,
+                "zIndex": 0,
+                "locked": False,
+                "rotation": 0,
+            },
+        }
         resp = builder_client.create_preset(TEST_APP_ID, minimal)
         assert resp["status"] == "success"
         assert resp["data"]["preset_type"] == "component"  # default
@@ -160,15 +185,28 @@ class TestPresetCRUD:
 
     def test_update_preset_name(self, builder_client, created_preset_id):
         """Should update preset name."""
-        resp = builder_client.update_preset(created_preset_id, {"name": "Updated Button"})
+        resp = builder_client.update_preset(
+            created_preset_id, {"name": "Updated Button"}
+        )
         assert resp["status"] == "success"
         assert resp["data"]["name"] == "Updated Button"
 
     def test_update_preset_layout(self, builder_client, created_preset_id):
         """Should update preset layout fields."""
-        resp = builder_client.update_preset(created_preset_id, {
-            "layout": {"x": 300, "y": 400, "width": 200, "height": 80, "zIndex": 20, "locked": True, "rotation": 45}
-        })
+        resp = builder_client.update_preset(
+            created_preset_id,
+            {
+                "layout": {
+                    "x": 300,
+                    "y": 400,
+                    "width": 200,
+                    "height": 80,
+                    "zIndex": 20,
+                    "locked": True,
+                    "rotation": 45,
+                }
+            },
+        )
         data = resp["data"]
         assert data["layout"]["x"] == 300
         assert data["layout"]["y"] == 400
@@ -177,29 +215,42 @@ class TestPresetCRUD:
 
     def test_update_preset_style(self, builder_client, created_preset_id):
         """Should update preset style."""
-        resp = builder_client.update_preset(created_preset_id, {
-            "style": {"background": "#ef4444", "color": "#ffffff"}
-        })
+        resp = builder_client.update_preset(
+            created_preset_id, {"style": {"background": "#ef4444", "color": "#ffffff"}}
+        )
         assert resp["data"]["style"]["background"] == "#ef4444"
 
     def test_update_preset_auto_layout(self, builder_client, created_preset_id):
         """Should update auto-layout config."""
-        resp = builder_client.update_preset(created_preset_id, {
-            "auto_layout": {"direction": "horizontal", "padding": {"top": 8, "right": 8, "bottom": 8, "left": 8}, "gap": 12, "alignment": "center", "wrap": "no-wrap", "enabled": True}
-        })
+        resp = builder_client.update_preset(
+            created_preset_id,
+            {
+                "auto_layout": {
+                    "direction": "horizontal",
+                    "padding": {"top": 8, "right": 8, "bottom": 8, "left": 8},
+                    "gap": 12,
+                    "alignment": "center",
+                    "wrap": "no-wrap",
+                    "enabled": True,
+                }
+            },
+        )
         assert resp["data"]["auto_layout"]["direction"] == "horizontal"
         assert resp["data"]["auto_layout"]["enabled"] is True
 
     def test_update_preset_constraints(self, builder_client, created_preset_id):
         """Should update constraints config."""
-        resp = builder_client.update_preset(created_preset_id, {
-            "constraints": {"horizontal": "stretch", "vertical": "top"}
-        })
+        resp = builder_client.update_preset(
+            created_preset_id,
+            {"constraints": {"horizontal": "stretch", "vertical": "top"}},
+        )
         assert resp["data"]["constraints"]["horizontal"] == "stretch"
 
     def test_update_preset_partial(self, builder_client, created_preset_id):
         """Should update only provided fields."""
-        resp = builder_client.update_preset(created_preset_id, {"description": "Updated description"})
+        resp = builder_client.update_preset(
+            created_preset_id, {"description": "Updated description"}
+        )
         assert resp["data"]["description"] == "Updated description"
         # Other fields unchanged
         assert resp["data"]["name"] == "Test Button"
@@ -230,6 +281,7 @@ class TestPresetCRUD:
 # ═══════════════════════════════════════════════════════════════════
 # Canvas State Tests
 # ═══════════════════════════════════════════════════════════════════
+
 
 class TestCanvasState:
     """Canvas state bulk save/load."""
@@ -262,6 +314,7 @@ class TestCanvasState:
 # Design Token CRUD Tests
 # ═══════════════════════════════════════════════════════════════════
 
+
 class TestTokenCRUD:
     """DesignTokenRecord: Create, Read, Update, Delete, List."""
 
@@ -274,9 +327,21 @@ class TestTokenCRUD:
 
     def test_create_token_all_types(self, builder_client):
         """Should create tokens of all types."""
-        types = ["dimension", "fontFamily", "borderRadius", "shadow", "spacing", "opacity"]
+        types = [
+            "dimension",
+            "fontFamily",
+            "borderRadius",
+            "shadow",
+            "spacing",
+            "opacity",
+        ]
         for t in types:
-            token = {**SAMPLE_TOKEN, "name": f"test.{t}", "token_type": t, "value": "16px"}
+            token = {
+                **SAMPLE_TOKEN,
+                "name": f"test.{t}",
+                "token_type": t,
+                "value": "16px",
+            }
             resp = builder_client.create_token(TEST_APP_ID, token)
             assert resp["status"] == "success"
             assert resp["data"]["token_type"] == t
@@ -325,6 +390,7 @@ class TestTokenCRUD:
 # Data Binding CRUD + Test Connection Tests
 # ═══════════════════════════════════════════════════════════════════
 
+
 class TestBindingCRUD:
     """DataBindingRecord: CRUD + test connection."""
 
@@ -341,7 +407,9 @@ class TestBindingCRUD:
 
     def test_update_binding_source(self, builder_client, created_binding_id):
         """Should update binding source type."""
-        resp = builder_client.update_binding(created_binding_id, {"source_type": "static_json"})
+        resp = builder_client.update_binding(
+            created_binding_id, {"source_type": "static_json"}
+        )
         assert resp["status"] == "success"
 
     def test_delete_binding(self, builder_client, created_binding_id):
@@ -351,72 +419,90 @@ class TestBindingCRUD:
 
     def test_test_binding_mock_json(self, builder_client):
         """Should test a mock_json binding."""
-        resp = builder_client.test_binding({
-            "source_type": "mock_json",
-            "mock_data": '{"key": "value"}',
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "mock_json",
+                "mock_data": '{"key": "value"}',
+            }
+        )
         assert resp["success"] is True
         assert resp["preview"]["key"] == "value"
 
     def test_test_binding_static_json(self, builder_client):
         """Should test a static_json binding."""
-        resp = builder_client.test_binding({
-            "source_type": "static_json",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "static_json",
+            }
+        )
         assert resp["success"] is True
 
     def test_test_binding_memory_store(self, builder_client):
         """Should test a memory_store binding."""
-        resp = builder_client.test_binding({
-            "source_type": "memory_store",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "memory_store",
+            }
+        )
         assert resp["success"] is True
 
     def test_test_binding_no_config(self, builder_client):
         """Should return error for empty binding test."""
-        resp = builder_client.test_binding({
-            "source_type": "rest_endpoint",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "rest_endpoint",
+            }
+        )
         assert resp["success"] is False
         assert resp["error"] is not None
 
     def test_test_binding_invalid_websocket(self, builder_client):
         """Should validate WebSocket endpoint format."""
-        resp = builder_client.test_binding({
-            "source_type": "websocket",
-            "endpoint": "http://bad-url.com",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "websocket",
+                "endpoint": "http://bad-url.com",
+            }
+        )
         assert resp["success"] is False
 
     def test_test_binding_valid_websocket(self, builder_client):
         """Should accept valid WebSocket endpoint."""
-        resp = builder_client.test_binding({
-            "source_type": "websocket",
-            "endpoint": "wss://example.com/ws",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "websocket",
+                "endpoint": "wss://example.com/ws",
+            }
+        )
         assert resp["success"] is True
 
     def test_test_binding_sse(self, builder_client):
         """Should validate SSE endpoint format."""
-        resp = builder_client.test_binding({
-            "source_type": "sse_stream",
-            "endpoint": "https://example.com/events",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "sse_stream",
+                "endpoint": "https://example.com/events",
+            }
+        )
         assert resp["success"] is True
 
     def test_test_binding_sqlite(self, builder_client):
         """Should validate SQLite configuration."""
-        resp = builder_client.test_binding({
-            "source_type": "sqlite_local",
-            "endpoint": "/data/app.db",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "sqlite_local",
+                "endpoint": "/data/app.db",
+            }
+        )
         assert resp["success"] is True
 
     def test_test_binding_sqlite_no_path(self, builder_client):
         """Should error on SQLite without path."""
-        resp = builder_client.test_binding({
-            "source_type": "sqlite_local",
-        })
+        resp = builder_client.test_binding(
+            {
+                "source_type": "sqlite_local",
+            }
+        )
         assert resp["success"] is False
 
     def test_test_existing_binding(self, builder_client, created_binding_id):
@@ -430,6 +516,7 @@ class TestBindingCRUD:
 # Layout Compute Tests
 # ═══════════════════════════════════════════════════════════════════
 
+
 class TestLayoutCompute:
     """Auto-layout and constraint computation."""
 
@@ -440,8 +527,17 @@ class TestLayoutCompute:
             {"id": "b", "width": 200, "height": 100},
             {"id": "c", "width": 200, "height": 60},
         ]
-        auto_layout = {"direction": "vertical", "padding": {"top": 16, "right": 16, "bottom": 16, "left": 16}, "gap": 12, "alignment": "top-left", "wrap": "no-wrap", "enabled": True}
-        resp = builder_client.compute_layout(presets, auto_layout=auto_layout, parent_width=400, parent_height=500)
+        auto_layout = {
+            "direction": "vertical",
+            "padding": {"top": 16, "right": 16, "bottom": 16, "left": 16},
+            "gap": 12,
+            "alignment": "top-left",
+            "wrap": "no-wrap",
+            "enabled": True,
+        }
+        resp = builder_client.compute_layout(
+            presets, auto_layout=auto_layout, parent_width=400, parent_height=500
+        )
         assert len(resp["children"]) == 3
         assert resp["children"][0]["y"] == 16  # starts at padding top
         assert resp["children"][1]["y"] > resp["children"][0]["y"]
@@ -449,23 +545,46 @@ class TestLayoutCompute:
 
     def test_compute_horizontal_layout(self, builder_client):
         """Should compute horizontal auto-layout positions."""
-        presets = [{"id": "a", "width": 100, "height": 80}, {"id": "b", "width": 150, "height": 80}]
-        auto_layout = {"direction": "horizontal", "padding": {"top": 0, "right": 0, "bottom": 0, "left": 0}, "gap": 8, "alignment": "top-left", "wrap": "no-wrap", "enabled": True}
-        resp = builder_client.compute_layout(presets, auto_layout=auto_layout, parent_width=500, parent_height=200)
+        presets = [
+            {"id": "a", "width": 100, "height": 80},
+            {"id": "b", "width": 150, "height": 80},
+        ]
+        auto_layout = {
+            "direction": "horizontal",
+            "padding": {"top": 0, "right": 0, "bottom": 0, "left": 0},
+            "gap": 8,
+            "alignment": "top-left",
+            "wrap": "no-wrap",
+            "enabled": True,
+        }
+        resp = builder_client.compute_layout(
+            presets, auto_layout=auto_layout, parent_width=500, parent_height=200
+        )
         assert resp["children"][0]["x"] == 0  # starts at left
         assert resp["children"][1]["x"] >= 100 + 8  # width + gap
 
     def test_compute_layout_center_alignment(self, builder_client):
         """Should center children within parent."""
         presets = [{"id": "a", "width": 100, "height": 50}]
-        auto_layout = {"direction": "vertical", "padding": {"top": 0, "right": 0, "bottom": 0, "left": 0}, "gap": 0, "alignment": "center", "wrap": "no-wrap", "enabled": True}
-        resp = builder_client.compute_layout(presets, auto_layout=auto_layout, parent_width=200, parent_height=200)
+        auto_layout = {
+            "direction": "vertical",
+            "padding": {"top": 0, "right": 0, "bottom": 0, "left": 0},
+            "gap": 0,
+            "alignment": "center",
+            "wrap": "no-wrap",
+            "enabled": True,
+        }
+        resp = builder_client.compute_layout(
+            presets, auto_layout=auto_layout, parent_width=200, parent_height=200
+        )
         assert resp["children"][0]["x"] == 50  # centered horizontally: (200-100)/2
 
     def test_compute_layout_no_auto_layout(self, builder_client):
         """Should return original positions when auto-layout is disabled."""
         presets = [{"id": "a", "pos_x": 10, "pos_y": 20, "width": 100, "height": 50}]
-        resp = builder_client.compute_layout(presets, auto_layout=None, parent_width=500, parent_height=500)
+        resp = builder_client.compute_layout(
+            presets, auto_layout=None, parent_width=500, parent_height=500
+        )
         assert resp["children"][0]["x"] == 10
         assert resp["children"][0]["y"] == 20
 
@@ -474,9 +593,12 @@ class TestLayoutCompute:
         presets = [{"id": "a", "pos_x": 100, "pos_y": 50, "width": 200, "height": 100}]
         constraints = {"horizontal": "scale", "vertical": "scale"}
         resp = builder_client.compute_layout(
-            presets, constraints=constraints,
-            parent_width=800, parent_height=600,
-            old_parent_width=400, old_parent_height=300,
+            presets,
+            constraints=constraints,
+            parent_width=800,
+            parent_height=600,
+            old_parent_width=400,
+            old_parent_height=300,
         )
         # Scaled: x should double, width should double
         assert pytest.approx(resp["children"][0]["x"], 0.1) == 200
@@ -487,27 +609,35 @@ class TestLayoutCompute:
 # Seed Data Tests
 # ═══════════════════════════════════════════════════════════════════
 
+
 class TestSeedData:
     """Demo data seeding."""
 
     def test_seed_demo_data(self, builder_client):
         """Should seed demo presets and tokens."""
+        # Route response shape (app_builder/routes.py seed_builder_data):
+        # presets_created / tokens_created / presets_existing / tokens_existing
+        # — there are no *_count keys.
         resp = builder_client.seed_data(TEST_APP_ID)
         assert resp["status"] == "success"
-        assert resp["data"]["presets_count"] >= 1
-        assert resp["data"]["tokens_count"] >= 1
+        assert resp["data"]["presets_created"] >= 1
+        assert resp["data"]["tokens_created"] >= 1
 
     def test_seed_idempotent(self, builder_client):
         """Should not duplicate existing data on re-seed."""
         resp1 = builder_client.seed_data(TEST_APP_ID)
         resp2 = builder_client.seed_data(TEST_APP_ID)
-        # Second call should report 0 created (existing)
-        assert resp2["data"]["presets_count"] == 0 or resp2["data"]["presets_count"] >= resp1["data"]["presets_count"]
+        # Second call should report 0 created, with the rows counted as existing.
+        assert resp2["data"]["presets_created"] == 0
+        assert resp2["data"]["tokens_created"] == 0
+        assert resp2["data"]["presets_existing"] >= 1
+        assert resp2["data"]["tokens_existing"] >= 1
 
 
 # ═══════════════════════════════════════════════════════════════════
 # Version CRUD Tests (NEW)
 # ═══════════════════════════════════════════════════════════════════
+
 
 class TestVersionCRUD:
     """PresetVersionRecord: Create, List, Get, Delete."""
@@ -529,7 +659,10 @@ class TestVersionCRUD:
         """Should list versions for an app, newest first."""
         resp = builder_client.list_versions(TEST_APP_ID, preset_id=PRESET_ID)
         assert resp["total"] >= 2
-        assert resp["versions"][0]["version_number"] > resp["versions"][1]["version_number"]
+        assert (
+            resp["versions"][0]["version_number"]
+            > resp["versions"][1]["version_number"]
+        )
 
     def test_get_version(self, builder_client, created_version_id):
         """Should get a specific version by ID."""
@@ -550,6 +683,7 @@ class TestVersionCRUD:
 # ═══════════════════════════════════════════════════════════════════
 # Comment CRUD Tests (NEW)
 # ═══════════════════════════════════════════════════════════════════
+
 
 class TestCommentCRUD:
     """CommentRecord: Create, List, Update, Delete, Multi-reply."""
@@ -573,12 +707,18 @@ class TestCommentCRUD:
 
     def test_list_comments_filter_resolved(self, builder_client):
         """Should filter by resolved status."""
-        resp = builder_client.list_comments(TEST_APP_ID, preset_id=PRESET_ID, resolved=False)
+        resp = builder_client.list_comments(
+            TEST_APP_ID, preset_id=PRESET_ID, resolved=False
+        )
         assert resp["total"] >= 1
 
     def test_create_comment_reply(self, builder_client, created_comment_id):
         """Should create a threaded reply to a comment."""
-        reply = {**SAMPLE_COMMENT, "content": "Agreed! Making it bigger.", "parent_comment_id": created_comment_id}
+        reply = {
+            **SAMPLE_COMMENT,
+            "content": "Agreed! Making it bigger.",
+            "parent_comment_id": created_comment_id,
+        }
         resp = builder_client.create_comment(TEST_APP_ID, reply)
         assert resp["status"] == "success"
 
@@ -589,7 +729,9 @@ class TestCommentCRUD:
 
     def test_update_comment_content(self, builder_client, created_comment_id):
         """Should update comment content."""
-        resp = builder_client.update_comment(created_comment_id, {"content": "Updated!"})
+        resp = builder_client.update_comment(
+            created_comment_id, {"content": "Updated!"}
+        )
         assert resp["status"] == "success"
 
     def test_delete_comment(self, builder_client, created_comment_id):
@@ -601,6 +743,7 @@ class TestCommentCRUD:
 # ═══════════════════════════════════════════════════════════════════
 # Interaction CRUD Tests (NEW)
 # ═══════════════════════════════════════════════════════════════════
+
 
 class TestInteractionCRUD:
     """InteractionRecord: Create, List, Update, Delete."""
@@ -615,7 +758,11 @@ class TestInteractionCRUD:
         """Should create interactions of all trigger types."""
         triggers = ["click", "hover", "drag", "scroll", "timer"]
         for t in triggers:
-            interaction = {**SAMPLE_INTERACTION, "name": f"Trigger {t}", "trigger_type": t}
+            interaction = {
+                **SAMPLE_INTERACTION,
+                "name": f"Trigger {t}",
+                "trigger_type": t,
+            }
             resp = builder_client.create_interaction(TEST_APP_ID, interaction)
             assert resp["status"] == "success"
 
@@ -631,10 +778,13 @@ class TestInteractionCRUD:
 
     def test_update_interaction(self, builder_client, created_interaction_id):
         """Should update interaction config."""
-        resp = builder_client.update_interaction(created_interaction_id, {
-            "enabled": False,
-            "action_config": {"url": "/about"},
-        })
+        resp = builder_client.update_interaction(
+            created_interaction_id,
+            {
+                "enabled": False,
+                "action_config": {"url": "/about"},
+            },
+        )
         assert resp["status"] == "success"
 
     def test_delete_interaction(self, builder_client, created_interaction_id):
@@ -646,6 +796,7 @@ class TestInteractionCRUD:
 # ═══════════════════════════════════════════════════════════════════
 # Asset CRUD Tests (NEW)
 # ═══════════════════════════════════════════════════════════════════
+
 
 class TestAssetCRUD:
     """AssetRecord: Create, List, Get, Delete."""
@@ -679,6 +830,7 @@ class TestAssetCRUD:
 # ═══════════════════════════════════════════════════════════════════
 # Plugin CRUD Tests (NEW)
 # ═══════════════════════════════════════════════════════════════════
+
 
 class TestPluginCRUD:
     """PluginRecord: Create, List, Update, Delete."""
