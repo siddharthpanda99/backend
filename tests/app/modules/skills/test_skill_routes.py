@@ -2,7 +2,7 @@
 
 Thin-route gate (G9): mutations 404 while ``skills.lifecycle.enabled`` is
 OFF; the flags endpoint stays ungated. Logic itself is covered in
-common_lib (``modules/skills/tests/test_skill_lifecycle.py``); these tests
+common_lib (``modules/plugins/skills/tests/test_skill_lifecycle.py``); these tests
 only pin the HTTP contract.
 """
 
@@ -26,7 +26,7 @@ def client():
 
 @pytest.fixture(autouse=True)
 def _restore_flag():
-    from common_lib.modules.skills.flags import is_enabled, set_flag
+    from common_lib.modules.plugins.skills.flags import is_enabled, set_flag
 
     prev = is_enabled(FLAG)
     yield
@@ -34,7 +34,7 @@ def _restore_flag():
 
 
 def test_mutations_404_when_flag_off(client):
-    from common_lib.modules.skills.flags import set_flag
+    from common_lib.modules.plugins.skills.flags import set_flag
 
     set_flag(FLAG, False)
     body = {
@@ -51,7 +51,7 @@ def test_mutations_404_when_flag_off(client):
 
 
 def test_flags_endpoint_ungated(client):
-    from common_lib.modules.skills.flags import set_flag
+    from common_lib.modules.plugins.skills.flags import set_flag
 
     set_flag(FLAG, False)
     resp = client.get("/skills/lifecycle/flags")

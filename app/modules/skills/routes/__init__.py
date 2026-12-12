@@ -1,6 +1,6 @@
 """Skill lifecycle API routes (NEX-P5-001).
 
-Thin routes (G1): all logic in common_lib.modules.skills.service.
+Thin routes (G1): all logic in common_lib.modules.plugins.skills.service.
 Mutations are gated behind ``skills.lifecycle.enabled`` (default OFF, G9) —
 flag-off answers 404, identical to "route does not exist". Reads
 (list/detail/versions/evaluations/search/select) and the flags endpoint are
@@ -89,7 +89,7 @@ def _require_lifecycle_feature() -> None:
     pattern.
     """
     try:
-        from common_lib.modules.skills.flags import is_enabled as _skills_enabled
+        from common_lib.modules.plugins.skills.flags import is_enabled as _skills_enabled
     except ImportError:
         raise HTTPException(status_code=404, detail="Skill lifecycle unavailable")
     if _skills_enabled(_LIFECYCLE_FLAG):
@@ -105,7 +105,7 @@ def _require_lifecycle_feature() -> None:
 
 
 def _service():
-    from common_lib.modules.skills.service import get_skill_service
+    from common_lib.modules.plugins.skills.service import get_skill_service
 
     return get_skill_service()
 
@@ -117,7 +117,7 @@ def _service():
 async def lifecycle_flags():
     """Skills feature-flag state. Ungated by design (diagnostics)."""
     try:
-        from common_lib.modules.skills.flags import describe_flags
+        from common_lib.modules.plugins.skills.flags import describe_flags
 
         return {"flags": describe_flags()}
     except Exception as e:
@@ -128,8 +128,8 @@ async def lifecycle_flags():
 async def list_skills(status: str | None = None, owner: str = ""):
     """List skill head rows, optionally filtered by lifecycle status/owner."""
     try:
-        from common_lib.modules.skills.models import SkillStatus
-        from common_lib.modules.skills.service import skill_to_dict
+        from common_lib.modules.plugins.skills.models import SkillStatus
+        from common_lib.modules.plugins.skills.service import skill_to_dict
 
         wanted = SkillStatus(status) if status else None
         return {"skills": [skill_to_dict(s) for s in _service().list_skills(status=wanted, owner=owner or "")]}
@@ -143,8 +143,8 @@ async def list_skills(status: str | None = None, owner: str = ""):
 async def search_skills(query: str = "", status: str | None = None, owner: str = "", limit: int = 20):
     """Substring search over skill manifests (read-only)."""
     try:
-        from common_lib.modules.skills.models import SkillStatus
-        from common_lib.modules.skills.service import skill_to_dict
+        from common_lib.modules.plugins.skills.models import SkillStatus
+        from common_lib.modules.plugins.skills.service import skill_to_dict
 
         wanted = SkillStatus(status) if status else None
         rows = _service().search(query, owner=owner or "", status=wanted, limit=limit)
@@ -163,7 +163,7 @@ async def select_skills(body: SkillSelectionBody):
     is never frequency-alone.
     """
     try:
-        from common_lib.modules.skills.models import SelectionCandidate, SelectionRequest
+        from common_lib.modules.plugins.skills.models import SelectionCandidate, SelectionRequest
 
         request = SelectionRequest(
             candidates=[SelectionCandidate(**c.model_dump()) for c in body.candidates],
@@ -181,7 +181,7 @@ async def select_skills(body: SkillSelectionBody):
 async def get_skill(skill_id: str):
     """Get one skill head row with lifecycle status."""
     try:
-        from common_lib.modules.skills.service import skill_to_dict
+        from common_lib.modules.plugins.skills.service import skill_to_dict
 
         skill = _service().get(skill_id)
         if skill is None:
@@ -197,7 +197,7 @@ async def get_skill(skill_id: str):
 async def list_skill_versions(skill_id: str):
     """List immutable versions (version history), newest first."""
     try:
-        from common_lib.modules.skills.service import version_to_dict
+        from common_lib.modules.plugins.skills.service import version_to_dict
 
         rows = _service().list_versions(skill_id)
         if not rows and _service().get(skill_id) is None:
@@ -213,7 +213,7 @@ async def list_skill_versions(skill_id: str):
 async def get_skill_version(skill_id: str, version: str):
     """Get one immutable version manifest."""
     try:
-        from common_lib.modules.skills.service import version_to_dict
+        from common_lib.modules.plugins.skills.service import version_to_dict
 
         row = _service().get_version(skill_id, version)
         if row is None:
@@ -229,7 +229,7 @@ async def get_skill_version(skill_id: str, version: str):
 async def list_skill_evaluations(skill_id: str, version: str = ""):
     """List eval evidence bound to a skill (optionally one version)."""
     try:
-        from common_lib.modules.skills.service import eval_run_to_dict
+        from common_lib.modules.plugins.skills.service import eval_run_to_dict
 
         if _service().get(skill_id) is None:
             raise HTTPException(status_code=404, detail=f"Skill not found: {skill_id}")
@@ -248,8 +248,8 @@ async def create_skill_version(skill_id: str, body: SkillVersionCreateBody):
     """Create one immutable version (flag-gated). Auto-registers the head."""
     _require_lifecycle_feature()
     try:
-        from common_lib.modules.skills.models import SkillRiskClass, SkillVersionCreate
-        from common_lib.modules.skills.service import version_to_dict
+        from common_lib.modules.plugins.skills.models import SkillRiskClass, SkillVersionCreate
+        from common_lib.modules.plugins.skills.service import version_to_dict
 
         payload = SkillVersionCreate(**{**body.model_dump(), "risk_class": SkillRiskClass(body.risk_class)})
         row = _service().create_version(skill_id, payload, created_by="api")
@@ -269,8 +269,8 @@ async def evaluate_skill_version(skill_id: str, version: str, body: SkillEvaluat
     """Append eval evidence bound to one immutable version (flag-gated)."""
     _require_lifecycle_feature()
     try:
-        from common_lib.modules.skills.models import SkillEvaluate
-        from common_lib.modules.skills.service import eval_run_to_dict
+        from common_lib.modules.plugins.skills.models import SkillEvaluate
+        from common_lib.modules.plugins.skills.service import eval_run_to_dict
 
         run = _service().record_evaluation(
             skill_id, version, SkillEvaluate(**body.model_dump()), created_by="api"
@@ -291,7 +291,7 @@ async def approve_skill_version(skill_id: str, body: SkillApproveBody):
     """Record an approval decision for one version (flag-gated)."""
     _require_lifecycle_feature()
     try:
-        from common_lib.modules.skills.service import version_to_dict
+        from common_lib.modules.plugins.skills.service import version_to_dict
 
         row = _service().approve_version(skill_id, body.version, body.approver, body.approved)
         return version_to_dict(row)
@@ -310,8 +310,8 @@ async def transition_skill(skill_id: str, body: SkillTransitionBody):
     """Move the head along a legal lifecycle edge (flag-gated)."""
     _require_lifecycle_feature()
     try:
-        from common_lib.modules.skills.models import SkillStatus
-        from common_lib.modules.skills.service import skill_to_dict
+        from common_lib.modules.plugins.skills.models import SkillStatus
+        from common_lib.modules.plugins.skills.service import skill_to_dict
 
         skill = _service().transition(skill_id, SkillStatus(body.to), body.actor or "api")
         return skill_to_dict(skill)
@@ -330,7 +330,7 @@ async def publish_skill(skill_id: str, body: SkillPublishBody):
     """Publish one version: reviewed → published, eval + approval gated (flag-gated)."""
     _require_lifecycle_feature()
     try:
-        from common_lib.modules.skills.service import skill_to_dict
+        from common_lib.modules.plugins.skills.service import skill_to_dict
 
         skill = _service().publish(skill_id, body.version, body.published_by or "api")
         return skill_to_dict(skill)
@@ -349,7 +349,7 @@ async def deprecate_skill(skill_id: str):
     """Deprecate a published skill (flag-gated)."""
     _require_lifecycle_feature()
     try:
-        from common_lib.modules.skills.service import skill_to_dict
+        from common_lib.modules.plugins.skills.service import skill_to_dict
 
         return skill_to_dict(_service().deprecate(skill_id, actor="api"))
     except ValueError as e:

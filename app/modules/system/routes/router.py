@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, Body
 from typing import Dict, Any, List
 from app.modules.common.types.index import APIResponse
-from common_lib.modules.system.service import SystemService
+from common_lib.modules.settings.system.service import SystemService
 
 router = APIRouter()
 

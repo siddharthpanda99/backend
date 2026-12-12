@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from common_lib.modules.skills_gateway.service import (
+from common_lib.modules.external_platforms.skills_gateway.service import (
     get_skills_gateway_service,
     SkillsGatewayError,
     SkillNotFoundError,
@@ -13,7 +13,7 @@ from common_lib.modules.skills_gateway.service import (
     SkillExecutionError,
     SkillTimeoutError,
 )
-from common_lib.modules.skills_gateway.schemas import (
+from common_lib.modules.external_platforms.skills_gateway.schemas import (
     SkillSearchResponse,
     SkillInstallRequest,
     SkillInstallResponse,

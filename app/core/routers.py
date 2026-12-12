@@ -1535,12 +1535,12 @@ def register_routers(
         return router
 
     def _background_tasks_router():
-        from common_lib.modules.system.task_runner.backends.script_api import router
+        from common_lib.modules.orchestration.task_runner.backends.script_api import router
 
         return router
 
     def _task_runner_router():
-        from common_lib.modules.system.task_runner.api import router
+        from common_lib.modules.orchestration.task_runner.api import router
 
         return router
 
