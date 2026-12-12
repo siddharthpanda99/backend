@@ -73,7 +73,7 @@ def _finish(
     extra_files: tuple[bytes, str] | tuple = (),
     status: str = "success",
 ) -> dict[str, Any]:
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
     refs: list[str] = []
     for file_bytes, filename in extra_files:
         if file_bytes:
@@ -319,7 +319,7 @@ _EXECUTORS: tuple[tuple[str, Callable[..., Any], str, float], ...] = (
 
 def ensure_workflow_fa_executors_registered() -> bool:
     """Register all workflow failure analysis executors (idempotent). Returns True if ok."""
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     try:
         svc = get_job_service()

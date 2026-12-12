@@ -55,13 +55,13 @@ def _get_db_session():
 
 
 def _job_dir(job_id: str):
-    from common_lib.modules.jobs.artifacts import job_dir
+    from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
 
     return job_dir(job_id)
 
 
 def _job_service():
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     return get_job_service()
 

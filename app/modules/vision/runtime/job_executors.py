@@ -6,7 +6,7 @@ registered via :func:`ensure_vision_executors_registered` and runs on a jobs
 worker thread under a per-device semaphore (gpu: 1, cpu: 4).
 
 Artifact policy: image bytes are persisted with
-``common_lib.modules.jobs.artifacts.save_artifact`` and only the ref strings
+``common_lib.modules.core_infrastructure.jobs.artifacts.save_artifact`` and only the ref strings
 land in ``result_refs``. Inline ``image_b64`` payloads are decoded to PNG
 artifacts and stripped from stored metadata — raw base64 never touches
 ``JobRecord``. A ``result.json`` metadata artifact (b64-free) accompanies
@@ -104,7 +104,7 @@ def _strip_b64(payload: dict[str, Any]) -> dict[str, Any]:
 
 def _save_png(job_id: str, filename: str, b64_data: str) -> Optional[str]:
     """Decode a base64 PNG and persist it as a job artifact. Returns the ref."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     try:
         raw: bytes = base64.b64decode(b64_data)
@@ -116,7 +116,7 @@ def _save_png(job_id: str, filename: str, b64_data: str) -> Optional[str]:
 
 def _save_json(job_id: str, filename: str, payload: dict[str, Any]) -> str:
     """Persist a JSON-serializable metadata payload. Returns the ref."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     return save_artifact(
         job_id, filename, json.dumps(payload, default=str).encode("utf-8")
@@ -190,7 +190,7 @@ def sota_batch_executor(
     Batch generators write PNGs into the job artifact dir directly, so refs
     are collected from disk — no base64 round-trip.
     """
-    from common_lib.modules.jobs.artifacts import job_dir
+    from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
     from common_lib.modules.image_processing.vision.sota_generation_service import (
         _BATCH_DISPATCH,
     )
@@ -516,7 +516,7 @@ def imgops_executor(
     report_progress(85.0)
     refs: list[str] = []
     if isinstance(out, bytes):
-        from common_lib.modules.jobs.artifacts import save_artifact
+        from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
         refs.append(save_artifact(job_id, "output.png", out))
         meta: dict[str, Any] = {"method": method, "artifact_images": list(refs)}
@@ -570,7 +570,7 @@ def _pipeline_optional_op(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     """Run an optional pipeline op (segment/face_swap/encode) with fallback."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     job_id: str = _record_id(record)
     svc: Any = _pipeline()
@@ -689,7 +689,7 @@ _EXECUTORS: tuple[tuple[str, Any, str, float], ...] = (
 
 def ensure_vision_executors_registered() -> bool:
     """Register all vision executors (idempotent). Returns True if ok."""
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     try:
         svc = get_job_service()

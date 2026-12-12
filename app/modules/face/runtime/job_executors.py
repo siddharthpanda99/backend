@@ -6,7 +6,7 @@ registered via :func:`ensure_face_executors_registered` and runs on a jobs
 worker thread under a per-device semaphore (gpu: 1, cpu: 4).
 
 Artifact policy: image bytes are persisted with
-``common_lib.modules.jobs.artifacts.save_artifact`` and only the ref strings
+``common_lib.modules.core_infrastructure.jobs.artifacts.save_artifact`` and only the ref strings
 land in ``result_refs``. Inline ``image_b64`` payloads are decoded to PNG
 artifacts and stripped from stored metadata — raw base64 never touches
 ``JobRecord``. A ``result.json`` metadata artifact (b64-free) accompanies
@@ -219,14 +219,14 @@ def _image_to_bytes(arr: np.ndarray) -> bytes:
 
 def _save_png(job_id: str, filename: str, image_bytes: bytes) -> str:
     """Persist PNG bytes as a job artifact. Returns the ref."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     return save_artifact(job_id, filename, image_bytes)
 
 
 def _save_json(job_id: str, filename: str, payload: dict[str, Any]) -> str:
     """Persist a JSON-serializable metadata payload. Returns the ref."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     return save_artifact(
         job_id, filename, json.dumps(payload, default=str).encode("utf-8")
@@ -252,7 +252,7 @@ def _finish(
     status: str = "success",
 ) -> dict[str, Any]:
     """Persist result payload: artifact files first, then ``result.json``."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     refs: list[str] = []
     for file_bytes, filename in extra_files:
@@ -1434,7 +1434,7 @@ _EXECUTORS: tuple[tuple[str, Callable[..., Any], str, float], ...] = (
 
 def ensure_face_executors_registered() -> bool:
     """Register all face executors (idempotent). Returns True if ok."""
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     try:
         svc = get_job_service()

@@ -9,9 +9,9 @@ from common_lib.modules.dip.pipeline.controller import (
 )
 
 from app.modules.dip.runtime.actor import capture_job_actor, owned_job_service
-from common_lib.modules.jobs.artifacts import job_dir
-from common_lib.modules.jobs.models import JobRecord
-from common_lib.modules.jobs.service import get_job_service
+from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
+from common_lib.modules.core_infrastructure.jobs.models import JobRecord
+from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
 router = APIRouter(prefix="/dip/pipeline", tags=["dip/pipeline"], dependencies=[Depends(capture_job_actor)])
 pipeline_router = router

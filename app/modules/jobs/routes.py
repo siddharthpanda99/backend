@@ -1,7 +1,7 @@
 """Background jobs API — thin router delegating to the common_lib JobService.
 
 Mounted at ``/api/v1/jobs``. All business logic lives in
-``common_lib.modules.jobs``; this file only maps HTTP to service calls plus the
+``common_lib.modules.core_infrastructure.jobs``; this file only maps HTTP to service calls plus the
 composition-root wiring that the library is not allowed to do itself:
 
 * **Persistence wiring** — attaches the DB-backed ``JobStore`` (session factory
@@ -29,9 +29,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from common_lib.modules.auth.authorization import PlatformIdentity
-from common_lib.modules.jobs.models import JobRecord, JobStatus
-from common_lib.modules.jobs.service import get_job_service
-from common_lib.modules.jobs.store import JobStore
+from common_lib.modules.core_infrastructure.jobs.models import JobRecord, JobStatus
+from common_lib.modules.core_infrastructure.jobs.service import get_job_service
+from common_lib.modules.core_infrastructure.jobs.store import JobStore
 
 from app.modules.auth.dependencies.authz import get_current_identity
 

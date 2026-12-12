@@ -15,7 +15,7 @@ Contract notes (keep in sync with ``vision/runtime/job_executors.py``):
 * Async ``AudioService`` methods are bridged with ``asyncio.run`` on the worker
   thread (see ``_run_async``); no coroutine is ever awaited inline here.
 * Artifacts are refs only: audio/metadata bytes are persisted through
-  ``common_lib.modules.jobs.artifacts.save_artifact`` under
+  ``common_lib.modules.core_infrastructure.jobs.artifacts.save_artifact`` under
   ``GENERATED_CONTENT/jobs/<job_id>/`` and never inlined into ``JobRecord``.
 * ``sync_<...>`` helpers below are the single implementation of each job; the
   route handler keeps its own inline path only for ``sync=true`` requests.
@@ -182,7 +182,7 @@ def _run_async(coro_factory: Callable[[], Any]) -> Any:
 
 def _save_json(job_id: str, filename: str, payload: dict[str, Any]) -> str:
     """Persist a JSON-serializable metadata payload, returning its ref."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     return save_artifact(
         job_id, filename, json.dumps(payload, default=str).encode("utf-8")
@@ -208,7 +208,7 @@ def _collect_file_refs(job_id: str, payload: Any) -> list[str]:
     shape per endpoint, every existing path with a known suffix is copied and
     referenced. Paths that do not exist (URLs, virtual paths) are skipped.
     """
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     refs: list[str] = []
     seen: set[str] = set()
@@ -1171,7 +1171,7 @@ def ensure_audio_executors_registered() -> bool:
     if _REGISTERED:
         return True
     try:
-        from common_lib.modules.jobs.service import get_job_service
+        from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
         service = get_job_service()
         for kind, fn, device, timeout in _EXECUTORS:

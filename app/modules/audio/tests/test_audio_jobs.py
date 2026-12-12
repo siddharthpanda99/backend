@@ -12,9 +12,9 @@ import os
 import shutil
 import time
 
-from common_lib.modules.jobs.artifacts import JOBS_ROOT
-from common_lib.modules.jobs.models import JobRecord, JobStatus
-from common_lib.modules.jobs.service import get_job_service
+from common_lib.modules.core_infrastructure.jobs.artifacts import JOBS_ROOT
+from common_lib.modules.core_infrastructure.jobs.models import JobRecord, JobStatus
+from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 from fastapi import HTTPException
 
 from app.modules.audio.runtime.job_executors import (

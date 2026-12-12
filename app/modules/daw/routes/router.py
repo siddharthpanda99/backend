@@ -26,9 +26,9 @@ from common_lib.modules.audio_processing.daw.schemas import (
 from common_lib.modules.audio_processing.daw.service import daw_service, NotFoundError
 
 from app.modules.daw.runtime.actor import capture_job_actor, owned_job_service
-from common_lib.modules.jobs.artifacts import job_dir
-from common_lib.modules.jobs.models import JobRecord
-from common_lib.modules.jobs.service import get_job_service
+from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
+from common_lib.modules.core_infrastructure.jobs.models import JobRecord
+from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
 MOCK_USER_ID = UUID("00000000-0000-0000-0000-000000000001")
 

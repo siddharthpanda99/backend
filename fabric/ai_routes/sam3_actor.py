@@ -61,7 +61,7 @@ def owned_job_service() -> OwnedJobService:
     Backend-app-side for now, so the fabric returns the proxy over the
     common_lib job service directly.
     """
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     return OwnedJobService(get_job_service())
 

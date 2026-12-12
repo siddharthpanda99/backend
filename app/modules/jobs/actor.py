@@ -72,7 +72,7 @@ class OwnedJobService:
 
 def owned_job_service() -> OwnedJobService:
     """Return the actor-aware jobs service proxy (no executor registration)."""
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     return OwnedJobService(get_job_service())
 

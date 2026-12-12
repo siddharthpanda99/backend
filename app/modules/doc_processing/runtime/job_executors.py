@@ -75,7 +75,7 @@ def _finish(
     status: str = "success",
 ) -> dict[str, Any]:
     """Persist result payload: artifact files first, then ``result.json``."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     refs: list[str] = []
     for file_bytes, filename in extra_files:
@@ -237,7 +237,7 @@ _EXECUTORS: tuple[tuple[str, Callable[..., Any], str, float], ...] = (
 
 def ensure_doc_processing_executors_registered() -> bool:
     """Register all doc_processing executors (idempotent). Returns True if ok."""
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     try:
         svc = get_job_service()

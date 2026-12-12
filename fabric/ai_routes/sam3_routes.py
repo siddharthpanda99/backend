@@ -18,14 +18,14 @@ from fabric.ai_routes.sam3_actor import (
 )
 
 if TYPE_CHECKING:  # pragma: no cover - annotation-only import
-    from common_lib.modules.jobs.models import JobRecord
+    from common_lib.modules.core_infrastructure.jobs.models import JobRecord
 
 logger = logging.getLogger(__name__)
 
 
 def _job_service():
     # Lazy: the fabric control-plane venv has no sqlmodel.
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     return get_job_service()
 

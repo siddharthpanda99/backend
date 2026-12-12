@@ -41,9 +41,9 @@ from common_lib.modules.dip.vault_storage import (
 from common_lib.modules.notification.controller import stream_notifications, Channels
 
 from app.modules.dip.runtime.actor import capture_job_actor, owned_job_service
-from common_lib.modules.jobs.artifacts import job_dir
-from common_lib.modules.jobs.models import JobRecord
-from common_lib.modules.jobs.service import get_job_service
+from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
+from common_lib.modules.core_infrastructure.jobs.models import JobRecord
+from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
 router = APIRouter(
     prefix="/dip/ingestion",

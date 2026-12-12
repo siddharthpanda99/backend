@@ -50,7 +50,7 @@ def owned_job_service() -> OwnedJobService:
     from app.modules.workflows.runtime.job_executors import (
         ensure_workflow_fa_executors_registered,
     )
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     ensure_workflow_fa_executors_registered()
     return OwnedJobService(get_job_service())

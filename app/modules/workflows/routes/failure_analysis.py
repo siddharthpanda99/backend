@@ -28,9 +28,9 @@ from common_lib.modules.workflows.standard.history.recorder import (
 from app.modules.common.types.index import APIResponse
 
 from app.modules.workflows.runtime.actor import capture_job_actor, owned_job_service
-from common_lib.modules.jobs.artifacts import job_dir
-from common_lib.modules.jobs.models import JobRecord
-from common_lib.modules.jobs.service import get_job_service
+from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
+from common_lib.modules.core_infrastructure.jobs.models import JobRecord
+from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(capture_job_actor)])

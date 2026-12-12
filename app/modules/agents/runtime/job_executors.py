@@ -104,7 +104,7 @@ def agent_turn_executor(
     report_progress: Callable[[float], None],
 ) -> Any:
     """Blocking executor for ``agent.turn`` jobs."""
-    from common_lib.modules.jobs.artifacts import save_artifact
+    from common_lib.modules.core_infrastructure.jobs.artifacts import save_artifact
 
     job_id: str = _record_id(record)
     params: dict[str, Any] = _record_params(record)
@@ -129,7 +129,7 @@ def agent_turn_executor(
 
 def ensure_agent_executors_registered() -> bool:
     """Register the agent-turn executor (idempotent). Returns True if ok."""
-    from common_lib.modules.jobs.service import get_job_service
+    from common_lib.modules.core_infrastructure.jobs.service import get_job_service
 
     try:
         get_job_service().register_executor(

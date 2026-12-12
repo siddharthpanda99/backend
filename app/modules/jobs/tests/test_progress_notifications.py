@@ -12,8 +12,8 @@ Assertions (the original ask, end to end):
 import queue
 import time
 
-from common_lib.modules.jobs.models import JobStatus
-from common_lib.modules.jobs.service import JobService, get_job_service
+from common_lib.modules.core_infrastructure.jobs.models import JobStatus
+from common_lib.modules.core_infrastructure.jobs.service import JobService, get_job_service
 from common_lib.modules.notification.controller import get_notification_service
 
 TERMINAL = (JobStatus.COMPLETED, JobStatus.FAILED, JobStatus.CANCELLED)
