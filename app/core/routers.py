@@ -1138,6 +1138,11 @@ def register_routers(
 
         return router
 
+    def _task_reviewer_router():
+        from app.modules.task_reviewer.routes import router
+
+        return router
+
     def _mcp_router():
         from app.mcp.routes import router
 
@@ -2342,6 +2347,13 @@ def register_routers(
             "tags": ["Open Code Review"],
             "auth": True,
             "module": "open_code_review",
+        },
+        {
+            "router": _task_reviewer_router,
+            "prefix": "/task-reviewer",
+            "tags": ["Task Reviewer"],
+            "auth": True,
+            "module": "task_reviewer",
         },
         # ── Nodes / Sandbox ──────────────────────────────────────────
         {
