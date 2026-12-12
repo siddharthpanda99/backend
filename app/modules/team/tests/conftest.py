@@ -9,7 +9,7 @@ from sqlmodel import Session, SQLModel, create_engine, select
 from sqlalchemy.pool import StaticPool
 
 from common_lib.modules.data_storage.database.connection import get_session
-from common_lib.modules.team.models import Team, WorkspaceSetting
+from common_lib.modules.teams.models import Team, WorkspaceSetting
 
 TEST_DB_URL = "sqlite:///:memory:"
 engine = create_engine(

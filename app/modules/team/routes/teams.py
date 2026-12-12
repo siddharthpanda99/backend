@@ -2,7 +2,7 @@ from typing import List
 from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session
 from common_lib.modules.data_storage.database.connection import get_session
-from common_lib.modules.team.schemas import (
+from common_lib.modules.teams.schemas import (
     TeamRead,
     TeamCreate,
     TeamUpdate,
@@ -12,7 +12,7 @@ from common_lib.modules.team.schemas import (
     TeamInviteCreate,
     WorkspaceUpdate,
 )
-from common_lib.modules.team.service import (
+from common_lib.modules.teams.service import (
     team_service,
     team_member_service,
     team_invite_service,

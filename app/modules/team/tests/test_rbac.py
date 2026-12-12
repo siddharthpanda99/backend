@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
-from common_lib.modules.team.models import WorkspaceSetting
+from common_lib.modules.teams.models import WorkspaceSetting
 
 PREFIX = "/api/v1/team"
 

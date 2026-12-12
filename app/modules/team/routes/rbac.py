@@ -3,8 +3,8 @@ from pydantic import BaseModel
 from typing import Any, Dict, List, Optional
 from sqlmodel import Session, select
 from common_lib.modules.data_storage.database.connection import get_session
-from common_lib.modules.team.models import WorkspaceSetting
-from common_lib.modules.team.service import workspace_service
+from common_lib.modules.teams.models import WorkspaceSetting
+from common_lib.modules.teams.service import workspace_service
 
 router = APIRouter()
 
