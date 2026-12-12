@@ -1178,6 +1178,11 @@ def register_routers(
 
         return router
 
+    def _entity_registry_router():
+        from app.modules.app_builder.entity_registry.routes import router
+
+        return router
+
     def _sync_router():
         from app.modules.sync.routes.index import router
 
@@ -1949,6 +1954,13 @@ def register_routers(
             "router": _schema_router,
             "prefix": "/schema",
             "tags": ["Schema Builder"],
+            "auth": True,
+            "module": "app_builder",
+        },
+        {
+            "router": _entity_registry_router,
+            "prefix": "/entity-registry",
+            "tags": ["Entity Registry"],
             "auth": True,
             "module": "app_builder",
         },

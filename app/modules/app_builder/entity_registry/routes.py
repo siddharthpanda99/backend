@@ -1,11 +1,18 @@
 """
 Entity Registry - FastAPI Routes
 
-/api/v1/entity-types/ — CRUD for entity type definitions
-/api/v1/entity-types/{id}/versions — Version history
-/api/v1/entity-types/{id}/instances — Entity instances
-/api/v1/entity-types/ingest — Ingest from YAML/JSON
-/api/v1/entity-types/{id}/provision — Provision entity type
+Mounted at /api/v1/entity-registry (ROUTER_DEFINITIONS entry; this router
+carries NO own prefix — single-layer pattern, cf. etrm).
+
+/ — CRUD for entity type definitions
+/{id}/versions — Version history
+/{id}/instances — Entity instances
+/ingest — Ingest from YAML/JSON
+/{id}/provision — Provision entity type (real pipeline)
+/{id}/ui-metadata — Auto-generated UI form/list/detail metadata
+/{id}/graphql/sdl|descriptor — GraphQL SDL + descriptor (Wave B)
+/{id}/migrations/* — Per-app Alembic revisions (Wave A, flag-gated)
+/{id}/orchestrate — Orchestration dispatch (flag-gated)
 """
 
 import logging
@@ -13,9 +20,12 @@ from typing import Optional
 from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Body, Path
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from common_lib.modules.integration.ports.data_storage.data_storage_port import get_data_storage_session
+from common_lib.modules.integration.ports.data_storage.data_storage_port import (
+    get_data_storage_session,
+)
 from common_lib.modules.exceptions import NotFoundError, ConflictError
 
 from common_lib.modules.app_builder.entity_registry.schemas import (
@@ -35,7 +45,10 @@ from common_lib.modules.app_builder.entity_registry.schemas import (
     ProvisionRequest,
     ProvisionResponse,
 )
-from common_lib.modules.app_builder.entity_registry.service import EntityRegistryService, get_entity_registry_service
+from common_lib.modules.app_builder.entity_registry.service import (
+    EntityRegistryService,
+    get_entity_registry_service,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,7 +62,7 @@ def get_db_session() -> Session:
     return session_factory()
 
 
-router = APIRouter(prefix="/entity-types", tags=["Entity Registry"])
+router = APIRouter(tags=["Entity Registry"])
 service = EntityRegistryService()
 
 
@@ -59,16 +72,27 @@ service = EntityRegistryService()
 @router.get("/", response_model=EntityTypeListResponse)
 async def list_entity_types(
     category: Optional[str] = Query(None, description="Filter by category"),
-    status: Optional[str] = Query(None, description="Filter by status (active/deprecated/archived)"),
+    status: Optional[str] = Query(
+        None, description="Filter by status (active/deprecated/archived)"
+    ),
     search: Optional[str] = Query(None, description="Search in name/description"),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(20, ge=1, le=200, description="Page size"),
     db: Session = Depends(get_db_session),
 ):
     """List all entity types with optional filtering."""
-    items, total = service.list_entity_types(
-        db, category=category, status=status, search=search, page=page, page_size=page_size
+    result = service.list_entity_types(
+        db,
+        category=category,
+        status=status,
+        search=search,
+        page=page,
+        page_size=page_size,
     )
+    # Service returns the response model directly (items already validated).
+    if isinstance(result, EntityTypeListResponse):
+        return result
+    items, total = result
     return EntityTypeListResponse(
         items=[EntityTypeResponse.model_validate(item) for item in items],
         total=total,
@@ -85,7 +109,9 @@ async def get_entity_type(
     """Get a single entity type by ID."""
     entity_type = service.get_entity_type(db, entity_type_id)
     if not entity_type:
-        raise HTTPException(status_code=404, detail=f"Entity type '{entity_type_id}' not found")
+        raise HTTPException(
+            status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+        )
     return entity_type
 
 
@@ -96,7 +122,12 @@ async def create_entity_type(
 ):
     """Create a new entity type definition."""
     try:
-        entity_type = service.create_entity_type(db, data.definition)
+        definition = (
+            data.definition.model_dump()
+            if hasattr(data.definition, "model_dump")
+            else data.definition
+        )
+        entity_type = service.create_entity_type(db, definition)
         return entity_type
     except ConflictError as e:
         raise HTTPException(status_code=409, detail=str(e))
@@ -113,7 +144,9 @@ async def update_entity_type(
         updates = data.model_dump(exclude_unset=True)
         entity_type = service.update_entity_type(db, entity_type_id, updates)
         if not entity_type:
-            raise HTTPException(status_code=404, detail=f"Entity type '{entity_type_id}' not found")
+            raise HTTPException(
+                status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+            )
         return entity_type
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -129,7 +162,9 @@ async def delete_entity_type(
     """Archive an entity type (soft delete)."""
     success = service.delete_entity_type(db, entity_type_id)
     if not success:
-        raise HTTPException(status_code=404, detail=f"Entity type '{entity_type_id}' not found")
+        raise HTTPException(
+            status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+        )
     return APIResponse(success=True, message=f"Entity type '{entity_type_id}' archived")
 
 
@@ -142,12 +177,18 @@ async def get_entity_type_versions(
     db: Session = Depends(get_db_session),
 ):
     """Get version history for an entity type."""
-    from common_lib.modules.app_builder.entity_registry.schemas import EntityTypeVersionResponse
+    from common_lib.modules.app_builder.entity_registry.schemas import (
+        EntityTypeVersionResponse,
+    )
+
     versions = service.get_entity_type_versions(db, entity_type_id)
     return [EntityTypeVersionResponse.model_validate(v) for v in versions]
 
 
-@router.post("/{entity_type_id}/versions/{version_id}/restore", response_model="EntityTypeResponse")
+@router.post(
+    "/{entity_type_id}/versions/{version_id}/restore",
+    response_model="EntityTypeResponse",
+)
 async def restore_entity_type_version(
     entity_type_id: str,
     version_id: str,
@@ -155,7 +196,9 @@ async def restore_entity_type_version(
 ):
     """Restore an entity type to a previous version."""
     try:
-        entity_type = service.restore_entity_type_version(db, entity_type_id, version_id)
+        entity_type = service.restore_entity_type_version(
+            db, entity_type_id, version_id
+        )
         return entity_type
     except NotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -216,7 +259,9 @@ async def get_pipeline_execution(
     """Get pipeline execution by ID."""
     execution = service.get_pipeline_execution(db, execution_id)
     if not execution:
-        raise HTTPException(status_code=404, detail=f"Pipeline execution '{execution_id}' not found")
+        raise HTTPException(
+            status_code=404, detail=f"Pipeline execution '{execution_id}' not found"
+        )
     return execution
 
 
@@ -250,10 +295,17 @@ async def update_pipeline_execution(
 ):
     """Update pipeline execution status."""
     execution = service.update_pipeline_execution(
-        db, execution_id, status=status, current_step=current_step, checkpoint=checkpoint, error=error
+        db,
+        execution_id,
+        status=status,
+        current_step=current_step,
+        checkpoint=checkpoint,
+        error=error,
     )
     if not execution:
-        raise HTTPException(status_code=404, detail=f"Pipeline execution '{execution_id}' not found")
+        raise HTTPException(
+            status_code=404, detail=f"Pipeline execution '{execution_id}' not found"
+        )
     return execution
 
 
@@ -285,7 +337,10 @@ async def ingest_entity_type(
     db: Session = Depends(get_db_session),
 ):
     """Ingest entity type definition from YAML/JSON content."""
-    from common_lib.modules.app_builder.entity_registry.service import ingest_entity_type
+    from common_lib.modules.app_builder.entity_registry.service import (
+        ingest_entity_type,
+    )
+
     result = ingest_entity_type(db, request.content, request.format, request.overwrite)
     return result
 
@@ -297,7 +352,10 @@ async def provision_entity_type(
     db: Session = Depends(get_db_session),
 ):
     """Provision an entity type (run full pipeline)."""
-    from common_lib.modules.app_builder.entity_registry.service import provision_entity_type
+    from common_lib.modules.app_builder.entity_registry.service import (
+        provision_entity_type,
+    )
+
     result = provision_entity_type(
         db,
         entity_type_id,
@@ -317,9 +375,14 @@ async def get_provision_status(
 ):
     """Get provisioning status for an entity type."""
     # Get latest pipeline execution for this entity type
-    executions = service.list_pipeline_executions(db, entity_type_id=entity_type_id, page=1, page_size=1)
+    executions = service.list_pipeline_executions(
+        db, entity_type_id=entity_type_id, page=1, page_size=1
+    )
     if not executions:
-        raise HTTPException(status_code=404, detail=f"No provisioning found for entity type '{entity_type_id}'")
+        raise HTTPException(
+            status_code=404,
+            detail=f"No provisioning found for entity type '{entity_type_id}'",
+        )
 
     latest = executions[0]
     return PipelineStatusResponse(
@@ -328,7 +391,11 @@ async def get_provision_status(
         current_step=latest.current_step,
         checkpoints=latest.checkpoints,
         error=latest.error,
-        progress_percent=100 if latest.status == "completed" else 50 if latest.status == "running" else 0,
+        progress_percent=100
+        if latest.status == "completed"
+        else 50
+        if latest.status == "running"
+        else 0,
     )
 
 
@@ -345,9 +412,12 @@ async def search_entity_types(
     db: Session = Depends(get_db_session),
 ):
     """Search entity types by query."""
-    items, total = service.list_entity_types(
+    result = service.list_entity_types(
         db, category=category, status=status, search=q, page=page, page_size=page_size
     )
+    if isinstance(result, EntityTypeListResponse):
+        return result
+    items, total = result
     return EntityTypeListResponse(
         items=items,
         total=total,
@@ -362,12 +432,19 @@ async def list_categories(
 ):
     """List all unique categories."""
     from sqlalchemy import select, distinct
-    from common_lib.modules.app_builder.entity_registry.models import EntityTypeDefinitionRecord
+    from common_lib.modules.app_builder.entity_registry.models import (
+        EntityTypeDefinitionRecord,
+    )
 
-    categories = db.execute(
-        select(distinct(EntityTypeDefinitionRecord.category))
-        .where(EntityTypeDefinitionRecord.status == "active")
-    ).scalars().all()
+    categories = (
+        db.execute(
+            select(distinct(EntityTypeDefinitionRecord.category)).where(
+                EntityTypeDefinitionRecord.status == "active"
+            )
+        )
+        .scalars()
+        .all()
+    )
     return sorted([c for c in categories if c])
 
 
@@ -377,21 +454,44 @@ async def get_registry_stats(
 ):
     """Get registry statistics."""
     from sqlalchemy import select, func
-    from common_lib.modules.app_builder.entity_registry.models import EntityTypeDefinitionRecord, EntityInstanceRecord, PipelineExecutionRecord
+    from common_lib.modules.app_builder.entity_registry.models import (
+        EntityTypeDefinitionRecord,
+        EntityInstanceRecord,
+        PipelineExecutionRecord,
+    )
 
-    total_types = db.execute(select(func.count(EntityTypeDefinitionRecord.id))).scalar() or 0
-    active_types = db.execute(
-        select(func.count(EntityTypeDefinitionRecord.id)).where(EntityTypeDefinitionRecord.status == "active")
-    ).scalar() or 0
-    total_instances = db.execute(select(func.count(EntityInstanceRecord.id))).scalar() or 0
-    total_pipelines = db.execute(select(func.count(PipelineExecutionRecord.id))).scalar() or 0
-    running_pipelines = db.execute(
-        select(func.count(PipelineExecutionRecord.id)).where(PipelineExecutionRecord.status == "running")
-    ).scalar() or 0
+    total_types = (
+        db.execute(select(func.count(EntityTypeDefinitionRecord.id))).scalar() or 0
+    )
+    active_types = (
+        db.execute(
+            select(func.count(EntityTypeDefinitionRecord.id)).where(
+                EntityTypeDefinitionRecord.status == "active"
+            )
+        ).scalar()
+        or 0
+    )
+    total_instances = (
+        db.execute(select(func.count(EntityInstanceRecord.id))).scalar() or 0
+    )
+    total_pipelines = (
+        db.execute(select(func.count(PipelineExecutionRecord.id))).scalar() or 0
+    )
+    running_pipelines = (
+        db.execute(
+            select(func.count(PipelineExecutionRecord.id)).where(
+                PipelineExecutionRecord.status == "running"
+            )
+        ).scalar()
+        or 0
+    )
 
     # Category breakdown
     categories = db.execute(
-        select(EntityTypeDefinitionRecord.category, func.count(EntityTypeDefinitionRecord.id))
+        select(
+            EntityTypeDefinitionRecord.category,
+            func.count(EntityTypeDefinitionRecord.id),
+        )
         .where(EntityTypeDefinitionRecord.status == "active")
         .group_by(EntityTypeDefinitionRecord.category)
     ).all()
@@ -411,3 +511,266 @@ async def get_registry_stats(
             "running": running_pipelines,
         },
     }
+
+
+# ─── Runtime surface: UI metadata / GraphQL / migrations / orchestrate ──
+# Thin transport: parse, flag-gate, delegate to common_lib services.
+
+
+def _require_flag(enabled: bool, env_name: str) -> None:
+    if not enabled:
+        raise HTTPException(
+            status_code=403,
+            detail=f"Feature disabled: set {env_name}=true to enable this runtime surface",
+        )
+
+
+@router.get("/{entity_type_id}/ui-metadata")
+async def get_ui_metadata(
+    entity_type_id: str,
+    db: Session = Depends(get_db_session),
+):
+    """Auto-generated form/list/detail UI metadata for a defined entity."""
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_auto_crud_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.ui_registrar import (
+        get_ui_registrar,
+    )
+
+    _require_flag(is_auto_crud_enabled(), "APP_BUILDER_RUNTIME_AUTO_CRUD_ENABLED")
+    entity_type = service.get_entity_type(db, entity_type_id)
+    if not entity_type:
+        raise HTTPException(
+            status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+        )
+    registrar = get_ui_registrar()
+    metadata = registrar.get_ui_metadata(entity_type_id)
+    if metadata.get("form") is None:
+        # Generate on demand from the stored definition (provision normally does this).
+        definition = dict(entity_type.definition_json or {})
+        ui_config = definition.get("ui_config") or {}
+        registrar.register_forms(entity_type_id, definition, ui_config)
+        registrar.register_list_view(entity_type_id, definition, ui_config)
+        registrar.register_detail_view(entity_type_id, definition, ui_config)
+        metadata = registrar.get_ui_metadata(entity_type_id)
+    return metadata
+
+
+@router.get("/{entity_type_id}/graphql/sdl")
+async def get_graphql_sdl(
+    entity_type_id: str,
+    db: Session = Depends(get_db_session),
+):
+    """GraphQL SDL text for a defined entity (Wave B; runtime mount deferred)."""
+    from fastapi.responses import PlainTextResponse
+
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_graphql_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.graphql_sdl import build_sdl
+
+    _require_flag(is_graphql_enabled(), "APP_BUILDER_RUNTIME_GRAPHQL_ENABLED")
+    entity_type = service.get_entity_type(db, entity_type_id)
+    if not entity_type:
+        raise HTTPException(
+            status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+        )
+    return PlainTextResponse(build_sdl(dict(entity_type.definition_json or {})))
+
+
+@router.get("/{entity_type_id}/graphql/descriptor")
+async def get_graphql_descriptor(
+    entity_type_id: str,
+    db: Session = Depends(get_db_session),
+):
+    """Machine-readable GraphQL descriptor (operations -> runtime verbs)."""
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_graphql_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.graphql_sdl import (
+        build_graphql_descriptor,
+    )
+
+    _require_flag(is_graphql_enabled(), "APP_BUILDER_RUNTIME_GRAPHQL_ENABLED")
+    entity_type = service.get_entity_type(db, entity_type_id)
+    if not entity_type:
+        raise HTTPException(
+            status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+        )
+    return build_graphql_descriptor(dict(entity_type.definition_json or {}))
+
+
+class _MigrationGenerateRequest(BaseModel):
+    message: Optional[str] = None
+
+
+class _MigrationApplyRequest(BaseModel):
+    target: str = "head"
+    database_url: Optional[str] = None
+
+
+class _MigrationDowngradeRequest(BaseModel):
+    target: str
+    database_url: Optional[str] = None
+
+
+class _OrchestrateRequest(BaseModel):
+    goal: str
+    verb: str = "create"
+    table_name: Optional[str] = None
+    payload: Optional[dict] = None
+    record_id: Optional[str] = None
+    context: Optional[dict] = None
+
+
+@router.post("/{entity_type_id}/migrations/generate")
+async def generate_app_migration(
+    entity_type_id: str,
+    request: _MigrationGenerateRequest,
+    db: Session = Depends(get_db_session),
+):
+    """Generate the next per-app Alembic revision from the current definition."""
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_migrations_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.migrations import (
+        get_app_migration_service,
+    )
+
+    _require_flag(is_migrations_enabled(), "APP_BUILDER_RUNTIME_MIGRATIONS_ENABLED")
+    entity_type = service.get_entity_type(db, entity_type_id)
+    if not entity_type:
+        raise HTTPException(
+            status_code=404, detail=f"Entity type '{entity_type_id}' not found"
+        )
+    result = get_app_migration_service().generate_revision(
+        entity_type_id, dict(entity_type.definition_json or {}), message=request.message
+    )
+    return {
+        "revision": result["revision"],
+        "down_revision": result["down_revision"],
+        "path": result["path"],
+        "operations": result["operations"],
+        "message": result["message"],
+    }
+
+
+@router.post("/{entity_type_id}/migrations/apply")
+async def apply_app_migration(
+    entity_type_id: str,
+    request: _MigrationApplyRequest,
+    db: Session = Depends(get_db_session),
+):
+    """Apply per-app revisions up to target (default head) on the target engine."""
+    from common_lib.modules.app_builder.entity_registry.errors import (
+        MigrationGenerationError,
+    )
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_migrations_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.migrations import (
+        get_app_migration_service,
+    )
+
+    _require_flag(is_migrations_enabled(), "APP_BUILDER_RUNTIME_MIGRATIONS_ENABLED")
+    try:
+        return get_app_migration_service().apply(
+            entity_type_id,
+            url=request.database_url,
+            engine=db.get_bind() if request.database_url is None else None,
+            target=request.target,
+            db_session=db,
+        )
+    except MigrationGenerationError as exc:
+        raise HTTPException(status_code=409, detail=exc.message) from exc
+
+
+@router.post("/{entity_type_id}/migrations/downgrade")
+async def downgrade_app_migration(
+    entity_type_id: str,
+    request: _MigrationDowngradeRequest,
+    db: Session = Depends(get_db_session),
+):
+    """Downgrade per-app revisions to target revision."""
+    from common_lib.modules.app_builder.entity_registry.errors import (
+        MigrationGenerationError,
+    )
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_migrations_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.migrations import (
+        get_app_migration_service,
+    )
+
+    _require_flag(is_migrations_enabled(), "APP_BUILDER_RUNTIME_MIGRATIONS_ENABLED")
+    try:
+        return get_app_migration_service().downgrade(
+            entity_type_id,
+            request.target,
+            url=request.database_url,
+            engine=db.get_bind() if request.database_url is None else None,
+        )
+    except MigrationGenerationError as exc:
+        raise HTTPException(status_code=409, detail=exc.message) from exc
+
+
+@router.get("/{entity_type_id}/migrations/history")
+async def get_app_migration_history(
+    entity_type_id: str,
+    db: Session = Depends(get_db_session),
+):
+    """List per-app revision history + currently applied revision."""
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_migrations_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.migrations import (
+        get_app_migration_service,
+    )
+
+    _require_flag(is_migrations_enabled(), "APP_BUILDER_RUNTIME_MIGRATIONS_ENABLED")
+    return get_app_migration_service().history(entity_type_id, engine=db.get_bind())
+
+
+@router.post("/{entity_type_id}/orchestrate")
+async def orchestrate_entity_operation(
+    entity_type_id: str,
+    request: _OrchestrateRequest,
+    db: Session = Depends(get_db_session),
+):
+    """Run one operation through the app's dispatch policy (direct/orchestrated)."""
+    from common_lib.modules.app_builder.entity_registry.errors import (
+        EntityNotFoundError,
+        EntityPermissionError,
+        EntityValidationError,
+        OrchestrationError,
+    )
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_orchestration_enabled,
+    )
+    from common_lib.modules.app_builder.entity_registry.runtime import (
+        EntityRuntimeService,
+    )
+
+    _require_flag(
+        is_orchestration_enabled(), "APP_BUILDER_RUNTIME_ORCHESTRATION_ENABLED"
+    )
+    try:
+        return EntityRuntimeService().orchestrate(
+            db,
+            entity_type_id,
+            request.goal,
+            table_name=request.table_name,
+            verb=request.verb,
+            payload=request.payload,
+            record_id=request.record_id,
+            context=request.context,
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=exc.message) from exc
+    except EntityPermissionError as exc:
+        raise HTTPException(status_code=403, detail=exc.message) from exc
+    except EntityValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+    except OrchestrationError as exc:
+        raise HTTPException(status_code=409, detail=exc.message) from exc

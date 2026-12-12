@@ -26,10 +26,13 @@ from app.modules.life_cycle_assessment.routes._flags import (
 )
 from app.modules.life_cycle_assessment.routes._errors import http_error
 
-router = APIRouter(prefix="/life-cycle-assessment", tags=["Life Cycle Assessment"])
+router = APIRouter(
+    tags=["Life Cycle Assessment"]
+)  # NO own prefix; ROUTER_DEFINITIONS adds /life-cycle-assessment (single layer, cf. etrm)
 
 # Singleton service — stateless because it opens its own session per call.
 from common_lib.modules.life_cycle_assessment import service as service_mod
+
 _lca_service = service_mod.LCAService()
 
 
@@ -48,6 +51,7 @@ def flags():
 # ══════════════════════════════════════════════════════════════════
 # Vocabulary
 # ══════════════════════════════════════════════════════════════════
+
 
 @router.get("/vocabulary", summary="Live vocabularies from the database")
 def list_vocabulary():
@@ -75,6 +79,7 @@ def extend_vocabulary(
 # Model: flows / processes / exchanges / product systems
 # ══════════════════════════════════════════════════════════════════
 
+
 @router.post("/flows", summary="Create a flow")
 def create_flow(payload: dict[str, Any]):
     _require_persistence()
@@ -85,7 +90,9 @@ def create_flow(payload: dict[str, Any]):
 
 
 @router.get("/flows", summary="Search flows")
-def search_flows(q: str = "", flow_type: str | None = None, db_id: str | None = None, limit: int = 50):
+def search_flows(
+    q: str = "", flow_type: str | None = None, db_id: str | None = None, limit: int = 50
+):
     try:
         return _lca_service.search_flows(q, flow_type, db_id, limit)
     except Exception as exc:
@@ -140,6 +147,7 @@ def apply_links(system_id: str, links: list[dict[str, Any]]):
 # Parameters + scenarios
 # ══════════════════════════════════════════════════════════════════
 
+
 @router.post("/parameters", summary="Create or update a parameter")
 def set_parameter(payload: dict[str, Any]):
     _require_persistence()
@@ -152,7 +160,11 @@ def set_parameter(payload: dict[str, Any]):
 @router.get("/parameters", summary="Resolve parameters under a scenario")
 def resolve_parameters(scenario_id: str | None = None, process_id: str | None = None):
     try:
-        return {"values": _lca_service.resolve_parameters(scenario_id, process_id=process_id)}
+        return {
+            "values": _lca_service.resolve_parameters(
+                scenario_id, process_id=process_id
+            )
+        }
     except Exception as exc:
         raise http_error(exc)
 
@@ -169,6 +181,7 @@ def create_scenario(payload: dict[str, Any]):
 # ══════════════════════════════════════════════════════════════════
 # Calculation
 # ══════════════════════════════════════════════════════════════════
+
 
 @router.post("/calculate", summary="Run LCI/LCIA for a product system")
 def calculate(request: dict[str, Any]):
@@ -233,6 +246,7 @@ def sensitivity(
 # Analysis
 # ══════════════════════════════════════════════════════════════════
 
+
 @router.post("/contribution", summary="Rank contributors")
 def contribution(
     product_system_id: str,
@@ -279,6 +293,7 @@ def sankey(
 # Quality
 # ══════════════════════════════════════════════════════════════════
 
+
 @router.post("/validate", summary="Validate model (four levels)")
 def validate(
     db_id: str | None = None,
@@ -294,7 +309,10 @@ def validate(
         raise http_error(exc)
 
 
-@router.get("/reproduce/{calculation_id}", summary="Check reproducibility of a stored calculation")
+@router.get(
+    "/reproduce/{calculation_id}",
+    summary="Check reproducibility of a stored calculation",
+)
 def reproduce(calculation_id: str):
     _require_persistence()
     try:
@@ -303,7 +321,9 @@ def reproduce(calculation_id: str):
         raise http_error(exc)
 
 
-@router.get("/explain/{result_id}", summary="Explain a stored result from its provenance")
+@router.get(
+    "/explain/{result_id}", summary="Explain a stored result from its provenance"
+)
 def explain(result_id: str):
     _require_persistence()
     try:
@@ -315,6 +335,7 @@ def explain(result_id: str):
 # ══════════════════════════════════════════════════════════════════
 # Extensions
 # ══════════════════════════════════════════════════════════════════
+
 
 @router.post("/cost", summary="Aggregate life cycle costs")
 def aggregate_costs(
@@ -340,10 +361,14 @@ def aggregate_costs(
 
 
 @router.post("/social", summary="Aggregate social indicators")
-def aggregate_social(indicators: list[dict[str, Any]], process_scaling: dict[str, float] | None = None):
+def aggregate_social(
+    indicators: list[dict[str, Any]], process_scaling: dict[str, float] | None = None
+):
     _require_slca()
     try:
-        return _lca_service.aggregate_social(indicators, process_scaling=process_scaling)
+        return _lca_service.aggregate_social(
+            indicators, process_scaling=process_scaling
+        )
     except Exception as exc:
         raise http_error(exc)
 
@@ -365,6 +390,7 @@ def build_epd_report(
 # ══════════════════════════════════════════════════════════════════
 # Interchange
 # ══════════════════════════════════════════════════════════════════
+
 
 @router.post("/import", summary="Parse external dataset into canonical model")
 def import_dataset(format: str, payload: str, dry_run: bool = True):
@@ -396,7 +422,12 @@ def suggest_mappings(
     _require_persistence()
     try:
         return _lca_service.suggest_mappings(
-            source_name, source_unit, cas_number, chemical_formula, synonyms, target_type
+            source_name,
+            source_unit,
+            cas_number,
+            chemical_formula,
+            synonyms,
+            target_type,
         )
     except Exception as exc:
         raise http_error(exc)
@@ -405,6 +436,7 @@ def suggest_mappings(
 # ══════════════════════════════════════════════════════════════════
 # Schema management
 # ══════════════════════════════════════════════════════════════════
+
 
 @router.post("/schema", summary="Create this module's tables")
 def ensure_schema(force: bool = False):

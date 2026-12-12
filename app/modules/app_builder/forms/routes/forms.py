@@ -69,7 +69,9 @@ async def create_form(data: FormDefinitionCreate, db: Session = Depends(get_sess
 
 
 @router.put("/{id}", response_model=FormDefinitionResponse)
-async def update_form(id: str, data: FormDefinitionUpdate, db: Session = Depends(get_session)):
+async def update_form(
+    id: str, data: FormDefinitionUpdate, db: Session = Depends(get_session)
+):
     """
     Update an existing form definition.
     """
@@ -89,7 +91,31 @@ async def delete_form(id: str, db: Session = Depends(get_session)):
     if not record:
         raise HTTPException(status_code=404, detail=f"Form '{id}' not found")
     logger.info("Deleted form definition: %s (%s)", record.name, id)
-    return APIResponse(success=True, data={"id": id}, message=f"Form '{record.name}' deleted")
+    return APIResponse(
+        success=True, data={"id": id}, message=f"Form '{record.name}' deleted"
+    )
+
+
+@router.post("/{id}/submit")
+async def submit_form(id: str, data: dict, db: Session = Depends(get_session)):
+    """
+    Validate a submission against the saved form definition and dispatch it
+    per backend_config (api / workflow / agent). Flag-gated in the service.
+    Returns the structured submit result (validation failures are data).
+    """
+    from common_lib.modules.app_builder.entity_registry.errors import (
+        EntityNotFoundError,
+        FeatureDisabledError,
+    )
+
+    try:
+        result = service.submit_form(db, id, data)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=exc.message)
+    except FeatureDisabledError as exc:
+        raise HTTPException(status_code=403, detail=exc.message)
+    logger.info("Submitted form %s success=%s", id, result.get("success"))
+    return result
 
 
 @router.post("/{id}/duplicate", response_model=FormDefinitionResponse, status_code=201)
