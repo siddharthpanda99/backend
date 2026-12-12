@@ -75,6 +75,18 @@ class _PacketBuildRequest(BaseModel):
     include_workflow_files: bool = True
 
 
+class _ScaffoldRequest(BaseModel):
+    output_dir: str
+    packet_dir: Optional[str] = None
+    api_definition: Optional[dict[str, Any]] = None
+    entity_definitions: Optional[list[dict[str, Any]]] = None
+    ui_app: Optional[dict[str, Any]] = None
+    app_id: Optional[str] = None
+    app_name: Optional[str] = None
+    platform_api_dependencies: Optional[list[dict[str, Any]]] = None
+    manifest_nodes: Optional[list[dict[str, Any]]] = None
+
+
 class _ExportRequest(BaseModel):
     app_id: str
     output_dir: Optional[str] = None
@@ -314,6 +326,94 @@ async def check_packet(path: str = Query(..., description="Packet directory to c
         return PacketService().check_imports_for_packet(path)
     except Exception as exc:  # noqa: BLE001
         raise _map_error(exc) from exc
+
+
+# ─── Standalone scaffold (Wave G) ─────────────────────────────────────
+
+
+@router.post("/scaffold")
+async def generate_scaffold(request: _ScaffoldRequest):
+    """Generate a self-contained standalone app scaffold tree (flag-gated).
+
+    Writes files to ``output_dir`` on the server and returns the
+    deterministic index. No installs or docker builds are performed.
+    """
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_scaffold_enabled,
+    )
+    from common_lib.modules.app_builder.scaffold.service import ScaffoldService
+
+    _require_flag(is_scaffold_enabled(), "APP_BUILDER_SCAFFOLD_ENABLED")
+    try:
+        return ScaffoldService().generate(
+            request.output_dir,
+            packet_dir=request.packet_dir,
+            api_definition=request.api_definition,
+            entity_definitions=request.entity_definitions,
+            ui_app=request.ui_app,
+            app_id=request.app_id,
+            app_name=request.app_name,
+            platform_api_dependencies=request.platform_api_dependencies,
+            manifest_nodes=request.manifest_nodes,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _map_error(exc) from exc
+
+
+# ─── Node publish-upstream (Wave H) ───────────────────────────────────
+
+
+class _NodePublishRequest(BaseModel):
+    app_slug: str
+    node_ids: list[str]
+    node_specs: list[dict[str, Any]]
+    confirm: bool = False
+    publish_root: Optional[str] = None
+    source_version: Optional[str] = None
+    source_packet: Optional[str] = None
+
+
+@router.post("/nodes/publish")
+async def publish_nodes(request: _NodePublishRequest):
+    """Plan (default) or execute publish-upstream of app nodes (flag-gated).
+
+    Dry-run unless ``confirm=true``: returns artifacts + validation
+    without writing. On confirm, writes under ``publish_root`` and
+    records shared permission records when a DB session is available.
+    """
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_node_publish_enabled,
+    )
+    from common_lib.modules.app_builder.node_permissions.publish import (
+        NodePublishService,
+    )
+
+    _require_flag(is_node_publish_enabled(), "APP_BUILDER_NODE_PUBLISH_ENABLED")
+    db = None
+    if request.confirm:
+        try:
+            db = get_db_session()
+        except Exception:  # noqa: BLE001 - publish works without permission-store DB
+            db = None
+    try:
+        return NodePublishService().publish(
+            request.app_slug,
+            request.node_ids,
+            node_specs=request.node_specs,
+            confirm=request.confirm,
+            publish_root=request.publish_root,
+            source_version=request.source_version,
+            source_packet=request.source_packet,
+            db=db,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _map_error(exc) from exc
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 # ─── Container export (Wave E) ────────────────────────────────────────
