@@ -1,21 +1,21 @@
 """Auto-Ontology Table description routes.
 
-Thin router layer — delegates to common_lib.modules.auto_ontology.service.
+Thin router layer — delegates to common_lib.modules.knowledge_engine.auto_ontology.service.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 
-from common_lib.modules.auto_ontology.config import AutoOntologySettings, get_settings
-from common_lib.modules.auto_ontology.exceptions import (
+from common_lib.modules.knowledge_engine.auto_ontology.config import AutoOntologySettings, get_settings
+from common_lib.modules.knowledge_engine.auto_ontology.exceptions import (
     AutoOntologyError,
     FeatureDisabledError,
     ResourceNotFoundError,
 )
-from common_lib.modules.auto_ontology.feature_flags import is_qa_enabled
-from common_lib.modules.auto_ontology.schemas import DescribeTableRead
-from common_lib.modules.auto_ontology.service import AutoOntologyService
+from common_lib.modules.knowledge_engine.auto_ontology.feature_flags import is_qa_enabled
+from common_lib.modules.knowledge_engine.auto_ontology.schemas import DescribeTableRead
+from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
 
 router = APIRouter(prefix="/tables", tags=["auto-ontology tables"])
 

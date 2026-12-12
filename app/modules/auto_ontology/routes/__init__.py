@@ -1,7 +1,7 @@
 """Auto-Ontology routes package.
 
 Thin router layer — all business logic lives in
-common_lib.modules.auto_ontology.service.
+common_lib.modules.knowledge_engine.auto_ontology.service.
 """
 
 from __future__ import annotations

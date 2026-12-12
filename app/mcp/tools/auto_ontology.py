@@ -53,8 +53,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
         Returns:
             Dict with 'terms' (list of term objects), 'total' (count), and 'query'.
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)
@@ -72,8 +72,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
         Returns:
             Dict with 'term', 'sql_attributes', and 'related_terms'.
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)
@@ -89,8 +89,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
         Returns:
             Dict with 'term_id', 'term_name', and 'columns' (list of column refs).
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)
@@ -106,8 +106,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
         Returns:
             Dict with 'term_id', 'term_name', and 'sql_attributes' (list of attribute objects).
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)
@@ -123,8 +123,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
         Returns:
             SQLAttribute object with id, term_id, name, expression, purpose, etc.
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)
@@ -146,8 +146,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
         Returns:
             Dict with 'connection_id', 'schema', 'table', 'columns', 'terms', 'sql_attributes'.
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)
@@ -175,8 +175,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
             Dict with 'answerable' (bool), 'coverage' (0-1), 'supported_terms',
             'missing_terms', and optional 'suggested_refinement'.
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)
@@ -202,8 +202,8 @@ def register_auto_ontology_tools(mcp: Any) -> None:
         Returns:
             Dict with 'answer', 'sql', 'steps', 'rows', 'coverage', 'trace_id'.
         """
-        from common_lib.modules.auto_ontology.service import AutoOntologyService
-        from common_lib.modules.auto_ontology.config import get_settings
+        from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
+        from common_lib.modules.knowledge_engine.auto_ontology.config import get_settings
 
         settings = get_settings()
         service = AutoOntologyService(db_url=settings.db_url, settings=settings)

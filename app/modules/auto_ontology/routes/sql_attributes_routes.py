@@ -1,21 +1,21 @@
 """Auto-Ontology SQL Attribute routes.
 
-Thin router layer — delegates to common_lib.modules.auto_ontology.service.
+Thin router layer — delegates to common_lib.modules.knowledge_engine.auto_ontology.service.
 """
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from common_lib.modules.auto_ontology.config import AutoOntologySettings, get_settings
-from common_lib.modules.auto_ontology.exceptions import (
+from common_lib.modules.knowledge_engine.auto_ontology.config import AutoOntologySettings, get_settings
+from common_lib.modules.knowledge_engine.auto_ontology.exceptions import (
     AutoOntologyError,
     FeatureDisabledError,
     ResourceNotFoundError,
 )
-from common_lib.modules.auto_ontology.feature_flags import is_qa_enabled
-from common_lib.modules.auto_ontology.schemas import SQLAttributeRead
-from common_lib.modules.auto_ontology.service import AutoOntologyService
+from common_lib.modules.knowledge_engine.auto_ontology.feature_flags import is_qa_enabled
+from common_lib.modules.knowledge_engine.auto_ontology.schemas import SQLAttributeRead
+from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
 
 router = APIRouter(prefix="/sql-attributes", tags=["auto-ontology sql-attributes"])
 
@@ -46,7 +46,7 @@ async def get_sql_attribute(
 ) -> SQLAttributeRead:
     """Retrieve a single SQLAttribute by its ID."""
     try:
-        from common_lib.modules.auto_ontology.exceptions import ResourceNotFoundError
+        from common_lib.modules.knowledge_engine.auto_ontology.exceptions import ResourceNotFoundError
 
         result = service.get_sql_attribute(attr_id)
         return SQLAttributeRead(**result)

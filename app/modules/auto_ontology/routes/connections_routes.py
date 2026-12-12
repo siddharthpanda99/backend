@@ -1,6 +1,6 @@
 """Auto-Ontology Connection CRUD routes.
 
-Thin router layer — delegates to common_lib.modules.auto_ontology.service.
+Thin router layer — delegates to common_lib.modules.knowledge_engine.auto_ontology.service.
 """
 
 from __future__ import annotations
@@ -9,8 +9,8 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from common_lib.modules.auto_ontology.config import AutoOntologySettings, get_settings
-from common_lib.modules.auto_ontology.exceptions import (
+from common_lib.modules.knowledge_engine.auto_ontology.config import AutoOntologySettings, get_settings
+from common_lib.modules.knowledge_engine.auto_ontology.exceptions import (
     AutoOntologyError,
     ConflictError,
     FeatureDisabledError,
@@ -18,14 +18,14 @@ from common_lib.modules.auto_ontology.exceptions import (
     ResourceNotFoundError,
     UnsupportedEngineError,
 )
-from common_lib.modules.auto_ontology.feature_flags import is_ingestion_enabled
-from common_lib.modules.auto_ontology.schemas import (
+from common_lib.modules.knowledge_engine.auto_ontology.feature_flags import is_ingestion_enabled
+from common_lib.modules.knowledge_engine.auto_ontology.schemas import (
     ConnectionCreate,
     ConnectionList,
     ConnectionRead,
     ConnectionUpdate,
 )
-from common_lib.modules.auto_ontology.service import AutoOntologyService
+from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
 
 router = APIRouter(prefix="/connections", tags=["auto-ontology connections"])
 
@@ -51,7 +51,7 @@ def _redact_connection(connection: ConnectionRead) -> ConnectionRead:
     data = connection.model_dump()
     # Parse and redact credentials from db_url
     if "db_url" in data and data["db_url"]:
-        from common_lib.modules.auto_ontology.connectors.registry import parse_db_url
+        from common_lib.modules.knowledge_engine.auto_ontology.connectors.registry import parse_db_url
 
         parsed = parse_db_url(data["db_url"])
         # Reconstruct without password

@@ -1,6 +1,6 @@
 """Auto-Ontology Question/QA routes.
 
-Thin router layer — delegates to common_lib.modules.auto_ontology.service.
+Thin router layer — delegates to common_lib.modules.knowledge_engine.auto_ontology.service.
 """
 
 from __future__ import annotations
@@ -10,21 +10,21 @@ from typing import AsyncGenerator
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import StreamingResponse
 
-from common_lib.modules.auto_ontology.config import AutoOntologySettings, get_settings
-from common_lib.modules.auto_ontology.exceptions import (
+from common_lib.modules.knowledge_engine.auto_ontology.config import AutoOntologySettings, get_settings
+from common_lib.modules.knowledge_engine.auto_ontology.exceptions import (
     AutoOntologyError,
     FeatureDisabledError,
     InvalidArgumentError,
     ResourceNotFoundError,
 )
-from common_lib.modules.auto_ontology.feature_flags import is_qa_enabled
-from common_lib.modules.auto_ontology.schemas import (
+from common_lib.modules.knowledge_engine.auto_ontology.feature_flags import is_qa_enabled
+from common_lib.modules.knowledge_engine.auto_ontology.schemas import (
     AskQuestionRequest,
     AskQuestionResponse,
     CheckAnswerableRequest,
     CheckAnswerableResponse,
 )
-from common_lib.modules.auto_ontology.service import AutoOntologyService
+from common_lib.modules.knowledge_engine.auto_ontology.service import AutoOntologyService
 
 router = APIRouter(prefix="/questions", tags=["auto-ontology questions"])
 
