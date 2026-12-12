@@ -35,7 +35,7 @@ _FLAG = "model_loader.capabilities.enabled"
 
 def _require_flag() -> None:
     try:
-        from common_lib.modules.model_loader.capability_discovery.flags import is_enabled
+        from common_lib.modules.ai_models.model_loader.capability_discovery.flags import is_enabled
     except ImportError:
         raise HTTPException(status_code=404, detail="Model-loader capabilities unavailable")
     if is_enabled(_FLAG):
@@ -51,7 +51,7 @@ def _require_flag() -> None:
 
 
 def _discovery():
-    from common_lib.modules.model_loader.capability_discovery.service import (
+    from common_lib.modules.ai_models.model_loader.capability_discovery.service import (
         get_capability_discovery_service,
     )
 
@@ -59,13 +59,13 @@ def _discovery():
 
 
 def _validation():
-    from common_lib.modules.model_loader.validation.service import get_validation_engine
+    from common_lib.modules.ai_models.model_loader.validation.service import get_validation_engine
 
     return get_validation_engine()
 
 
 def _publisher():
-    from common_lib.modules.model_loader.manifests.service import get_manifest_publisher
+    from common_lib.modules.ai_models.model_loader.manifests.service import get_manifest_publisher
 
     return get_manifest_publisher()
 
@@ -87,7 +87,7 @@ async def get_capabilities(instance_id: str) -> Dict[str, Any]:
     try:
         return _publisher().get_manifest(instance_id)
     except Exception as exc:
-        from common_lib.modules.model_loader.manifests.service import UnknownInstanceError
+        from common_lib.modules.ai_models.model_loader.manifests.service import UnknownInstanceError
 
         if isinstance(exc, UnknownInstanceError):
             raise HTTPException(status_code=404, detail=str(exc))
@@ -197,7 +197,7 @@ async def reload_instance(instance_id: str, request: ReloadInstanceRequest) -> D
     try:
         return _publisher().reload(instance_id, note=request.note)
     except Exception as exc:
-        from common_lib.modules.model_loader.manifests.service import UnknownInstanceError
+        from common_lib.modules.ai_models.model_loader.manifests.service import UnknownInstanceError
 
         if isinstance(exc, UnknownInstanceError):
             raise HTTPException(status_code=404, detail=str(exc))

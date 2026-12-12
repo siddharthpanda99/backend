@@ -24,7 +24,7 @@ _FLAG = "model_loader.lifecycle.enabled"
 
 def _require_flag() -> None:
     try:
-        from common_lib.modules.model_loader.lifecycle.flags import is_enabled
+        from common_lib.modules.ai_models.model_loader.lifecycle.flags import is_enabled
     except ImportError:
         raise HTTPException(status_code=404, detail="Model-loader lifecycle unavailable")
     if is_enabled(_FLAG):
@@ -40,7 +40,7 @@ def _require_flag() -> None:
 
 
 def _service():
-    from common_lib.modules.model_loader.lifecycle.service import (
+    from common_lib.modules.ai_models.model_loader.lifecycle.service import (
         get_lifecycle_service,
     )
 
@@ -52,7 +52,7 @@ def _guarded(fn, *args, **kwargs):
     try:
         return fn(*args, **kwargs)
     except Exception as exc:
-        from common_lib.modules.model_loader.lifecycle.service import (
+        from common_lib.modules.ai_models.model_loader.lifecycle.service import (
             FlagDisabledError,
             ScopeViolationError,
         )
@@ -136,7 +136,7 @@ async def instance_status(
     try:
         found = _service().get_instance(instance_id, scope=scope)
     except Exception as exc:
-        from common_lib.modules.model_loader.lifecycle.service import (
+        from common_lib.modules.ai_models.model_loader.lifecycle.service import (
             ScopeViolationError,
         )
 
