@@ -3,7 +3,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Dict, Any, Optional
 
-from common_lib.modules.debug.session_manager import (
+from common_lib.modules.workflows.debug.session_manager import (
     get_debug_session_manager,
     DebugSessionStatus,
 )
