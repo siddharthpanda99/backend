@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from app.modules.jobs.actor import capture_job_actor, owned_job_service
 
-from common_lib.modules.vision.sota_generation_service import (
+from common_lib.modules.image_processing.vision.sota_generation_service import (
     MODE_CAPABILITIES,
     SAMPLE_BATCH_JSON,
     SUPPORTED_MODELS,
@@ -227,7 +227,7 @@ def _lookup_task(task_id: str) -> Optional[Dict[str, Any]]:
     if record is not None:
         return _job_to_task(record)
     try:
-        from common_lib.modules.vision.sota_generation_service import (
+        from common_lib.modules.image_processing.vision.sota_generation_service import (
             get_task_status as _legacy_get,
         )
 
@@ -420,7 +420,7 @@ async def list_tasks_endpoint(
             tasks.append(task)
     tasks.sort(key=lambda t: t.get("created_at", 0.0), reverse=True)
     try:
-        from common_lib.modules.vision.sota_generation_service import (
+        from common_lib.modules.image_processing.vision.sota_generation_service import (
             list_tasks as _legacy_list,
         )
 
@@ -449,7 +449,7 @@ async def cancel_task_endpoint(task_id: str):
         svc.cancel(task_id)
         return {"status": "cancelled", "task_id": task_id, "job_id": task_id}
     try:
-        from common_lib.modules.vision.sota_generation_service import (
+        from common_lib.modules.image_processing.vision.sota_generation_service import (
             cancel_task as _legacy_cancel,
             get_task_status as _legacy_get,
         )

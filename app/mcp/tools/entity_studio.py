@@ -191,7 +191,7 @@ def register_entity_studio_tools(mcp: FastMCP):
         import yaml
 
         atom_file = Path(
-            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/templating/templates/atoms/{atom_id}.md".format(
+            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/entity_studio/templating/templates/atoms/{atom_id}.md".format(
                 atom_id=atom_id
             )
         )
@@ -214,7 +214,7 @@ def register_entity_studio_tools(mcp: FastMCP):
         import yaml
 
         mol_file = Path(
-            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/templating/templates/molecules/{molecule_id}.yaml".format(
+            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/entity_studio/templating/templates/molecules/{molecule_id}.yaml".format(
                 molecule_id=molecule_id
             )
         )
@@ -229,7 +229,7 @@ def register_entity_studio_tools(mcp: FastMCP):
         import yaml
 
         org_file = Path(
-            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/templating/templates/organisms/{organism_id}.yaml".format(
+            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/entity_studio/templating/templates/organisms/{organism_id}.yaml".format(
                 organism_id=organism_id
             )
         )
@@ -281,7 +281,7 @@ def register_entity_studio_tools(mcp: FastMCP):
 
         molecules = []
         mol_dir = Path(
-            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/templating/templates/molecules"
+            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/entity_studio/templating/templates/molecules"
         )
         if mol_dir.exists():
             for mol_file in mol_dir.glob("*.yaml"):
@@ -307,7 +307,7 @@ def register_entity_studio_tools(mcp: FastMCP):
 
         organisms = []
         org_dir = Path(
-            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/templating/templates/organisms"
+            "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/entity_studio/templating/templates/organisms"
         )
         if org_dir.exists():
             for org_file in org_dir.glob("*.yaml"):

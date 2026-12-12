@@ -22,7 +22,7 @@ if not shutil.which("tesseract"):
             pytesseract.tesseract_cmd = candidate
             break
 
-from common_lib.modules.vision.schemas import (
+from common_lib.modules.image_processing.vision.schemas import (
     VisionGenerateRequest,
     VisionGenerateResponse,
     VisionWorkflowRequest,
@@ -41,7 +41,7 @@ from common_lib.modules.vision.schemas import (
     RuntimeModelInfo,
     RuntimeFamilyInfo,
 )
-from common_lib.modules.vision.runtime_service import (
+from common_lib.modules.image_processing.vision.runtime_service import (
     list_loaded_models,
     list_supported_families,
     load_model,
@@ -52,7 +52,7 @@ from common_lib.modules.image_processing.native_stacks import get_all_native_sta
 from common_lib.modules.image_processing.controllers.vision_task_controller import (
     VisionTaskController,
 )
-from common_lib.modules.vision.enhanced_service import (
+from common_lib.modules.image_processing.vision.enhanced_service import (
     scan_checkpoints,
     discover_vision_nodes,
     scan_gallery,
@@ -297,7 +297,10 @@ async def list_gallery():
         return VisionGalleryResponse(folders=[])
 
     gallery_folders = scan_gallery()
-    from common_lib.modules.vision.schemas import VisionGalleryFolder, VisionGalleryItem
+    from common_lib.modules.image_processing.vision.schemas import (
+        VisionGalleryFolder,
+        VisionGalleryItem,
+    )
 
     return VisionGalleryResponse(
         folders=[

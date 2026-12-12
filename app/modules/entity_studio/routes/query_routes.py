@@ -82,7 +82,7 @@ async def list_molecules(
 
     molecules = []
     mol_dir = Path(
-        "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/templating/templates/molecules"
+        "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/entity_studio/templating/templates/molecules"
     )
     if mol_dir.exists():
         for mol_file in mol_dir.glob("*.yaml"):
@@ -109,7 +109,7 @@ async def list_organisms(
 
     organisms = []
     org_dir = Path(
-        "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/templating/templates/organisms"
+        "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src/common_lib/modules/entity_studio/templating/templates/organisms"
     )
     if org_dir.exists():
         for org_file in org_dir.glob("*.yaml"):

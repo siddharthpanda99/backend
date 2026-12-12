@@ -5,8 +5,8 @@ from pydantic import BaseModel
 from sqlmodel import Session, select
 
 from common_lib.modules.data_storage.database.connection import get_session
-from common_lib.modules.verification.models import VerificationRecord
-from common_lib.modules.verification.service import get_verification_service
+from common_lib.modules.governance.verification.models import VerificationRecord
+from common_lib.modules.governance.verification.service import get_verification_service
 
 router = APIRouter(prefix="/verification", tags=["Verification"])
 

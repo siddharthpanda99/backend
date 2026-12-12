@@ -138,7 +138,9 @@ def sota_single_executor(
     report_progress: Callable[[float], None],
 ) -> Any:
     """Blocking executor for ``vision.sota.single`` jobs."""
-    from common_lib.modules.vision.sota_generation_service import _SINGLE_DISPATCH
+    from common_lib.modules.image_processing.vision.sota_generation_service import (
+        _SINGLE_DISPATCH,
+    )
 
     job_id: str = _record_id(record)
     params: dict[str, Any] = _record_params(record)
@@ -189,7 +191,9 @@ def sota_batch_executor(
     are collected from disk — no base64 round-trip.
     """
     from common_lib.modules.jobs.artifacts import job_dir
-    from common_lib.modules.vision.sota_generation_service import _BATCH_DISPATCH
+    from common_lib.modules.image_processing.vision.sota_generation_service import (
+        _BATCH_DISPATCH,
+    )
 
     job_id: str = _record_id(record)
     params: dict[str, Any] = _record_params(record)
@@ -411,7 +415,9 @@ def diffusion_generate_executor(
     report_progress: Callable[[float], None],
 ) -> Any:
     """Blocking executor for ``vision.diffusion.generate`` jobs."""
-    from common_lib.modules.vision.runtime_service import generate_image
+    from common_lib.modules.image_processing.vision.runtime_service import (
+        generate_image,
+    )
 
     job_id: str = _record_id(record)
     params: dict[str, Any] = _record_params(record)
@@ -457,7 +463,7 @@ def diffusion_load_executor(
     report_progress: Callable[[float], None],
 ) -> Any:
     """Blocking executor for ``vision.diffusion.load`` jobs."""
-    from common_lib.modules.vision.runtime_service import load_model
+    from common_lib.modules.image_processing.vision.runtime_service import load_model
 
     job_id: str = _record_id(record)
     params: dict[str, Any] = _record_params(record)

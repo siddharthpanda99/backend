@@ -4,8 +4,11 @@ from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
 
 from common_lib.modules.data_storage.database.connection import get_session
-from common_lib.modules.vision.configs.service import ConfigsService, record_to_schema
-from common_lib.modules.vision.schemas import (
+from common_lib.modules.image_processing.vision.configs.service import (
+    ConfigsService,
+    record_to_schema,
+)
+from common_lib.modules.image_processing.vision.schemas import (
     VisionPresetSchema,
     VisionPresetCreateRequest,
     VisionPresetUpdateRequest,
@@ -51,8 +54,10 @@ class BatchConfigUpdateItem(BaseModel):
     id: str
     updates: Dict[str, Any]
 
+
 class BatchConfigUpdateRequest(BaseModel):
     items: List[BatchConfigUpdateItem]
+
 
 class BatchConfigUpdateResponse(BaseModel):
     status: str
@@ -88,5 +93,12 @@ async def delete_config(config_id: str):
 @router.post("/init")
 async def init_configs():
     """Initialize configs from legacy JSON file if table is empty."""
-    config_path = str(get_repo_root() / "Backend" / "app" / "modules" / "vision" / "prompts_config.json")
+    config_path = str(
+        get_repo_root()
+        / "Backend"
+        / "app"
+        / "modules"
+        / "vision"
+        / "prompts_config.json"
+    )
     return _svc.init_from_legacy_json(config_path)
