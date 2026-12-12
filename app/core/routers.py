@@ -1188,6 +1188,11 @@ def register_routers(
 
         return router
 
+    def _yaml_app_router():
+        from app.modules.app_builder.yaml_app.routes import router
+
+        return router
+
     def _sync_router():
         from app.modules.sync.routes.index import router
 
@@ -1973,6 +1978,13 @@ def register_routers(
             "router": _api_builder_router,
             "prefix": "/api-builder",
             "tags": ["API Builder"],
+            "auth": True,
+            "module": "app_builder",
+        },
+        {
+            "router": _yaml_app_router,
+            "prefix": "/app-builder",
+            "tags": ["YAML App Bundles"],
             "auth": True,
             "module": "app_builder",
         },
