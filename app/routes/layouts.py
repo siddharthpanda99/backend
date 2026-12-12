@@ -34,7 +34,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Query
 
-from common_lib.modules.layout import (
+from common_lib.modules.core_infrastructure.layout import (
     BUILTIN_PRESETS,
     BUILTIN_PROFILES,
     LayoutPreset,
@@ -44,18 +44,18 @@ from common_lib.modules.layout import (
     serialise,
     deserialise,
 )
-from common_lib.modules.layout.preferences import (
+from common_lib.modules.core_infrastructure.layout.preferences import (
     UserPreference,
     ensure_user_preferences_table,
     get_preference,
     set_preference,
 )
-from common_lib.modules.layout.storage import (
+from common_lib.modules.core_infrastructure.layout.storage import (
     LayoutPresetRecord,
     LayoutProfileRecord,
     LayoutVersionRecord,
 )
-from common_lib.modules.layout.versioning import (
+from common_lib.modules.core_infrastructure.layout.versioning import (
     diff_dicts,
     diff_summary,
     diff_to_human,
@@ -488,7 +488,7 @@ async def apply_layout(request: Request, layout_id: str) -> dict[str, Any]:
 
 @router.post("/render-cli")
 async def render_cli(request: Request, body: RenderCliRequest) -> dict[str, Any]:
-    from common_lib.modules.layout.cli_renderer import render_layout_preset
+    from common_lib.modules.core_infrastructure.layout.cli_renderer import render_layout_preset
 
     user_id = _current_user_id(request)
     preset: LayoutPreset | None = None
