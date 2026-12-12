@@ -22,14 +22,11 @@ from app.modules.app_builder.schema.routes.diagram_layout import (
 from app.modules.app_builder.schema.routes.versions import router as versions_router
 from app.modules.app_builder.schema.routes.router import router as dry_run_router
 from app.modules.app_builder.schema.routes.databases import router as databases_router
-from app.modules.app_builder.schema.routes.marketplace import (
-    router as marketplace_router,
-)
-from app.modules.app_builder.schema.routes.reviews import router as reviews_router
-from app.modules.app_builder.schema.routes.blogs import router as blogs_router
-from app.modules.app_builder.schema.routes.guides import router as guides_router
-from app.modules.app_builder.schema.routes.forums import router as forums_router
-from app.modules.app_builder.schema.routes.fan_pages import router as fan_pages_router
+
+# Batch 4: marketplace/reviews/blogs/guides/forums/fan-pages sub-routers
+# de-registered here — ported to canonical ecosystem routes
+# (app/modules/app_builder/ecosystem/routes/). Route files remain on
+# disk (unmounted) for reference; promotions/bundles stay.
 from app.modules.app_builder.schema.routes.promotions import router as promotions_router
 from app.modules.app_builder.schema.routes.bundles import router as bundles_router
 
@@ -47,12 +44,6 @@ router.include_router(diagram_layout_router)
 router.include_router(versions_router)
 router.include_router(dry_run_router)
 router.include_router(databases_router)
-router.include_router(marketplace_router)
-router.include_router(reviews_router)
-router.include_router(blogs_router)
-router.include_router(guides_router)
-router.include_router(forums_router)
-router.include_router(fan_pages_router)
 router.include_router(promotions_router)
 router.include_router(bundles_router)
 

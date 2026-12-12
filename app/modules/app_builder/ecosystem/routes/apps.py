@@ -12,8 +12,11 @@ from sqlalchemy.orm import Session
 
 from common_lib.modules.data_storage.database.connection import get_session
 from common_lib.modules.app_builder.ecosystem.schemas import (
-    AppInfoCreate, AppInfoUpdate, AppInfoSchema,
-    AppListResponse, APIResponse,
+    AppInfoCreate,
+    AppInfoUpdate,
+    AppInfoSchema,
+    AppListResponse,
+    APIResponse,
 )
 from common_lib.modules.app_builder.ecosystem.service import EcosystemService
 
@@ -33,7 +36,12 @@ async def list_apps(
 ):
     """List all registered ecosystem apps with optional filters."""
     apps, total, active, draft = service.list_apps(
-        db, category=category, status=status, search=search, page=page, page_size=page_size
+        db,
+        category=category,
+        status=status,
+        search=search,
+        page=page,
+        page_size=page_size,
     )
     return AppListResponse(
         apps=apps,
@@ -67,9 +75,14 @@ async def create_app(data: AppInfoCreate, db: Session = Depends(get_session)):
 
 
 @router.put("/{app_id}", response_model=APIResponse)
-async def update_app(app_id: str, data: AppInfoUpdate, db: Session = Depends(get_session)):
+async def update_app(
+    app_id: str, data: AppInfoUpdate, db: Session = Depends(get_session)
+):
     """Update an existing app's metadata or stats."""
-    app = service.update_app(db, app_id, data)
+    try:
+        app = service.update_app(db, app_id, data)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     if not app:
         raise HTTPException(status_code=404, detail=f"App '{app_id}' not found")
     return APIResponse(
