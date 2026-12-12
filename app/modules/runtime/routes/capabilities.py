@@ -1,6 +1,6 @@
 """Runtime Capabilities Router — GET /runtime/capabilities
 
-Thin FastAPI router that delegates to common_lib.modules.runtime for
+Thin FastAPI router that delegates to common_lib.modules.ai_models.runtime for
 hardware and runtime capability queries.
 """
 
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/capabilities", tags=["Runtime — Capabilities"])
 
 def _get_runtime_service():
     """Lazy import of RuntimeService."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 
@@ -73,7 +73,7 @@ async def get_capabilities(
             })
 
         # Get artifact adapters
-        from common_lib.modules.runtime.registry import get_artifact_registry
+        from common_lib.modules.ai_models.runtime.registry import get_artifact_registry
         artifact_registry = get_artifact_registry()
         adapters = artifact_registry.list_adapters() if hasattr(artifact_registry, 'list_adapters') else []
 
@@ -175,7 +175,7 @@ async def get_model_capabilities(
         compatible_runtimes = []
         for rt in runtimes:
             if hasattr(rt, 'can_load_model'):
-                from common_lib.modules.runtime.core.plan import ExecutionConfig
+                from common_lib.modules.ai_models.runtime.core.plan import ExecutionConfig
                 config = ExecutionConfig()
                 if rt.can_load_model(model, config):
                     compatible_runtimes.append(rt.name if hasattr(rt, 'name') else str(rt))

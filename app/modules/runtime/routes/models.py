@@ -1,6 +1,6 @@
 """Runtime Models Lifecycle Router — POST /runtime/models/{id}/prepare|load|unload
 
-Thin FastAPI router that delegates to common_lib.modules.runtime for
+Thin FastAPI router that delegates to common_lib.modules.ai_models.runtime for
 model lifecycle management.
 """
 
@@ -23,13 +23,13 @@ router = APIRouter(prefix="/models", tags=["Runtime — Models"])
 
 def _get_runtime_service():
     """Lazy import of RuntimeService."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 
 def _get_lifecycle_manager():
     """Get the lifecycle manager."""
-    from common_lib.modules.runtime.lifecycle.manager import LifecycleManager, LifecycleManagerConfig
+    from common_lib.modules.ai_models.runtime.lifecycle.manager import LifecycleManager, LifecycleManagerConfig
     return LifecycleManager(LifecycleManagerConfig())
 
 
@@ -155,7 +155,7 @@ async def prepare_model(
 
         # Download if not local
         if not model.is_local or request.force_download:
-            from common_lib.modules.runtime.lifecycle.manager import ModelState
+            from common_lib.modules.ai_models.runtime.lifecycle.manager import ModelState
             current_state = lifecycle.get_model_state(model_id)
             if current_state in ["validated", "discovered"]:
                 downloaded = lifecycle.download_model(model_id)
@@ -210,7 +210,7 @@ async def load_model(
         lifecycle.register_model(model)
 
         # Build load request
-        from common_lib.modules.runtime.lifecycle.manager import ModelLoadRequest as LifeCycleLoadRequest
+        from common_lib.modules.ai_models.runtime.lifecycle.manager import ModelLoadRequest as LifeCycleLoadRequest
         load_request = LifeCycleLoadRequest(
             model_id=model_id,
             model=model,

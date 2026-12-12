@@ -22,13 +22,13 @@ router = APIRouter(prefix="/health", tags=["Runtime — Health"])
 
 def _get_runtime_service():
     """Lazy import of RuntimeService."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 
 def _get_lifecycle_manager():
     """Get the lifecycle manager."""
-    from common_lib.modules.runtime.lifecycle.manager import LifecycleManager, LifecycleManagerConfig
+    from common_lib.modules.ai_models.runtime.lifecycle.manager import LifecycleManager, LifecycleManagerConfig
     return LifecycleManager(LifecycleManagerConfig())
 
 
@@ -217,8 +217,8 @@ async def health_full(
                 rt_name = rt.name if hasattr(rt, 'name') else str(rt)
                 try:
                     # Test if runtime can load a dummy model
-                    from common_lib.modules.runtime.core.plan import ExecutionConfig
-                    from common_lib.modules.runtime.core.model import Model
+                    from common_lib.modules.ai_models.runtime.core.plan import ExecutionConfig
+                    from common_lib.modules.ai_models.runtime.core.model import Model
                     test_model = Model(id="test", name="test", provider="test")
                     config = ExecutionConfig()
                     can_load = rt.can_load_model(test_model, config) if hasattr(rt, 'can_load_model') else True
@@ -303,7 +303,7 @@ async def health_full(
 
 def _get_device_pool():
     """Get the device pool manager."""
-    from common_lib.modules.runtime.scheduler.device_pool import DevicePool
+    from common_lib.modules.ai_models.runtime.scheduler.device_pool import DevicePool
     service = _get_runtime_service()
     hardware = service.discover_hardware()
     

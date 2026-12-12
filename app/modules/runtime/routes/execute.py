@@ -1,6 +1,6 @@
 """Runtime Execution Router — POST /runtime/execute
 
-Thin FastAPI router that delegates to common_lib.modules.runtime for
+Thin FastAPI router that delegates to common_lib.modules.ai_models.runtime for
 model execution logic.
 """
 
@@ -65,13 +65,13 @@ class ExecuteResponse(BaseModel):
 
 def _get_runtime_service():
     """Lazy import of RuntimeService."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 
 def _get_lifecycle_manager():
     """Get the lifecycle manager for model loading/execution."""
-    from common_lib.modules.runtime.lifecycle.manager import LifecycleManager, LifecycleManagerConfig
+    from common_lib.modules.ai_models.runtime.lifecycle.manager import LifecycleManager, LifecycleManagerConfig
     return LifecycleManager(LifecycleManagerConfig())
 
 
@@ -109,7 +109,7 @@ async def execute_model(request: ExecuteRequest) -> ExecuteResponse:
         model_state = lifecycle.get_model_state(request.model_id)
         if model_state != "warm":
             # Try to load the model
-            from common_lib.modules.runtime.lifecycle.manager import ModelLoadRequest
+            from common_lib.modules.ai_models.runtime.lifecycle.manager import ModelLoadRequest
             load_request = ModelLoadRequest(
                 model_id=request.model_id,
                 model=model,

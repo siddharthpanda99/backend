@@ -1,6 +1,6 @@
 """Runtime Devices Router — GET /runtime/devices
 
-Thin FastAPI router that delegates to common_lib.modules.runtime for
+Thin FastAPI router that delegates to common_lib.modules.ai_models.runtime for
 device pool status queries.
 """
 
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/devices", tags=["Runtime — Devices"])
 
 def _get_runtime_service():
     """Lazy import of RuntimeService."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 
@@ -30,8 +30,8 @@ def _get_device_pool():
     """Get the device pool manager."""
     # In a full implementation, this would be a singleton pool manager
     # For now, we create a pool from discovered hardware
-    from common_lib.modules.runtime.scheduler.device_pool import DevicePool
-    from common_lib.modules.runtime.core.device import Device, DeviceType, DeviceVendor, DeviceStatus
+    from common_lib.modules.ai_models.runtime.scheduler.device_pool import DevicePool
+    from common_lib.modules.ai_models.runtime.core.device import Device, DeviceType, DeviceVendor, DeviceStatus
     
     service = _get_runtime_service()
     hardware = service.discover_hardware()
@@ -57,7 +57,7 @@ async def list_devices(
     try:
         pool = _get_device_pool()
 
-        from common_lib.modules.runtime.core.device import DeviceType, DeviceStatus
+        from common_lib.modules.ai_models.runtime.core.device import DeviceType, DeviceStatus
 
         dt = DeviceType(device_type) if device_type else None
         st = DeviceStatus(status) if status else None

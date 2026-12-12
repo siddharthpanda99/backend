@@ -1,6 +1,6 @@
 """Runtime Artifacts Router — GET /runtime/artifacts
 
-Thin FastAPI router that delegates to common_lib.modules.runtime for
+Thin FastAPI router that delegates to common_lib.modules.ai_models.runtime for
 artifact registry queries.
 """
 
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/artifacts", tags=["Runtime — Artifacts"])
 
 def _get_runtime_service():
     """Lazy import of RuntimeService."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 
@@ -65,7 +65,7 @@ async def list_artifacts(
 async def list_artifact_adapters() -> dict[str, Any]:
     """List all registered artifact storage adapters."""
     try:
-        from common_lib.modules.runtime.registry import get_artifact_registry
+        from common_lib.modules.ai_models.runtime.registry import get_artifact_registry
         artifact_registry = get_artifact_registry()
 
         adapters = artifact_registry.list_adapters() if hasattr(artifact_registry, 'list_adapters') else []

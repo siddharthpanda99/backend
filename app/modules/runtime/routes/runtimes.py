@@ -1,6 +1,6 @@
 """Runtime Runtimes Router — GET /runtime/runtimes
 
-Thin FastAPI router that delegates to common_lib.modules.runtime for
+Thin FastAPI router that delegates to common_lib.modules.ai_models.runtime for
 registered runtime queries.
 """
 
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/runtimes", tags=["Runtime — Runtimes"])
 
 def _get_runtime_service():
     """Lazy import of RuntimeService."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 

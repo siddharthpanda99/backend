@@ -1,6 +1,6 @@
 """Runtime Planning Router — POST /runtime/plan
 
-Thin FastAPI router that delegates to common_lib.modules.runtime for
+Thin FastAPI router that delegates to common_lib.modules.ai_models.runtime for
 execution planning logic.
 """
 
@@ -59,7 +59,7 @@ class PlanResponse(BaseModel):
 
 def _get_runtime_service():
     """Lazy import of RuntimeService to avoid circular imports at module load."""
-    from common_lib.modules.runtime.service import get_runtime_service
+    from common_lib.modules.ai_models.runtime.service import get_runtime_service
     return get_runtime_service()
 
 
@@ -97,7 +97,7 @@ async def create_execution_plan(request: PlanRequest) -> PlanResponse:
         hardware = service.discover_hardware()
 
         # Build execution config from request
-        from common_lib.modules.runtime.core.plan import (
+        from common_lib.modules.ai_models.runtime.core.plan import (
             ExecutionConfig,
             ExecutionStrategy,
             ExecutionPriority,
@@ -146,7 +146,7 @@ async def create_execution_plan(request: PlanRequest) -> PlanResponse:
             memory_estimate = runtime.estimate_memory(model, config)
         else:
             # Fallback to base estimation
-            from common_lib.modules.runtime.core.runtime import BaseRuntimeAdapter
+            from common_lib.modules.ai_models.runtime.core.runtime import BaseRuntimeAdapter
             memory_estimate = BaseRuntimeAdapter("default", "1.0").estimate_memory(model, config)
 
         # Calculate confidence

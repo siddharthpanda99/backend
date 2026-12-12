@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse, JSONResponse
 from pydantic import BaseModel
 
-from common_lib.modules.runtime.proxy_routing import (
+from common_lib.modules.ai_models.runtime.proxy_routing import (
     get_proxy_service,
     get_router,
     get_rate_limiter,
