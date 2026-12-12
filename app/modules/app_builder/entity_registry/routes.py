@@ -462,21 +462,7 @@ async def list_categories(
     db: Session = Depends(get_db_session),
 ):
     """List all unique categories."""
-    from sqlalchemy import select, distinct
-    from common_lib.modules.app_builder.entity_registry.models import (
-        EntityTypeDefinitionRecord,
-    )
-
-    categories = (
-        db.execute(
-            select(distinct(EntityTypeDefinitionRecord.category)).where(
-                EntityTypeDefinitionRecord.status == "active"
-            )
-        )
-        .scalars()
-        .all()
-    )
-    return sorted([c for c in categories if c])
+    return service.list_categories(db)
 
 
 @router.get("/stats", response_model=dict)
@@ -484,64 +470,7 @@ async def get_registry_stats(
     db: Session = Depends(get_db_session),
 ):
     """Get registry statistics."""
-    from sqlalchemy import select, func
-    from common_lib.modules.app_builder.entity_registry.models import (
-        EntityTypeDefinitionRecord,
-        EntityInstanceRecord,
-        PipelineExecutionRecord,
-    )
-
-    total_types = (
-        db.execute(select(func.count(EntityTypeDefinitionRecord.id))).scalar() or 0
-    )
-    active_types = (
-        db.execute(
-            select(func.count(EntityTypeDefinitionRecord.id)).where(
-                EntityTypeDefinitionRecord.status == "active"
-            )
-        ).scalar()
-        or 0
-    )
-    total_instances = (
-        db.execute(select(func.count(EntityInstanceRecord.id))).scalar() or 0
-    )
-    total_pipelines = (
-        db.execute(select(func.count(PipelineExecutionRecord.id))).scalar() or 0
-    )
-    running_pipelines = (
-        db.execute(
-            select(func.count(PipelineExecutionRecord.id)).where(
-                PipelineExecutionRecord.status == "running"
-            )
-        ).scalar()
-        or 0
-    )
-
-    # Category breakdown
-    categories = db.execute(
-        select(
-            EntityTypeDefinitionRecord.category,
-            func.count(EntityTypeDefinitionRecord.id),
-        )
-        .where(EntityTypeDefinitionRecord.status == "active")
-        .group_by(EntityTypeDefinitionRecord.category)
-    ).all()
-    category_counts = {cat: count for cat, count in categories}
-
-    return {
-        "entity_types": {
-            "total": total_types,
-            "active": active_types,
-            "by_category": category_counts,
-        },
-        "instances": {
-            "total": total_instances,
-        },
-        "pipelines": {
-            "total": total_pipelines,
-            "running": running_pipelines,
-        },
-    }
+    return service.get_registry_stats(db)
 
 
 # ─── Runtime surface: UI metadata / GraphQL / migrations / orchestrate ──
@@ -711,19 +640,10 @@ async def execute_graphql_aggregate(
     from common_lib.modules.app_builder.entity_registry.feature_flags import (
         is_graphql_enabled,
     )
-    from common_lib.modules.app_builder.entity_registry.models import (
-        EntityTypeDefinitionRecord,
-    )
 
     _require_flag(is_graphql_enabled(), "APP_BUILDER_RUNTIME_GRAPHQL_ENABLED")
-    from sqlalchemy import select
 
-    records = db.execute(select(EntityTypeDefinitionRecord)).scalars().all()
-    definitions = {
-        str(record.id): dict(record.definition_json or {})
-        for record in records
-        if getattr(record, "status", "active") != "archived"
-    }
+    definitions = service.get_graphql_definitions(db)
     if request.entity_type_id:
         scoped = definitions.get(request.entity_type_id)
         if scoped is None:

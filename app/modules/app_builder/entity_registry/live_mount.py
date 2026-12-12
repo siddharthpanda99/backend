@@ -80,20 +80,13 @@ def _get_registrar(app: Any, session_factory: Any = None) -> Any:
 
 
 def _load_definition(session: Any, entity_type_id: str) -> dict[str, Any] | None:
-    from sqlalchemy import select
-
-    from common_lib.modules.app_builder.entity_registry.models import (
-        EntityTypeDefinitionRecord,
+    # Thin delegation (Rule 07): the query lives in EntityRegistryService.
+    # Session open/close lifecycle stays here (mount mechanics).
+    from common_lib.modules.app_builder.entity_registry.service import (
+        get_entity_registry_service,
     )
 
-    record = session.execute(
-        select(EntityTypeDefinitionRecord).where(
-            EntityTypeDefinitionRecord.id == entity_type_id
-        )
-    ).scalar_one_or_none()
-    if record is None:
-        return None
-    return dict(record.definition_json or {})
+    return get_entity_registry_service().get_definition_dict(session, entity_type_id)
 
 
 def mount_entity_type(
@@ -161,10 +154,8 @@ def mount_all_provisioned(app: Any, *, session_factory: Any = None) -> dict[str,
 
     if not is_auto_crud_enabled():
         return {"mounted": [], "routes": 0, "skipped": "flag_off"}
-    from sqlalchemy import select
-
-    from common_lib.modules.app_builder.entity_registry.models import (
-        EntityTypeDefinitionRecord,
+    from common_lib.modules.app_builder.entity_registry.service import (
+        get_entity_registry_service,
     )
 
     registrar = _get_registrar(app, session_factory=session_factory)
@@ -173,12 +164,9 @@ def mount_all_provisioned(app: Any, *, session_factory: Any = None) -> dict[str,
         return {"mounted": [], "routes": 0, "skipped": "no_session_factory"}
     session = factory()
     try:
-        records = session.execute(select(EntityTypeDefinitionRecord)).scalars().all()
-        entity_ids = [
-            str(record.id)
-            for record in records
-            if getattr(record, "status", "active") != "archived"
-        ]
+        # Query delegated to EntityRegistryService (Rule 07); session
+        # lifecycle (open/close) remains mount mechanics in this module.
+        entity_ids = get_entity_registry_service().list_active_entity_type_ids(session)
     finally:
         try:
             session.close()

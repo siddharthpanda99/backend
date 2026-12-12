@@ -2,26 +2,19 @@
 App Ecosystem — Fan Pages & Activity Feed Routes
 
 /api/v1/fan-pages — Fan page data, activity feed, follow/unfollow.
+
+Thin transport layer (Rule 07): parse -> call one SchemaService method ->
+shape. All queries/logic live in common_lib SchemaService.
 """
 
-import uuid
 import logging
-from datetime import datetime, timezone
-from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
-from sqlalchemy import select, func as sqlfunc, desc
 
 from common_lib.modules.data_storage.database.connection import get_session
 from common_lib.modules.app_builder.schema import (
-    AppListingRecord,
-    AppFollowerRecord,
-    AppActivityRecord,
-    AppReviewRecord,
-    AppBlogPostRecord,
-    AppGuideRecord,
-    ForumThreadRecord,
+    SchemaService,
     AppListingResponse,
     AppListingStatsResponse,
     ReviewResponse,
@@ -33,10 +26,12 @@ from common_lib.modules.app_builder.schema import (
     FanPageDataResponse,
     APIResponse,
 )
+from common_lib.modules.exceptions import NotFoundError
 from app.modules.app_builder.schema.routes.ecosystem_utils import resolve_actor_user_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["App Fan Pages"])
+service = SchemaService()
 
 
 @router.get("/apps/{app_id}/fan-page", response_model=FanPageDataResponse)
@@ -46,90 +41,27 @@ async def get_fan_page(
     db: Session = Depends(get_session),
 ):
     """Composite fan page data — listing, stats, recent content, activity."""
-    listing = db.execute(
-        select(AppListingRecord).where(AppListingRecord.app_id == app_id)
-    ).scalar_one_or_none()
-
-    if not listing:
-        raise HTTPException(status_code=404, detail="App listing not found")
-
-    # Stats
-    stats = AppListingStatsResponse(
-        installs_today=listing.install_count // 30,
-        installs_week=listing.install_count // 4,
-        installs_month=listing.install_count,
-        views_today=listing.view_count // 30,
-        rating_distribution={"1": 0, "2": 0, "3": 0, "4": 0, "5": 0},
-        trending_score=listing.install_count * 0.6 + listing.view_count * 0.4,
-    )
-
-    # Recent reviews (top 5)
-    recent_reviews = db.execute(
-        select(AppReviewRecord)
-        .where(AppReviewRecord.app_id == app_id, AppReviewRecord.status == "visible")
-        .order_by(desc(AppReviewRecord.created_at))
-        .limit(5)
-    ).scalars().all()
-
-    # Recent blogs (top 5)
-    recent_blogs = db.execute(
-        select(AppBlogPostRecord)
-        .where(AppBlogPostRecord.app_id == app_id, AppBlogPostRecord.status == "published")
-        .order_by(desc(AppBlogPostRecord.created_at))
-        .limit(5)
-    ).scalars().all()
-
-    # Recent guides (top 5)
-    recent_guides = db.execute(
-        select(AppGuideRecord)
-        .where(AppGuideRecord.app_id == app_id, AppGuideRecord.status == "published")
-        .order_by(desc(AppGuideRecord.created_at))
-        .limit(5)
-    ).scalars().all()
-
-    # Recent threads (top 5)
-    recent_threads = db.execute(
-        select(ForumThreadRecord)
-        .where(ForumThreadRecord.app_id == app_id)
-        .order_by(desc(ForumThreadRecord.is_pinned), desc(ForumThreadRecord.created_at))
-        .limit(5)
-    ).scalars().all()
-
-    # Activity feed (top 10)
-    activity = db.execute(
-        select(AppActivityRecord)
-        .where(AppActivityRecord.app_id == app_id)
-        .order_by(desc(AppActivityRecord.created_at))
-        .limit(10)
-    ).scalars().all()
-
-    # Follower count
-    follower_count = db.execute(
-        select(sqlfunc.count(AppFollowerRecord.id))
-        .where(AppFollowerRecord.app_id == app_id)
-    ).scalar() or 0
-
     # Optional: only true when caller is authenticated and follows this app
-    is_following = False
     user_id = resolve_actor_user_id(request, required=False)
-    if user_id:
-        is_following = db.execute(
-            select(AppFollowerRecord).where(
-                AppFollowerRecord.app_id == app_id,
-                AppFollowerRecord.user_id == user_id,
-            )
-        ).scalar_one_or_none() is not None
+    try:
+        data = service.get_fan_page_data(db, app_id, user_id=user_id)
+    except NotFoundError as e:
+        raise HTTPException(status_code=404, detail=e.detail or str(e))
 
     return FanPageDataResponse(
-        listing=AppListingResponse.model_validate(listing),
-        stats=stats,
-        recent_reviews=[ReviewResponse.model_validate(r) for r in recent_reviews],
-        recent_blogs=[BlogPostResponse.model_validate(b) for b in recent_blogs],
-        recent_guides=[GuideResponse.model_validate(g) for g in recent_guides],
-        recent_threads=[ThreadResponse.model_validate(t) for t in recent_threads],
-        activity=[ActivityResponse.model_validate(a) for a in activity],
-        follower_count=follower_count,
-        is_following=is_following,
+        listing=AppListingResponse.model_validate(data["listing"]),
+        stats=AppListingStatsResponse(**data["stats"]),
+        recent_reviews=[
+            ReviewResponse.model_validate(r) for r in data["recent_reviews"]
+        ],
+        recent_blogs=[BlogPostResponse.model_validate(b) for b in data["recent_blogs"]],
+        recent_guides=[GuideResponse.model_validate(g) for g in data["recent_guides"]],
+        recent_threads=[
+            ThreadResponse.model_validate(t) for t in data["recent_threads"]
+        ],
+        activity=[ActivityResponse.model_validate(a) for a in data["activity"]],
+        follower_count=data["follower_count"],
+        is_following=data["is_following"],
     )
 
 
@@ -140,17 +72,12 @@ async def get_activity_feed(
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_session),
 ):
-    items = db.execute(
-        select(AppActivityRecord)
-        .where(AppActivityRecord.app_id == app_id)
-        .order_by(desc(AppActivityRecord.created_at))
-        .offset(offset)
-        .limit(limit)
-    ).scalars().all()
+    items = service.list_activity_feed_paginated(db, app_id, offset=offset, limit=limit)
     return [ActivityResponse.model_validate(a) for a in items]
 
 
 # ─── Follow / Unfollow ──────────────────────────────────────────
+
 
 @router.post("/apps/{app_id}/follow", response_model=APIResponse)
 async def follow_app(
@@ -158,19 +85,8 @@ async def follow_app(
     request: Request,
     db: Session = Depends(get_session),
 ):
-    user_id = resolve_actor_user_id(request)
-    existing = db.execute(
-        select(AppFollowerRecord).where(
-            AppFollowerRecord.app_id == app_id,
-            AppFollowerRecord.user_id == user_id,
-        )
-    ).scalar_one_or_none()
-    if existing:
-        return APIResponse(message="Already following")
-
-    db.add(AppFollowerRecord(id=str(uuid.uuid4()), app_id=app_id, user_id=user_id))
-    db.commit()
-    return APIResponse(message="Following app")
+    message = service.follow_app_by_user(db, app_id, resolve_actor_user_id(request))
+    return APIResponse(message=message)
 
 
 @router.delete("/apps/{app_id}/follow", response_model=APIResponse)
@@ -179,18 +95,8 @@ async def unfollow_app(
     request: Request,
     db: Session = Depends(get_session),
 ):
-    user_id = resolve_actor_user_id(request)
-    existing = db.execute(
-        select(AppFollowerRecord).where(
-            AppFollowerRecord.app_id == app_id,
-            AppFollowerRecord.user_id == user_id,
-        )
-    ).scalar_one_or_none()
-    if not existing:
-        return APIResponse(message="Not following")
-    db.delete(existing)
-    db.commit()
-    return APIResponse(message="Unfollowed app")
+    message = service.unfollow_app_by_user(db, app_id, resolve_actor_user_id(request))
+    return APIResponse(message=message)
 
 
 @router.get("/apps/{app_id}/followers", response_model=list[FollowerResponse])
@@ -200,11 +106,5 @@ async def list_followers(
     limit: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_session),
 ):
-    items = db.execute(
-        select(AppFollowerRecord)
-        .where(AppFollowerRecord.app_id == app_id)
-        .order_by(desc(AppFollowerRecord.created_at))
-        .offset(offset)
-        .limit(limit)
-    ).scalars().all()
+    items = service.list_followers_paginated(db, app_id, offset=offset, limit=limit)
     return [FollowerResponse.model_validate(f) for f in items]

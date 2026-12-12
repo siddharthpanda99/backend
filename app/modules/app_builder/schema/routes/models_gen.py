@@ -12,16 +12,20 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
-from sqlalchemy import select
 
 from common_lib.modules.data_storage.database.connection import get_session
 from common_lib.modules.app_builder.schema import (
-    SchemaTableRecord, SchemaRelationshipRecord,
-    ModelGenerateRequest, ModelGenerateResponse,
+    SchemaService,
+    SchemaTableRecord,
+    SchemaRelationshipRecord,
+    ModelGenerateRequest,
+    ModelGenerateResponse,
 )
+from common_lib.modules.exceptions import BadRequestError, NotFoundError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/models", tags=["Schema Models"])
+service = SchemaService()
 
 
 def _to_pascal(name: str) -> str:
@@ -37,6 +41,7 @@ def _to_camel(name: str) -> str:
 
 # ─── Prisma Generator (per table) ───────────────────────────────────
 
+
 def _generate_prisma_model(
     table: SchemaTableRecord,
     relationships: List[SchemaRelationshipRecord],
@@ -46,7 +51,7 @@ def _generate_prisma_model(
     model_name = _to_pascal(table.name)
     lines = [f"model {model_name} {{"]
 
-    for col in (table.columns or []):
+    for col in table.columns or []:
         col_name = col.get("name", "unknown")
         ts_type = _TS_TYPE_MAP.get(col.get("type", "String"), "String")
         optional = "" if not col.get("nullable", True) else "?"
@@ -54,7 +59,7 @@ def _generate_prisma_model(
         if col.get("primary_key"):
             attrs.append("@id")
             if col.get("type") == "UUID":
-                attrs.append('@default(uuid())')
+                attrs.append("@default(uuid())")
         if col.get("default") is not None and not col.get("primary_key"):
             def_val = col["default"]
             if col.get("type") in ("Integer", "BigInteger", "Float", "Decimal"):
@@ -71,7 +76,9 @@ def _generate_prisma_model(
     for rel in relationships:
         if rel.source_table_id == table.id:
             target_name = _to_pascal(table_names.get(rel.target_table_id, "Unknown"))
-            lines.append(f"  {_to_camel(target_name)} {target_name}? @relation(fields: [{rel.source_column}], references: [{rel.target_column}])")
+            lines.append(
+                f"  {_to_camel(target_name)} {target_name}? @relation(fields: [{rel.source_column}], references: [{rel.target_column}])"
+            )
         if rel.target_table_id == table.id:
             source_name = _to_pascal(table_names.get(rel.source_table_id, "Unknown"))
             lines.append(f"  {_to_camel(source_name)}s {source_name}[]")
@@ -81,6 +88,7 @@ def _generate_prisma_model(
 
 
 # ─── SQLAlchemy Generator (per table) ──────────────────────────────
+
 
 def _generate_sqlalchemy_model(
     table: SchemaTableRecord,
@@ -105,7 +113,7 @@ def _generate_sqlalchemy_model(
     lines.append(f'    __tablename__ = "{table.name}"')
     lines.append("")
 
-    for col in (table.columns or []):
+    for col in table.columns or []:
         col_name = col.get("name", "unknown")
         py_type = _PYTHON_TYPE_MAP.get(col.get("type", "String"), "str")
         nullable = col.get("nullable", True)
@@ -128,6 +136,7 @@ def _generate_sqlalchemy_model(
 
 # ─── GORM Generator (per table) ────────────────────────────────────
 
+
 def _generate_gorm_model(
     table: SchemaTableRecord,
     relationships: List[SchemaRelationshipRecord],
@@ -135,12 +144,12 @@ def _generate_gorm_model(
 ) -> str:
     """Generate a GORM model for a single table."""
     model_name = _to_pascal(table.name)
-    lines = ['package models', '', 'import (', '  "time"', ')', '']
+    lines = ["package models", "", "import (", '  "time"', ")", ""]
 
     lines.append(f"// {model_name} maps to the {table.name} table")
     lines.append(f"type {model_name} struct {{")
 
-    for col in (table.columns or []):
+    for col in table.columns or []:
         col_name = _to_pascal(col.get("name", "unknown"))
         go_type = _GO_TYPE_MAP.get(col.get("type", "String"), "string")
         gorm_tags = [f"column:{col.get('name', 'unknown')}"]
@@ -155,7 +164,9 @@ def _generate_gorm_model(
     for rel in relationships:
         if rel.source_table_id == table.id:
             target_name = _to_pascal(table_names.get(rel.target_table_id, "Unknown"))
-            lines.append(f"  // {target_name} (FK: {rel.source_column} → {rel.target_column})")
+            lines.append(
+                f"  // {target_name} (FK: {rel.source_column} → {rel.target_column})"
+            )
 
     lines.append("}")
     return "\n".join(lines)
@@ -164,27 +175,57 @@ def _generate_gorm_model(
 # ─── Type Maps ──────────────────────────────────────────────────────
 
 _PYTHON_TYPE_MAP: Dict[str, str] = {
-    "String": "str", "Integer": "int", "BigInteger": "int", "Float": "float",
-    "Decimal": "Decimal", "Boolean": "bool", "DateTime": "datetime",
-    "Date": "date", "Time": "time", "Text": "str", "JSON": "dict",
-    "JSONB": "dict", "UUID": "str", "Enum": "str", "Binary": "bytes",
+    "String": "str",
+    "Integer": "int",
+    "BigInteger": "int",
+    "Float": "float",
+    "Decimal": "Decimal",
+    "Boolean": "bool",
+    "DateTime": "datetime",
+    "Date": "date",
+    "Time": "time",
+    "Text": "str",
+    "JSON": "dict",
+    "JSONB": "dict",
+    "UUID": "str",
+    "Enum": "str",
+    "Binary": "bytes",
 }
 
 _TS_TYPE_MAP: Dict[str, str] = {
-    "String": "string", "Integer": "number", "BigInteger": "number",
-    "Float": "number", "Decimal": "number", "Boolean": "boolean",
-    "DateTime": "Date", "Date": "Date", "Time": "string", "Text": "string",
-    "JSON": "Record<string, any>", "JSONB": "Record<string, any>",
-    "UUID": "string", "Enum": "string", "Binary": "Buffer",
+    "String": "string",
+    "Integer": "number",
+    "BigInteger": "number",
+    "Float": "number",
+    "Decimal": "number",
+    "Boolean": "boolean",
+    "DateTime": "Date",
+    "Date": "Date",
+    "Time": "string",
+    "Text": "string",
+    "JSON": "Record<string, any>",
+    "JSONB": "Record<string, any>",
+    "UUID": "string",
+    "Enum": "string",
+    "Binary": "Buffer",
 }
 
 _GO_TYPE_MAP: Dict[str, str] = {
-    "String": "string", "Integer": "int", "BigInteger": "int64",
-    "Float": "float64", "Decimal": "float64", "Boolean": "bool",
-    "DateTime": "time.Time", "Date": "time.Time", "Time": "string",
-    "Text": "string", "JSON": "map[string]interface{}",
-    "JSONB": "map[string]interface{}", "UUID": "string",
-    "Enum": "string", "Binary": "[]byte",
+    "String": "string",
+    "Integer": "int",
+    "BigInteger": "int64",
+    "Float": "float64",
+    "Decimal": "float64",
+    "Boolean": "bool",
+    "DateTime": "time.Time",
+    "Date": "time.Time",
+    "Time": "string",
+    "Text": "string",
+    "JSON": "map[string]interface{}",
+    "JSONB": "map[string]interface{}",
+    "UUID": "string",
+    "Enum": "string",
+    "Binary": "[]byte",
 }
 
 _GENERATOR_MAP = {
@@ -203,26 +244,14 @@ async def generate_models(
     db: Session = Depends(get_session),
 ):
     """Generate per-table ORM model code from table definitions."""
-    if not data.tables:
-        raise HTTPException(status_code=400, detail="No tables specified")
-
-    tables = []
-    for table_id in data.tables:
-        table = db.execute(
-            select(SchemaTableRecord).where(SchemaTableRecord.id == table_id)
-        ).scalar_one_or_none()
-        if not table:
-            raise HTTPException(status_code=404, detail=f"Table with ID '{table_id}' not found")
-        tables.append(table)
-
-    # Get relationships for these tables
-    table_ids = [t.id for t in tables]
-    relationships = db.execute(
-        select(SchemaRelationshipRecord).where(
-            (SchemaRelationshipRecord.source_table_id.in_(table_ids)) |
-            (SchemaRelationshipRecord.target_table_id.in_(table_ids))
+    try:
+        tables, relationships = service.get_tables_with_relationships(
+            db, list(data.tables or [])
         )
-    ).scalars().all()
+    except BadRequestError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except NotFoundError as e:
+        raise HTTPException(status_code=404, detail=e.detail or str(e))
 
     table_names = {t.id: t.name for t in tables}
     generator = _GENERATOR_MAP.get(data.framework, _generate_prisma_model)
@@ -231,15 +260,14 @@ async def generate_models(
     models: Dict[str, str] = {}
     for table in tables:
         table_rels = [
-            r for r in relationships
+            r
+            for r in relationships
             if r.source_table_id == table.id or r.target_table_id == table.id
         ]
         code = generator(table, table_rels, table_names)
         models[table.name] = code
 
-    logger.info(
-        f"Generated {data.framework} models for {len(tables)} table(s)"
-    )
+    logger.info(f"Generated {data.framework} models for {len(tables)} table(s)")
     return ModelGenerateResponse(
         models=models,
         language=data.language,
