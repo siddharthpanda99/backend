@@ -161,6 +161,27 @@ async def lifespan(app: FastAPI):
                 print("=" * 60)
                 sys.exit(1)
 
+    # ─── Wave J item 1: live-mount entity auto-CRUD (flag-gated) ───
+    # DB is verified by now. Mounts /api/v1/entities/{type}/{table} CRUD
+    # for already-provisioned entity types; dynamic mounts happen in the
+    # entity-registry provision route. These routes are dynamic (one set
+    # per provisioned type/table) and therefore bypass ROUTER_DEFINITIONS
+    # by design — see app/modules/app_builder/entity_registry/live_mount.py.
+    # No-op while APP_BUILDER_RUNTIME_AUTO_CRUD_ENABLED is OFF.
+    try:
+        from app.modules.app_builder.entity_registry.live_mount import (
+            mount_all_provisioned,
+        )
+
+        _mount_report = mount_all_provisioned(app)
+        if _mount_report.get("mounted"):
+            _startup_info(
+                f"Entity auto-CRUD live-mounted for {len(_mount_report['mounted'])} "
+                f"entity type(s) ({_mount_report['routes']} routes)"
+            )
+    except Exception as _mount_error:  # noqa: BLE001 - never block boot
+        _startup_warn(f"Entity auto-CRUD live-mount failed (non-fatal): {_mount_error}")
+
     # ─── Post-bind orchestrator (single thread, delayed, sequential) ───
     # Sync router mounting already ran in create_app(); deferred entries were
     # stashed on app.state there. The orchestrator mounts them (Phase A),

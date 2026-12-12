@@ -20,7 +20,16 @@ import logging
 from typing import Optional
 from contextlib import contextmanager
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Body, Path, Header
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Query,
+    Body,
+    Path,
+    Header,
+    Request,
+)
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -350,6 +359,7 @@ async def ingest_entity_type(
 async def provision_entity_type(
     entity_type_id: str,
     request: ProvisionRequest,
+    http_request: Request,
     db: Session = Depends(get_db_session),
 ):
     """Provision an entity type (run full pipeline)."""
@@ -366,6 +376,26 @@ async def provision_entity_type(
         skip_seeding=request.skip_seeding,
         skip_testing=request.skip_testing,
     )
+    # Wave J item 1: mount auto-CRUD routes for the newly provisioned type
+    # onto the live app (flag-gated inside live_mount; idempotent).
+    _success = (
+        result.get("success")
+        if isinstance(result, dict)
+        else getattr(result, "success", None)
+    )
+    if _success:
+        try:
+            from app.modules.app_builder.entity_registry.live_mount import (
+                mount_entity_type,
+            )
+
+            mount_entity_type(http_request.app, entity_type_id, session=db)
+        except Exception as exc:  # noqa: BLE001 - provision already succeeded
+            logger.warning(
+                "entity_registry.live_mount.failed entity_type_id=%s error=%s",
+                entity_type_id,
+                exc,
+            )
     return result
 
 

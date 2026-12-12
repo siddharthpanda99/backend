@@ -13,6 +13,9 @@ POST /definitions/{id}/compile       compile and mount onto the live app
 POST /preview                        manifest+openapi for an unsaved definition
 POST /packets/build                  build an app packet (Wave F)
 GET  /packets/check                  platform-import capability report
+POST /nodes/publish                  publish app nodes upstream (Wave H)
+GET/POST /nodes/grants               list/upsert node permission records (Wave J)
+GET/DELETE /nodes/grants/{node_id}   get/delete one permission record
 POST /export                         generate a container bundle (Wave E)
 GET  /export/{app_id}/download       download the bundle as zip
 
@@ -414,6 +417,109 @@ async def publish_nodes(request: _NodePublishRequest):
                 db.close()
             except Exception:  # noqa: BLE001
                 pass
+
+
+# ─── Node permission grants (Wave H store, Wave J transport) ──────────
+# CRUD over NodePermissionRecord via the integration port (rule 06/18 —
+# Backend transport never imports the business service directly).
+# Flag app_builder.node_permissions OFF → 403, matching the publish
+# endpoint's gating pattern in this module.
+
+
+class _NodeGrantRequest(BaseModel):
+    node_id: str
+    visibility: str = "private"
+    allowed_roles: list[str] = []
+    allowed_users: list[str] = []
+    owner_app: Optional[str] = None
+    source_packet: Optional[str] = None
+    source_version: Optional[str] = None
+
+
+def _node_permission_service() -> Any:
+    from common_lib.modules.integration.ports.app_builder.node_permissions_port import (
+        get_node_permission_service,
+    )
+
+    service = get_node_permission_service()
+    if service is None:
+        raise HTTPException(
+            status_code=503, detail="node_permissions service unavailable"
+        )
+    return service
+
+
+def _require_node_permissions_flag() -> None:
+    from common_lib.modules.app_builder.entity_registry.feature_flags import (
+        is_node_permissions_enabled,
+    )
+
+    _require_flag(is_node_permissions_enabled(), "APP_BUILDER_NODE_PERMISSIONS_ENABLED")
+
+
+@router.get("/nodes/grants")
+async def list_node_grants(
+    owner_app: Optional[str] = Query(None, description="Filter by owning app slug"),
+    db: Session = Depends(get_db_session),
+):
+    """List node permission records (optionally scoped to one owner app)."""
+    _require_node_permissions_flag()
+    try:
+        items = _node_permission_service().list_permissions(db, owner_app=owner_app)
+    except Exception as exc:  # noqa: BLE001
+        raise _map_error(exc) from exc
+    return {"items": items, "total": len(items)}
+
+
+@router.post("/nodes/grants")
+async def upsert_node_grant(
+    request: _NodeGrantRequest, db: Session = Depends(get_db_session)
+):
+    """Create or replace the permission record for one node id."""
+    _require_node_permissions_flag()
+    try:
+        return _node_permission_service().upsert_permission(
+            db,
+            node_id=request.node_id,
+            visibility=request.visibility,
+            allowed_roles=request.allowed_roles,
+            allowed_users=request.allowed_users,
+            owner_app=request.owner_app,
+            source_packet=request.source_packet,
+            source_version=request.source_version,
+        )
+    except Exception as exc:  # noqa: BLE001
+        raise _map_error(exc) from exc
+
+
+@router.get("/nodes/grants/{node_id}")
+async def get_node_grant(node_id: str, db: Session = Depends(get_db_session)):
+    """Get the permission record for one node id (404 when none exists)."""
+    _require_node_permissions_flag()
+    try:
+        record = _node_permission_service().get_permission(db, node_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _map_error(exc) from exc
+    if record is None:
+        raise HTTPException(
+            status_code=404, detail=f"No grant record for node '{node_id}'"
+        )
+    return record
+
+
+@router.delete("/nodes/grants/{node_id}")
+async def delete_node_grant(node_id: str, db: Session = Depends(get_db_session)):
+    """Delete the permission record for one node id (404 when none exists)."""
+    _require_node_permissions_flag()
+    try:
+        deleted = _node_permission_service().delete_permission(db, node_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _map_error(exc) from exc
+    if not deleted:
+        raise HTTPException(
+            status_code=404, detail=f"No grant record for node '{node_id}'"
+        )
+    return {"node_id": node_id, "deleted": True}
 
 
 # ─── Container export (Wave E) ────────────────────────────────────────
