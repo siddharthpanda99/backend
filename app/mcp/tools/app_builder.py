@@ -380,5 +380,91 @@ def refresh_dynamic_app_tools(
     except Exception as exc:
         logger.warning("mcp.tools.app_builder form tool collection failed: %s", exc)
 
+    # API-defined routes as MCP tools (Wave D): same refresh path, tool
+    # names/specs from common_lib api_tool_specs, dispatch via the shared
+    # ApiBuilderService.execute_route_by_id (one logic path). Gated by
+    # APP_BUILDER_API_BUILDER_ENABLED in addition to the MCP dynamic flag.
+    try:
+        from common_lib.modules.app_builder.entity_registry.feature_flags import (
+            is_api_builder_enabled,
+        )
+
+        if is_api_builder_enabled():
+            from common_lib.modules.app_builder.api_builder.compiler import (
+                api_tool_specs,
+            )
+            from common_lib.modules.app_builder.api_builder.schemas import (
+                validate_api_definition,
+            )
+            from common_lib.modules.app_builder.api_builder.service import (
+                ApiBuilderService,
+            )
+
+            def _collect_api_definitions(session: Any) -> list[dict[str, Any]]:
+                from sqlalchemy import select
+
+                from common_lib.modules.app_builder.api_builder.models import (
+                    ApiDefinitionRecord,
+                )
+
+                rows = session.execute(select(ApiDefinitionRecord)).scalars().all()
+                return [dict(r.definition_json or {}) for r in rows]
+
+            raw_definitions = (
+                _with_session(factory, _collect_api_definitions)
+                if db is None
+                else _collect_api_definitions(db)
+            )
+            for raw in raw_definitions or []:
+                try:
+                    definition = validate_api_definition(raw)
+                except Exception as exc:  # noqa: BLE001 - a bad record must not break refresh
+                    logger.warning(
+                        "mcp.tools.app_builder api definition invalid: %s", exc
+                    )
+                    continue
+                for spec in api_tool_specs(definition):
+                    name = spec["name"]
+                    route_id = spec["route_id"]
+                    api_id = spec["api_id"]
+
+                    def _make_api_handler(
+                        api_id=api_id, route_id=route_id, tool_name=name
+                    ):  # noqa: B008
+                        async def _handler(
+                            payload: dict[str, Any] | None = None,
+                            path_params: dict[str, Any] | None = None,
+                            query: dict[str, Any] | None = None,
+                        ) -> dict[str, Any]:
+                            """Execute one API-builder route (Wave D dispatch core)."""
+                            try:
+                                return _with_session(
+                                    factory,
+                                    lambda db: ApiBuilderService().execute_route_by_id(
+                                        db,
+                                        api_id,
+                                        route_id,
+                                        payload=payload,
+                                        path_params=path_params,
+                                        query=query,
+                                    ),
+                                )
+                            except Exception as exc:  # noqa: BLE001
+                                logger.error(
+                                    "appbuilder api tool %s failed: %s", tool_name, exc
+                                )
+                                return {"error": str(exc), "tool": tool_name}
+
+                        return _handler
+
+                    _register(mcp, name, _make_api_handler(), captured)
+                    registered.append(name)
+        else:
+            logger.info(
+                "mcp.tools.app_builder api tools disabled by APP_BUILDER_API_BUILDER_ENABLED — skipping"
+            )
+    except Exception as exc:
+        logger.warning("mcp.tools.app_builder api tool collection failed: %s", exc)
+
     logger.info("mcp.tools.app_builder dynamic tools registered=%s", registered)
     return registered
