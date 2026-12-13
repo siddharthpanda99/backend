@@ -257,7 +257,13 @@ def get_catalogues() -> CataloguesResponse:
 
 @router.post("/dag/run", response_model=DagRunResponse)
 def run_dag(request: DagRunRequest) -> DagRunResponse:
-    """Run a terrain DAG (<=1024px); downsampled final-node preview."""
+    """Run a terrain DAG (<=1024px); downsampled preview.
+
+    DAG-1: ``output_node`` previews that node's primary output instead
+    of the final node's (``preview_kind``/``node_stats`` echo the
+    resolution; non-raster outputs are stats-only). Unknown node -> 400
+    typed (``field=output_node``).
+    """
     try:
         return DagRunResponse(**_service().run_dag_preview(request))
     except TerraForgeError as exc:
