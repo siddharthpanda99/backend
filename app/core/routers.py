@@ -1063,6 +1063,11 @@ def register_routers(
 
         return router
 
+    def _game_engine_terraforge_router():
+        from app.modules.game_engine.routes import router
+
+        return router
+
     def _video_processing_router():
         from app.modules.video_processing.routes import router
 
@@ -2271,6 +2276,14 @@ def register_routers(
             "auth": True,
             "module": "three_d",
             "feature_flag": "THREE_D_ENABLED",
+        },
+        {
+            "router": _game_engine_terraforge_router,
+            "prefix": "/game-engine/terraforge",
+            "tags": ["GameEngine", "TerraForge"],
+            "auth": True,
+            "module": "game_engine",
+            "feature_flag": "GAME_ENGINE_ENABLED",
         },
         {
             "router": _video_processing_router,
