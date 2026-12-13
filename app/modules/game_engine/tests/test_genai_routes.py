@@ -111,6 +111,144 @@ def test_layout_flag_off_503(client, monkeypatch):
     assert "disabled" in resp.json()["detail"]["error"].lower()
 
 
+@pytest.fixture()
+def capturing_genai_service(tmp_path, monkeypatch, genai_png):
+    """Fake engine capturing kwargs (mode/image/mask/strength asserts)."""
+    import app.modules.game_engine.routes.terraforge_router as router_mod
+    from common_lib.modules.game_engine.terraforge.genai_layout import (
+        GenAILayoutService,
+    )
+
+    captured: dict = {}
+
+    def fake_image_gen(**kwargs):
+        captured.update(kwargs)
+        return {
+            "ok": True,
+            "output": genai_png,
+            "engine": "fake",
+            "model": "fake-1",
+            "mode": kwargs.get("mode"),
+        }
+
+    svc = GenAILayoutService(image_generation_fn=fake_image_gen, path_root=tmp_path)
+    monkeypatch.setattr(router_mod, "_genai_service", lambda: svc)
+    return captured
+
+
+def test_layout_i2i_200_captured_kwargs(client, capturing_genai_service, genai_png):
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={
+            "prompt": "x",
+            "mode": "i2i",
+            "reference_image_path": genai_png,
+            "strength": 0.4,
+            "width": 64,
+            "height": 64,
+        },
+    )
+    assert resp.status_code == 200
+    assert capturing_genai_service["mode"] == "i2i"
+    assert capturing_genai_service["image"] == genai_png
+    assert capturing_genai_service["strength"] == pytest.approx(0.4)
+    body = resp.json()
+    assert body["mode_used"] == "i2i"
+    assert body["reference_image_path"] == genai_png
+    assert body["mask_path"] is None
+
+
+def test_layout_i2i_missing_reference_400(client, capturing_genai_service):
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={"prompt": "x", "mode": "i2i", "width": 64, "height": 64},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["details"]["field"] == "reference_image_path"
+    assert capturing_genai_service == {}
+
+
+def test_layout_i2i_traversal_400(client, capturing_genai_service):
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={
+            "prompt": "x",
+            "mode": "i2i",
+            "reference_image_path": "../outside.png",
+            "width": 64,
+            "height": 64,
+        },
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["details"]["field"] == "image_path"
+
+
+def test_layout_inpaint_200_captured_kwargs(
+    client, capturing_genai_service, genai_png, tmp_path
+):
+    mask_png = _write_png(tmp_path / "mask.png")
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={
+            "prompt": "x",
+            "mode": "inpaint",
+            "reference_image_path": genai_png,
+            "mask_path": mask_png,
+            "width": 64,
+            "height": 64,
+        },
+    )
+    assert resp.status_code == 200
+    assert capturing_genai_service["mode"] == "inpaint"
+    assert capturing_genai_service["image"] == genai_png
+    assert capturing_genai_service["mask"] == mask_png
+    body = resp.json()
+    assert body["mode_used"] == "inpaint"
+    assert body["mask_path"] == mask_png
+
+
+def test_layout_inpaint_missing_mask_400(client, capturing_genai_service, genai_png):
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={
+            "prompt": "x",
+            "mode": "inpaint",
+            "reference_image_path": genai_png,
+            "width": 64,
+            "height": 64,
+        },
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["details"]["field"] == "mask_path"
+    assert capturing_genai_service == {}
+
+
+def test_layout_inpaint_traversal_mask_400(client, capturing_genai_service, genai_png):
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={
+            "prompt": "x",
+            "mode": "inpaint",
+            "reference_image_path": genai_png,
+            "mask_path": "../outside.png",
+            "width": 64,
+            "height": 64,
+        },
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["details"]["field"] == "image_path"
+
+
+def test_layout_unknown_mode_400(client, capturing_genai_service):
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={"prompt": "x", "mode": "outpaint", "width": 64, "height": 64},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"]["details"]["field"] == "mode"
+    assert capturing_genai_service == {}
+
+
 def test_propose_landmarks_200(client, plain_genai_service):
     resp = client.post(
         f"{BASE}/genai/propose-landmarks",

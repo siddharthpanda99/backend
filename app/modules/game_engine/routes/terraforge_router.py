@@ -7,7 +7,11 @@ contract SSOT, rule 15 — the ``three_d`` route pattern); nothing is
 re-declared here. Typed ``TerraForgeError`` subclasses are translated
 at this boundary (rule 10): invalid/caps/cycle/missing-input -> 400,
 feature-disabled/device-unavailable -> 503, project-schema -> 422,
-anything else -> 500. Mounted at prefix ``/game-engine/terraforge`` by
+anything else -> 500. Prefab-queue typed errors (local
+``PrefabJobError`` hierarchy in common_lib) map: approval-required ->
+403, invalid-argument -> 400, unknown-job -> 404, already-executed ->
+409, backend-unavailable -> 503, feature-disabled -> 503. Mounted at
+prefix ``/game-engine/terraforge`` by
 ``ROUTER_DEFINITIONS`` (effective path ``/api/v1/game-engine/terraforge``).
 
 Wave 5a adds ``POST /generate/world`` (full ``SemanticWorld``; HTTP-only
@@ -33,6 +37,22 @@ from common_lib.modules.game_engine.exceptions import (
     ProjectValidationError,
     ResolutionCapError,
     TerraForgeError,
+)
+from common_lib.modules.game_engine.terraforge.assets.job_schemas import (
+    CompoundRecipe,
+    PrefabJobSpec,
+    QueueCompoundRequest,
+    QueuePrefabRequest,
+)
+from common_lib.modules.game_engine.terraforge.assets.prefab_jobs import (
+    PrefabApprovalRequiredError,
+    PrefabBackendUnavailableError,
+    PrefabInvalidArgumentError,
+    PrefabJobAlreadyExecutedError,
+    PrefabJobError,
+    PrefabJobNotFoundError,
+    PrefabJobService,
+    get_prefab_job_service,
 )
 from common_lib.modules.game_engine.terraforge.genai_layout import GenAILayoutService
 from common_lib.modules.game_engine.terraforge.schemas import (
@@ -85,6 +105,14 @@ def _genai_service() -> GenAILayoutService:
     return GenAILayoutService()
 
 
+def _prefab_service() -> PrefabJobService:
+    # Process-wide singleton in common_lib (persisted store reloads on
+    # first construction); tests monkeypatch this factory — the
+    # established _genai_service pattern — to inject a fake three_d
+    # seam + tmp manifest dir.
+    return get_prefab_job_service()
+
+
 def _http_error(exc: TerraForgeError) -> HTTPException:
     detail = {"error": exc.message, "details": exc.details}
     if isinstance(exc, FeatureDisabledError):
@@ -98,6 +126,38 @@ def _http_error(exc: TerraForgeError) -> HTTPException:
     if isinstance(exc, (InvalidArgumentError, DAGError)):
         return HTTPException(status_code=400, detail=detail)
     return HTTPException(status_code=500, detail=detail)
+
+
+def _prefab_http_error(exc: Exception) -> HTTPException:
+    """Translate typed prefab errors (rule 10), detail carries error_type.
+
+    Mapping (documented in the module docstring): FeatureDisabledError
+    -> 503 (via ``_http_error``), PrefabApprovalRequiredError -> 403,
+    PrefabInvalidArgumentError -> 400, PrefabJobNotFoundError -> 404,
+    PrefabJobAlreadyExecutedError -> 409, PrefabBackendUnavailableError
+    -> 503, any other PrefabJobError -> 500. Non-prefab TerraForgeError
+    falls through to ``_http_error`` unchanged.
+    """
+    if isinstance(exc, TerraForgeError):
+        return _http_error(exc)
+    if isinstance(exc, PrefabJobError):
+        detail = {
+            "error": exc.message,
+            "details": exc.details,
+            "error_type": type(exc).__name__,
+        }
+        if isinstance(exc, PrefabApprovalRequiredError):
+            return HTTPException(status_code=403, detail=detail)
+        if isinstance(exc, PrefabInvalidArgumentError):
+            return HTTPException(status_code=400, detail=detail)
+        if isinstance(exc, PrefabJobNotFoundError):
+            return HTTPException(status_code=404, detail=detail)
+        if isinstance(exc, PrefabJobAlreadyExecutedError):
+            return HTTPException(status_code=409, detail=detail)
+        if isinstance(exc, PrefabBackendUnavailableError):
+            return HTTPException(status_code=503, detail=detail)
+        return HTTPException(status_code=500, detail=detail)
+    return HTTPException(status_code=500, detail={"error": str(exc)})
 
 
 @router.get("/health", response_model=HealthResponse)
@@ -268,6 +328,79 @@ def propose_landmarks(request: ProposeLandmarksRequest) -> ProposeLandmarksResul
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# ADR-0014 Stage 2 prefab queue (thin; queue/execute/status over the
+# PrefabJobService singleton — request/response SSOT is
+# common_lib .../assets/job_schemas, rule 15)
+# ----------------------------------------------------------------------
+
+
+@router.post("/genai/prefabs", response_model=PrefabJobSpec, status_code=202)
+def queue_prefab(request: QueuePrefabRequest) -> PrefabJobSpec:
+    """Queue one prefab job (202; queue only — execution is separate).
+
+    Jobs-service registration happens inside the service at queue time
+    (best-effort). Unapproved spend -> 403 (typed approval error, no
+    job created); invalid prompt -> 400; GENAI_PREFABS/TERRAFORGE flag
+    off -> 503.
+    """
+    try:
+        return _prefab_service().queue_prefab(
+            request.prompt,
+            landmark_id=request.landmark_id,
+            approved=request.approved,
+            image_path=request.image_path,
+            tenant_id=request.tenant_id,
+        )
+    except (TerraForgeError, PrefabJobError) as exc:
+        raise _prefab_http_error(exc) from exc
+
+
+@router.post("/genai/prefabs/compound", response_model=PrefabJobSpec, status_code=202)
+def queue_prefab_compound(request: QueueCompoundRequest) -> PrefabJobSpec:
+    """Queue a compound kit: child jobs + assembly parent (202 parent).
+
+    Children are queued locally without individual jobs-service
+    submissions; only the parent is submitted there, and executing the
+    parent runs the children sequentially then writes the manifest.
+    """
+    try:
+        recipe = CompoundRecipe(
+            parent_prompt=request.parent_prompt, children=request.children
+        )
+        return _prefab_service().queue_compound(
+            recipe,
+            landmark_id=request.landmark_id,
+            approved=request.approved,
+            tenant_id=request.tenant_id,
+        )
+    except (TerraForgeError, PrefabJobError) as exc:
+        raise _prefab_http_error(exc) from exc
+
+
+@router.get("/genai/prefabs/{job_id}", response_model=PrefabJobSpec)
+def get_prefab(job_id: str) -> PrefabJobSpec:
+    """Return one prefab job by id, or a typed 404 for unknown ids."""
+    try:
+        return _prefab_service().get_job(job_id)
+    except (TerraForgeError, PrefabJobError) as exc:
+        raise _prefab_http_error(exc) from exc
+
+
+@router.post("/genai/prefabs/{job_id}/execute", response_model=PrefabJobSpec)
+def execute_prefab(job_id: str) -> PrefabJobSpec:
+    """Execute one queued job synchronously (dev/manual path); final job.
+
+    Backend failures are recorded on the job (status=failed + error)
+    by the service and returned as the final job dict, not raised.
+    Unknown id -> 404; already-executed -> 409; flag off -> 503.
+    """
+    try:
+        return _prefab_service().execute_job(job_id)
+    except (TerraForgeError, PrefabJobError) as exc:
+        raise _prefab_http_error(exc) from exc
 
 
 # ----------------------------------------------------------------------
