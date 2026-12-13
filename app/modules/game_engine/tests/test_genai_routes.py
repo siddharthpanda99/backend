@@ -274,3 +274,57 @@ def test_propose_landmarks_200(client, plain_genai_service):
     assert body["count"] == 2
     assert body["landmarks"][0]["type"] == "watchtower"
     assert body["landmarks"][0]["zone_id"] == "zone-mountain"
+
+
+# ----------------------------------------------------------------------
+# Engine failure mapping (live-500 fix): raw ImportError/RuntimeError from
+# the image engine must map to typed 503, not leak as an untyped 500.
+# GenAIBackendUnavailableError (raised by GenAILayoutService) is already
+# mapped to 503 by _http_error; no router change needed.
+# ----------------------------------------------------------------------
+
+
+def _install_failing_service(tmp_path, monkeypatch, exc):
+    import app.modules.game_engine.routes.terraforge_router as router_mod
+    from common_lib.modules.game_engine.terraforge.genai_layout import (
+        GenAILayoutService,
+    )
+
+    def failing_image_gen(**kwargs):
+        raise exc
+
+    svc = GenAILayoutService(image_generation_fn=failing_image_gen, path_root=tmp_path)
+    monkeypatch.setattr(router_mod, "_genai_service", lambda: svc)
+    return svc
+
+
+def test_layout_engine_import_error_503(client, tmp_path, monkeypatch):
+    _install_failing_service(
+        tmp_path,
+        monkeypatch,
+        ImportError("cannot import name 'ZImagePipeline' from 'diffusers'"),
+    )
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={"prompt": "test continent", "strict": False},
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "unavailable" in detail["error"].lower()
+    assert detail["details"]["engine"] == "zimage"
+    assert detail["details"]["error_type"] == "ImportError"
+    assert "ZImagePipeline" in detail["details"]["cause"]
+
+
+def test_layout_engine_runtime_error_503(client, tmp_path, monkeypatch):
+    _install_failing_service(tmp_path, monkeypatch, RuntimeError("CUDA out of memory"))
+    resp = client.post(
+        f"{BASE}/genai/layout",
+        json={"prompt": "test continent", "strict": False},
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "unavailable" in detail["error"].lower()
+    assert detail["details"]["engine"] == "zimage"
+    assert detail["details"]["error_type"] == "RuntimeError"
+    assert "CUDA out of memory" in detail["details"]["cause"]
