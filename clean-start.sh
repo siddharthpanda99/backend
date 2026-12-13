@@ -2,6 +2,9 @@
 
 # clean-start.sh — Start the backend API server with config.ini environment variables loaded.
 # This script loads environment variables from resources/config.ini before starting uvicorn.
+# Infra compose files (db/minio/vllm) are resolved at the repo root first, then
+# under resources/ (where they actually live), then a verified service in a
+# root docker-compose.<x>.yml — see resolve_compose_file() in section 2.
 
 set -euo pipefail
 
@@ -136,25 +139,128 @@ export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 
 # --- 2. OPTIONAL: Start infrastructure containers ---
+# === compose-helpers-begin === (extracted by the verification harness)
+# Compose discovery (resolve_compose_file): first existing path wins —
+#   1. $REPO_ROOT/<name>.compose.yml           (historical location)
+#   2. $REPO_ROOT/resources/<name>.compose.yml (where the files actually live;
+#      W10 smoke 2026-12-14: root has none of db/minio/vllm .compose.yml, so
+#      the DB silently never auto-started and uvicorn died on Postgres connect)
+#   3. $REPO_ROOT/docker-compose.<x>.yml       (only when it verifiably defines
+#      the expected service; started service-scoped so no unrelated stack runs)
+# Tier-3 candidates verified against the root compose files on disk:
+# docker-compose.yml defines gateway/music-server/voice-server/sfx-server (no
+# db/postgres/minio/vllm) so it is never selected; docker-compose.full.yml
+# defines `db` (container nexus_db, same image/port as resources/db.compose.yml);
+# docker-compose.infra.yml defines `minio`; no root file defines `vllm`
+# (docker-compose.vllm.yml does not exist — the service check guards it anyway).
+# docker-compose.optimized.yml also defines `db` and docker-compose.etl-test.yml
+# defines a different `postgres` stack — both deliberately excluded: exactly
+# one unambiguous candidate per kind, and tier 3 is only reached if tiers 1-2 miss.
+resolve_compose_file() {
+    local fname="$1" service_name="$2" root_alt="${3:-}"
+    if [[ -f "${REPO_ROOT}/${fname}" ]]; then
+        printf '%s|\n' "${REPO_ROOT}/${fname}"
+    elif [[ -f "${REPO_ROOT}/resources/${fname}" ]]; then
+        printf '%s|\n' "${REPO_ROOT}/resources/${fname}"
+    elif [[ -n "${root_alt}" && -f "${REPO_ROOT}/${root_alt}" ]] && \
+         grep -qE "^  ${service_name}:" "${REPO_ROOT}/${root_alt}" 2>/dev/null; then
+        printf '%s|%s\n' "${REPO_ROOT}/${root_alt}" "${service_name}"
+    fi
+    # No hit: prints nothing. Callers treat empty as "not configured here".
+}
+
+STARTED_COMPOSE_FILES=()
+STARTED_COMPOSE_SERVICES=()
+STARTED_COMPOSE_KINDS=()
+
+# start_compose <label> <kind> <primary-service> <resolved "path|service">
+# Tier-3 resolutions carry a service and are started service-scoped
+# (`up -d <service>`); dedicated compose files (tiers 1-2) keep the historical
+# whole-file `up -d`. Failures warn and continue (tolerant-failure philosophy).
+start_compose() {
+    local label="$1" kind="$2" service_name="$3" resolved="$4"
+    [[ -z "${resolved}" ]] && return 0
+    local file="${resolved%%|*}" only_service="${resolved#*|}"
+    STARTED_COMPOSE_FILES+=("${file}")
+    STARTED_COMPOSE_SERVICES+=("${service_name}")
+    STARTED_COMPOSE_KINDS+=("${kind}")
+    echo "[STARTUP] Starting ${label} (${file})..."
+    if [[ -n "${only_service}" ]]; then
+        docker compose -f "${file}" up -d "${only_service}" \
+            || echo "[STARTUP WARN] ${label} failed to start via ${file} — continuing (the API may fail if it needs ${label})"
+    else
+        docker compose -f "${file}" up -d \
+            || echo "[STARTUP WARN] ${label} failed to start via ${file} — continuing (the API may fail if it needs ${label})"
+    fi
+}
+
+# compose_service_ready <file> <service> <kind> — 0 when the primary service's
+# container is accepting work: `healthy` when a healthcheck exists; otherwise
+# running, plus `pg_isready` via docker exec for the database (resources/
+# db.compose.yml defines no healthcheck). All probes are guarded — a missing
+# docker CLI or failed probe means "not ready yet", never a hard failure.
+compose_service_ready() {
+    local file="$1" service_name="$2" kind="$3"
+    local ids id health running
+    ids="$(docker compose -f "${file}" ps -q "${service_name}" 2>/dev/null)" || return 1
+    [[ -n "${ids}" ]] || return 1
+    id="$(printf '%s\n' "${ids}" | head -n 1)"
+    health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "${id}" 2>/dev/null)" || health=""
+    if [[ "${health}" == "healthy" ]]; then
+        return 0
+    fi
+    [[ -z "${health}" ]] || return 1   # starting/unhealthy: not ready yet
+    running="$(docker inspect -f '{{.State.Running}}' "${id}" 2>/dev/null)" || return 1
+    [[ "${running}" == "true" ]] || return 1
+    if [[ "${kind}" == "db" ]]; then
+        docker exec "${id}" sh -c 'pg_isready -U "${POSTGRES_USER:-nexus}" -d "${POSTGRES_DB:-nexus_db}"' >/dev/null 2>&1 || return 1
+    fi
+    return 0
+}
+
+# wait_for_started_services — bounded readiness wait replacing the old fixed
+# `sleep 3` (which raced slow Postgres starts, after which uvicorn died on
+# connect). Polls up to ~30s; on timeout it WARNS and continues — starting the
+# server is still attempted, per this script's tolerant-failure philosophy.
+wait_for_started_services() {
+    local waited=0 ready=1 i
+    if [[ "${#STARTED_COMPOSE_FILES[@]}" -eq 0 ]]; then
+        return 0
+    fi
+    if ! command -v docker >/dev/null 2>&1; then
+        echo "[STARTUP WARN] docker not found on PATH — skipping readiness wait, continuing"
+        return 0
+    fi
+    echo "[STARTUP] Waiting for services to be ready (max 30s)..."
+    while [[ "${waited}" -lt 30 ]]; do
+        ready=1
+        for i in "${!STARTED_COMPOSE_FILES[@]}"; do
+            if ! compose_service_ready "${STARTED_COMPOSE_FILES[$i]}" "${STARTED_COMPOSE_SERVICES[$i]}" "${STARTED_COMPOSE_KINDS[$i]}"; then
+                ready=0
+            fi
+        done
+        if [[ "${ready}" -eq 1 ]]; then
+            echo "[STARTUP] Services ready after ~${waited}s"
+            return 0
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    echo "[STARTUP WARN] Services not ready after 30s — continuing anyway (check 'docker compose ps'; the API may fail to connect to the DB)"
+}
+# === compose-helpers-end ===
+
 if [[ -z "${SKIP_CONTAINER}" ]]; then
-    if [[ -f "${REPO_ROOT}/${DB_COMPOSE}" ]]; then
-        echo "[STARTUP] Starting database..."
-        docker compose -f "${REPO_ROOT}/${DB_COMPOSE}" up -d
-    fi
-    
-    if [[ -f "${REPO_ROOT}/${MINIO_COMPOSE}" ]]; then
-        echo "[STARTUP] Starting MinIO..."
-        docker compose -f "${REPO_ROOT}/${MINIO_COMPOSE}" up -d
-    fi
-    
-    if [[ -f "${REPO_ROOT}/${VLLM_COMPOSE}" ]]; then
-        echo "[STARTUP] Starting vLLM..."
-        docker compose -f "${REPO_ROOT}/${VLLM_COMPOSE}" up -d
-    fi
-    
-    # Wait for services to be ready
-    echo "[STARTUP] Waiting for services to be ready..."
-    sleep 3
+    start_compose "database" "db" "db" \
+        "$(resolve_compose_file "${DB_COMPOSE}" "db" "docker-compose.full.yml" || true)"
+
+    start_compose "MinIO" "minio" "minio" \
+        "$(resolve_compose_file "${MINIO_COMPOSE}" "minio" "docker-compose.infra.yml" || true)"
+
+    start_compose "vLLM" "vllm" "vllm" \
+        "$(resolve_compose_file "${VLLM_COMPOSE}" "vllm" "docker-compose.vllm.yml" || true)"
+
+    wait_for_started_services
 fi
 
 # --- 3. START THE API SERVER ---
