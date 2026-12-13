@@ -6,7 +6,9 @@ from app.mcp.fastmcp_compat import FastMCP
 from sqlmodel import Session
 
 from common_lib.modules.integration.adapters.database_adapter import get_db_port
-from common_lib.modules.open_code_review.service import get_open_code_review_service
+from common_lib.modules.orchestration.review_framework.open_code_review.service import (
+    get_open_code_review_service,
+)
 
 
 def _get_service() -> tuple:
@@ -42,7 +44,9 @@ def register_open_code_review_tools(mcp: FastMCP) -> None:
         """
         service, session = _get_service()
         try:
-            from common_lib.modules.open_code_review.schemas import TriggerReviewRequest
+            from common_lib.modules.orchestration.review_framework.open_code_review.schemas import (
+                TriggerReviewRequest,
+            )
 
             request = TriggerReviewRequest(
                 repo_url=repo_url,
@@ -95,7 +99,9 @@ def register_open_code_review_tools(mcp: FastMCP) -> None:
         """
         service, session = _get_service()
         try:
-            from common_lib.modules.open_code_review.models import FindingSeverity
+            from common_lib.modules.orchestration.review_framework.open_code_review.models import (
+                FindingSeverity,
+            )
 
             severity_enum = FindingSeverity(severity) if severity else None
             result = service.get_findings(
@@ -123,7 +129,9 @@ def register_open_code_review_tools(mcp: FastMCP) -> None:
         """
         service, session = _get_service()
         try:
-            from common_lib.modules.open_code_review.models import RulesetType
+            from common_lib.modules.orchestration.review_framework.open_code_review.models import (
+                RulesetType,
+            )
 
             type_enum = RulesetType(ruleset_type) if ruleset_type else None
             result = service.get_rulesets(
@@ -203,7 +211,9 @@ def register_open_code_review_tools(mcp: FastMCP) -> None:
         """
         service, session = _get_service()
         try:
-            from common_lib.modules.open_code_review.schemas import TriggerReviewRequest
+            from common_lib.modules.orchestration.review_framework.open_code_review.schemas import (
+                TriggerReviewRequest,
+            )
 
             request = TriggerReviewRequest(
                 repo_url=repo_url,

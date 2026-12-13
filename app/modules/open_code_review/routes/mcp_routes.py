@@ -4,8 +4,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlmodel import Session
 
 from common_lib.modules.integration.adapters.database_adapter import get_db_port
-from common_lib.modules.open_code_review.schemas import BatchReviewRequest
-from common_lib.modules.open_code_review.service import get_open_code_review_service
+from common_lib.modules.orchestration.review_framework.open_code_review.schemas import (
+    BatchReviewRequest,
+)
+from common_lib.modules.orchestration.review_framework.open_code_review.service import (
+    get_open_code_review_service,
+)
 
 
 def get_db_session() -> Session:
@@ -125,7 +129,9 @@ def mcp_run_code_review(
     """MCP tool: Run code review."""
     service = get_open_code_review_service(db)
     try:
-        from common_lib.modules.open_code_review.schemas import TriggerReviewRequest
+        from common_lib.modules.orchestration.review_framework.open_code_review.schemas import (
+            TriggerReviewRequest,
+        )
 
         request = TriggerReviewRequest(
             repo_url=repo_url,
@@ -168,7 +174,9 @@ def mcp_get_findings(
     """MCP tool: Get findings."""
     service = get_open_code_review_service(db)
     try:
-        from common_lib.modules.open_code_review.models import FindingSeverity
+        from common_lib.modules.orchestration.review_framework.open_code_review.models import (
+            FindingSeverity,
+        )
 
         severity = None
         if filters and "severity" in filters:

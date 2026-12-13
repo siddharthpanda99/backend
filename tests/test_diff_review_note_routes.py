@@ -12,9 +12,11 @@ from common_lib.modules.common.feature_flags import (
     FeatureFlagStore,
     get_registered_flags,
 )
-from common_lib.modules.open_code_review import nodes
-from common_lib.modules.open_code_review.feature_flags import DIFF_REVIEW_NOTES_FLAG
-from common_lib.modules.open_code_review.models import (
+from common_lib.modules.orchestration.review_framework.open_code_review import nodes
+from common_lib.modules.orchestration.review_framework.open_code_review.feature_flags import (
+    DIFF_REVIEW_NOTES_FLAG,
+)
+from common_lib.modules.orchestration.review_framework.open_code_review.models import (
     CodeReviewFinding,
     CodeReviewSession,
     FindingSeverity,

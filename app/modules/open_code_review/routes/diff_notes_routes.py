@@ -7,28 +7,34 @@ from typing import Annotated, NoReturn
 
 from common_lib.modules.integration.adapters.database_adapter import get_db_port
 from common_lib.modules.integration.core.tracing import traced
-from common_lib.modules.open_code_review.feature_flags import (
+from common_lib.modules.orchestration.review_framework.open_code_review.feature_flags import (
     DIFF_REVIEW_NOTES_FLAG,
     diff_review_notes_enabled,
 )
-from common_lib.modules.open_code_review.models import FindingSeverity
-from common_lib.modules.open_code_review.nodes import (
+from common_lib.modules.orchestration.review_framework.open_code_review.models import (
+    FindingSeverity,
+)
+from common_lib.modules.orchestration.review_framework.open_code_review.nodes import (
     DiffReviewNotesDisabledError,
 )
-from common_lib.modules.open_code_review.nodes import (
+from common_lib.modules.orchestration.review_framework.open_code_review.nodes import (
     format_diff_review_notes as format_diff_review_notes_node,
 )
-from common_lib.modules.open_code_review.nodes import (
+from common_lib.modules.orchestration.review_framework.open_code_review.nodes import (
     merge_diff_review_note_mutation as merge_diff_review_note_mutation_node,
 )
-from common_lib.modules.open_code_review.nodes import (
+from common_lib.modules.orchestration.review_framework.open_code_review.nodes import (
     prepare_diff_review_prompt as prepare_diff_review_prompt_node,
 )
-from common_lib.modules.open_code_review.review_notes import (
+from common_lib.modules.orchestration.review_framework.open_code_review.review_notes import (
     DiffReviewNoteValidationError,
 )
-from common_lib.modules.open_code_review.schemas import CodeReviewFindingList
-from common_lib.modules.open_code_review.service import get_open_code_review_service
+from common_lib.modules.orchestration.review_framework.open_code_review.schemas import (
+    CodeReviewFindingList,
+)
+from common_lib.modules.orchestration.review_framework.open_code_review.service import (
+    get_open_code_review_service,
+)
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlmodel import Session
 

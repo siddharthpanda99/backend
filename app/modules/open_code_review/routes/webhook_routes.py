@@ -6,9 +6,15 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from sqlmodel import Session
 
 from common_lib.modules.integration.adapters.database_adapter import get_db_port
-from common_lib.modules.open_code_review.models import WebhookProvider
-from common_lib.modules.open_code_review.schemas import WebhookPayload
-from common_lib.modules.open_code_review.service import get_open_code_review_service
+from common_lib.modules.orchestration.review_framework.open_code_review.models import (
+    WebhookProvider,
+)
+from common_lib.modules.orchestration.review_framework.open_code_review.schemas import (
+    WebhookPayload,
+)
+from common_lib.modules.orchestration.review_framework.open_code_review.service import (
+    get_open_code_review_service,
+)
 
 
 def get_db_session() -> Session:

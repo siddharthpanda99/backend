@@ -40,8 +40,10 @@ from fastapi.testclient import TestClient
 from sqlmodel import SQLModel, Session, create_engine
 
 from app.modules.open_code_review.routes import webhook_routes
-from common_lib.modules.open_code_review.models import CodeReviewConfig
-from common_lib.modules.open_code_review.webhook_verification import (
+from common_lib.modules.orchestration.review_framework.open_code_review.models import (
+    CodeReviewConfig,
+)
+from common_lib.modules.orchestration.review_framework.open_code_review.webhook_verification import (
     reset_shared_resolver,
 )
 

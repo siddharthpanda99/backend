@@ -123,7 +123,7 @@ async def lifespan(app: FastAPI):
             # Register metadata BEFORE init_db()
             from common_lib.modules.project_management.init_db import get_pm_metadata
             from common_lib.modules.secrets_manager.init_db import get_sm_metadata
-            import common_lib.modules.open_code_review.models  # noqa: F401
+            import common_lib.modules.orchestration.review_framework.open_code_review.models  # noqa: F401
 
             get_pm_metadata()
             get_sm_metadata()
