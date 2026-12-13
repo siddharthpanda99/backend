@@ -9,6 +9,11 @@ at this boundary (rule 10): invalid/caps/cycle/missing-input -> 400,
 feature-disabled/device-unavailable -> 503, project-schema -> 422,
 anything else -> 500. Mounted at prefix ``/game-engine/terraforge`` by
 ``ROUTER_DEFINITIONS`` (effective path ``/api/v1/game-engine/terraforge``).
+
+Wave 5a adds ``POST /generate/world`` (full ``SemanticWorld``; HTTP-only
+``points`` cap 2500 via ``ResolutionCapError``, service stays uncapped)
+and ``GET /catalogues`` (static tables assembled from the pure
+``two_d`` catalogue functions — no new service method, no new ``@node``).
 """
 
 from __future__ import annotations
@@ -24,26 +29,44 @@ from common_lib.modules.game_engine.exceptions import (
     GenAIBackendUnavailableError,
     InvalidArgumentError,
     ProjectValidationError,
+    ResolutionCapError,
     TerraForgeError,
 )
 from common_lib.modules.game_engine.terraforge.genai_layout import GenAILayoutService
 from common_lib.modules.game_engine.terraforge.schemas import (
+    BiomeCatalogEntry,
+    CataloguesResponse,
     DagRunRequest,
     DagRunResponse,
     DevicesResponse,
     GenAILayoutRequest,
     GenAILayoutResult,
+    GenerateWorldFullRequest,
     GenerateWorldRequest,
     GenerateWorldResponse,
+    GoodCatalogSpec,
     HealthResponse,
     ProposeLandmarksRequest,
     ProposeLandmarksResult,
     SegmentLayoutRequest,
     SegmentLayoutResult,
+    SemanticWorld,
+    TemplateCatalogRow,
+    TerrainCharacter,
     ValidationReport,
     ValidationRequest,
+    WORLD_POINTS_HTTP_MAX,
 )
 from common_lib.modules.game_engine.terraforge.service import TerraForgeService
+from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
+    BIOME_COLORS,
+    BURG_ICONS,
+    GOODS_CATALOG,
+    GOOD_KINDS,
+    MARKER_ICONS,
+    template_catalog,
+)
+from common_lib.modules.game_engine.terraforge.two_d.biomes import biome_dict
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +119,74 @@ def generate_world(request: GenerateWorldRequest) -> GenerateWorldResponse:
     """Generate a synthetic world; <=256px flat preview + stats."""
     try:
         return GenerateWorldResponse(**_service().generate_world_preview(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/generate/world", response_model=SemanticWorld)
+def generate_world_full(request: GenerateWorldFullRequest) -> SemanticWorld:
+    """Generate the full SemanticWorld (cells -> annotations).
+
+    HTTP-only cap: ``points`` <= 2500 (typed ``ResolutionCapError`` ->
+    400, checked before the service call like the preview cap; direct
+    ``TerraForgeService.generate_semantic_world`` calls stay uncapped).
+    Flag gate / count validation live in the service + pipeline and
+    surface via ``_http_error`` (503 disabled, 400 invalid counts).
+    """
+    try:
+        if request.points > WORLD_POINTS_HTTP_MAX:
+            raise ResolutionCapError(
+                field="points",
+                requested=request.points,
+                maximum=WORLD_POINTS_HTTP_MAX,
+                what="semantic-world points",
+            )
+        return _service().generate_semantic_world(
+            seed=request.seed,
+            points=request.points,
+            landmass_type=request.landmass_type,
+            terrain_character=request.terrain_character,
+            world_size_m=request.world_size_m,
+            sea_level=request.sea_level_m,
+            states_count=request.states_count,
+            cultures_count=request.cultures_count,
+            religions_count=request.religions_count,
+            burg_count_target=request.burg_count_target,
+            trade_routes=request.trade_routes,
+            story_markers_count=request.story_markers_count,
+            journeys_count=request.journeys_count,
+            labels_enabled=request.labels_enabled,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/catalogues", response_model=CataloguesResponse)
+def get_catalogues() -> CataloguesResponse:
+    """Static catalogue tables for the UI editors (templates/goods/biomes/icons).
+
+    Pure-data assembly from the existing Wave-4 catalogue functions —
+    no service call, no flag gate (precedent: ``/devices`` registry
+    data). Fresh copies per call; the SSOT dicts are never handed out.
+    """
+    try:
+        return CataloguesResponse(
+            templates=[TemplateCatalogRow(**row) for row in template_catalog()],
+            goods={
+                kind: GoodCatalogSpec(**spec) for kind, spec in GOODS_CATALOG.items()
+            },
+            goods_kinds=list(GOOD_KINDS),
+            biomes={
+                int(biome_id): BiomeCatalogEntry(**spec)
+                for biome_id, spec in biome_dict().items()
+            },
+            biome_colors={
+                int(biome_id): color for biome_id, color in BIOME_COLORS.items()
+            },
+            marker_icons=dict(MARKER_ICONS),
+            burg_icons=dict(BURG_ICONS),
+            terrain_characters=[character.value for character in TerrainCharacter],
+        )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
