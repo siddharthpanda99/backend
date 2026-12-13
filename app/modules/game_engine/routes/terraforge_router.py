@@ -19,8 +19,10 @@ and ``GET /catalogues`` (static tables assembled from the pure
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import PlainTextResponse, Response
 
 from common_lib.modules.game_engine.exceptions import (
     DAGError,
@@ -39,6 +41,7 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     DagRunRequest,
     DagRunResponse,
     DevicesResponse,
+    EXPORT_HTTP_POINTS_MAX,
     GenAILayoutRequest,
     GenAILayoutResult,
     GenerateWorldFullRequest,
@@ -46,6 +49,7 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     GenerateWorldResponse,
     GoodCatalogSpec,
     HealthResponse,
+    LandmassType,
     ProposeLandmarksRequest,
     ProposeLandmarksResult,
     SegmentLayoutRequest,
@@ -261,6 +265,249 @@ def propose_landmarks(request: ProposeLandmarksRequest) -> ProposeLandmarksResul
             status="ok",
             landmarks=landmarks,
             count=len(landmarks),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Wave 6 exports (thin; fresh world per request, points <= 800 typed)
+# ----------------------------------------------------------------------
+#
+# Stateless: every handler generates a fresh world from the query
+# params via ONE service export method (the generation cost is paid
+# per request — the reason for the tighter 800-point HTTP export cap
+# vs the 2500 ``@node``/world-generation caps; typed
+# ``ResolutionCapError`` -> 400, checked before the service call like
+# the preview cap). Flag-off -> 503 via ``_http_error``. Heightmap
+# ``res`` is capped at 1024 in ``io_export`` (typed -> 400).
+
+
+def _check_export_points(points: int) -> None:
+    if points > EXPORT_HTTP_POINTS_MAX:
+        raise ResolutionCapError(
+            field="points",
+            requested=points,
+            maximum=EXPORT_HTTP_POINTS_MAX,
+            what="semantic-world export points",
+        )
+
+
+def _attachment(filename: str) -> dict[str, str]:
+    return {"Content-Disposition": f'attachment; filename="{filename}"'}
+
+
+@router.get("/export/world.json")
+def export_world_json(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+) -> dict[str, Any]:
+    """Full SemanticWorld JSON export (points <= 800)."""
+    try:
+        _check_export_points(points)
+        return _service().export_world_json(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/world.geojson")
+def export_world_geojson(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+) -> dict[str, Any]:
+    """GeoJSON FeatureCollection export (points <= 800)."""
+    try:
+        _check_export_points(points)
+        return _service().export_geojson(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/burgs.csv")
+def export_burgs_csv(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+) -> PlainTextResponse:
+    """``burgs.csv`` export (points <= 800)."""
+    try:
+        _check_export_points(points)
+        csvs = _service().export_csvs(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+        )
+        return PlainTextResponse(
+            csvs["burgs.csv"],
+            media_type="text/csv",
+            headers=_attachment(f"terraforge-seed{seed}-burgs.csv"),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/cells.csv")
+def export_cells_csv(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+) -> PlainTextResponse:
+    """``cells.csv`` export (points <= 800)."""
+    try:
+        _check_export_points(points)
+        csvs = _service().export_csvs(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+        )
+        return PlainTextResponse(
+            csvs["cells.csv"],
+            media_type="text/csv",
+            headers=_attachment(f"terraforge-seed{seed}-cells.csv"),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/map.fmg.json")
+def export_map_fmg(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+) -> dict[str, Any]:
+    """FMG ``.map`` LITE dict export (points <= 800; see io_export)."""
+    try:
+        _check_export_points(points)
+        return _service().export_map_fmg(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/map.svg")
+def export_map_svg(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+) -> Response:
+    """Lite SVG map export (points <= 800)."""
+    try:
+        _check_export_points(points)
+        svg = _service().export_svg(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+        )
+        return Response(
+            content=svg,
+            media_type="image/svg+xml",
+            headers=_attachment(f"terraforge-seed{seed}-map.svg"),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/heightmap.png")
+def export_heightmap_png(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+    res: int = 512,
+) -> Response:
+    """16-bit heightmap PNG export (points <= 800, res <= 1024)."""
+    try:
+        _check_export_points(points)
+        data = _service().export_heightmap_png(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+            res=res,
+        )
+        return Response(
+            content=data,
+            media_type="image/png",
+            headers=_attachment(f"terraforge-seed{seed}-heightmap.png"),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/heightmap.r16")
+def export_heightmap_r16(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+    res: int = 512,
+) -> Response:
+    """Raw uint16-LE heightmap export (points <= 800, res <= 1024)."""
+    try:
+        _check_export_points(points)
+        data = _service().export_heightmap_r16(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+            res=res,
+        )
+        return Response(
+            content=data,
+            media_type="application/octet-stream",
+            headers=_attachment(f"terraforge-seed{seed}-heightmap.r16"),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/export/heightmap.exr")
+def export_heightmap_exr(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+    res: int = 512,
+) -> Response:
+    """EXR-lite heightmap export (UNVERIFIED lite; points <= 800, res <= 1024)."""
+    try:
+        _check_export_points(points)
+        data = _service().export_heightmap_exr_lite(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+            res=res,
+        )
+        return Response(
+            content=data,
+            media_type="application/octet-stream",
+            headers=_attachment(f"terraforge-seed{seed}-heightmap.exr"),
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
