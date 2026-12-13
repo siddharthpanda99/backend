@@ -13,6 +13,7 @@ Routes:
   POST /api/v1/control-center/activity      — Record an activity (internal)
   POST /api/v1/control-center/audit         — Record an audit entry (internal)
 """
+
 import json
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -21,7 +22,7 @@ from fastapi import APIRouter, Depends, Query, HTTPException
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session as DbSession
 
-from common_lib.modules.observability.control_center.service import ControlCenterService
+from common_lib.modules.control_center.service import ControlCenterService
 
 router = APIRouter(prefix="/control-center", tags=["control-center"])
 
@@ -50,13 +51,16 @@ def require_admin_or_auditor():
             return user
         role = getattr(user, "role", None)
         if role not in ("admin", "auditor", "super_admin"):
-            raise HTTPException(status_code=403, detail="Requires admin or auditor role")
+            raise HTTPException(
+                status_code=403, detail="Requires admin or auditor role"
+            )
         return user
 
     return _check
 
 
 # ── Dashboard ──────────────────────────────────────────────────────────────
+
 
 @router.get("/dashboard", dependencies=[Depends(require_admin_or_auditor())])
 def dashboard_summary(svc: ControlCenterService = Depends(get_service)):
@@ -65,6 +69,7 @@ def dashboard_summary(svc: ControlCenterService = Depends(get_service)):
 
 
 # ── Activity Feed ──────────────────────────────────────────────────────────
+
 
 @router.get("/activity", dependencies=[Depends(require_admin_or_auditor())])
 def activity_feed(
@@ -80,8 +85,12 @@ def activity_feed(
     since = datetime.now(timezone.utc) - timedelta(hours=hours) if hours else None
     return {
         "items": svc.get_activity_feed(
-            limit=limit, offset=offset, category=category,
-            severity=severity, user_id=user_id, resource_type=resource_type,
+            limit=limit,
+            offset=offset,
+            category=category,
+            severity=severity,
+            user_id=user_id,
+            resource_type=resource_type,
             since=since,
         ),
         "limit": limit,
@@ -99,6 +108,7 @@ def activity_stats(
 
 # ── Audit Trail ────────────────────────────────────────────────────────────
 
+
 @router.get("/audit", dependencies=[Depends(require_admin_or_auditor())])
 def audit_trail(
     limit: int = Query(50, ge=1, le=200),
@@ -114,9 +124,14 @@ def audit_trail(
     since = datetime.now(timezone.utc) - timedelta(hours=hours) if hours else None
     return {
         "items": svc.get_audit_trail(
-            limit=limit, offset=offset, action_category=action_category,
-            severity=severity, user_id=user_id, resource_type=resource_type,
-            success_only=success_only, since=since,
+            limit=limit,
+            offset=offset,
+            action_category=action_category,
+            severity=severity,
+            user_id=user_id,
+            resource_type=resource_type,
+            success_only=success_only,
+            since=since,
         ),
         "limit": limit,
         "offset": offset,
@@ -132,6 +147,7 @@ def audit_stats(
 
 
 # ── Users ──────────────────────────────────────────────────────────────────
+
 
 @router.get("/users", dependencies=[Depends(require_admin_or_auditor())])
 def user_list(
@@ -153,12 +169,14 @@ def user_overview(svc: ControlCenterService = Depends(get_service)):
 
 # ── RBAC ───────────────────────────────────────────────────────────────────
 
+
 @router.get("/rbac", dependencies=[Depends(require_admin_or_auditor())])
 def rbac_overview(svc: ControlCenterService = Depends(get_service)):
     return svc.get_rbac_overview()
 
 
 # ── Entity Audit (cross-system integration) ─────────────────────────────────
+
 
 @router.get("/entity-audit", dependencies=[Depends(require_admin_or_auditor())])
 def entity_audit_recent(
@@ -172,8 +190,11 @@ def entity_audit_recent(
     """Recent entity-level audit entries (from entity_audit_log table)."""
     return {
         "items": svc.get_entity_audit_recent(
-            limit=limit, offset=offset, entity_type=entity_type,
-            action=action, actor_id=actor_id,
+            limit=limit,
+            offset=offset,
+            entity_type=entity_type,
+            action=action,
+            actor_id=actor_id,
         ),
         "limit": limit,
         "offset": offset,
@@ -189,7 +210,9 @@ def entity_audit_stats(
     return svc.get_entity_audit_stats(hours=hours)
 
 
-@router.get("/entity-audit/versions", dependencies=[Depends(require_admin_or_auditor())])
+@router.get(
+    "/entity-audit/versions", dependencies=[Depends(require_admin_or_auditor())]
+)
 def entity_versions_summary(
     hours: int = Query(24, ge=1, le=168),
     svc: ControlCenterService = Depends(get_service),
@@ -199,6 +222,7 @@ def entity_versions_summary(
 
 
 # ── SSE Streaming ─────────────────────────────────────────────────────────
+
 
 @router.get("/stream", dependencies=[Depends(require_admin_or_auditor())])
 def control_center_stream():
@@ -216,6 +240,7 @@ def control_center_stream():
     async def event_generator():
         from sqlmodel import Session as SQLSession
         from common_lib.modules.data_storage.database.connection import engine
+
         # Initialize to current time so only new entries are pushed after connection
         now_iso = datetime.now(timezone.utc).isoformat()
         last_activity_ts = now_iso
@@ -237,8 +262,10 @@ def control_center_stream():
                     # Every tick: check for new activity entries (by timestamp, not ID)
                     new_activities = svc.get_activity_feed(limit=20, offset=0)
                     fresh_activities = [
-                        a for a in new_activities
-                        if a.get("timestamp") and (not last_activity_ts or a["timestamp"] > last_activity_ts)
+                        a
+                        for a in new_activities
+                        if a.get("timestamp")
+                        and (not last_activity_ts or a["timestamp"] > last_activity_ts)
                     ]
                     if fresh_activities:
                         last_activity_ts = max(a["timestamp"] for a in fresh_activities)
@@ -247,8 +274,10 @@ def control_center_stream():
                     # Every tick: check for new audit entries (by timestamp)
                     new_audits = svc.get_audit_trail(limit=20, offset=0)
                     fresh_audits = [
-                        a for a in new_audits
-                        if a.get("timestamp") and (not last_audit_ts or a["timestamp"] > last_audit_ts)
+                        a
+                        for a in new_audits
+                        if a.get("timestamp")
+                        and (not last_audit_ts or a["timestamp"] > last_audit_ts)
                     ]
                     if fresh_audits:
                         last_audit_ts = max(a["timestamp"] for a in fresh_audits)
@@ -257,11 +286,18 @@ def control_center_stream():
                     # Every tick: check for new entity audit entries (by created_at timestamp)
                     new_entity = svc.get_entity_audit_recent(limit=20, offset=0)
                     fresh_entity = [
-                        e for e in new_entity
-                        if e.get("created_at") and (not last_entity_audit_ts or e["created_at"] > last_entity_audit_ts)
+                        e
+                        for e in new_entity
+                        if e.get("created_at")
+                        and (
+                            not last_entity_audit_ts
+                            or e["created_at"] > last_entity_audit_ts
+                        )
                     ]
                     if fresh_entity:
-                        last_entity_audit_ts = max(e["created_at"] for e in fresh_entity)
+                        last_entity_audit_ts = max(
+                            e["created_at"] for e in fresh_entity
+                        )
                         yield f"event: entity_audit\ndata: {json.dumps(fresh_entity)}\n\n"
 
             except Exception as exc:

@@ -125,6 +125,11 @@ async def lifespan(app: FastAPI):
             from common_lib.modules.secrets_manager.init_db import get_sm_metadata
             import common_lib.modules.orchestration.review_framework.open_code_review.models  # noqa: F401
 
+            # Entity-registry tables (entity_type_definitions et al.) must be
+            # registered before init_db() create_all, else fresh DBs lack them
+            # and the registrar startup sweep warns instead of mounting.
+            import common_lib.modules.app_builder.entity_registry.models  # noqa: F401
+
             get_pm_metadata()
             get_sm_metadata()
 

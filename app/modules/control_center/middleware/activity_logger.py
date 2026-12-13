@@ -8,6 +8,7 @@ Intercepts all FastAPI requests and records:
 This ensures "every action that happens is logged" without requiring
 manual logging calls in every route handler.
 """
+
 import time
 import logging
 import json
@@ -26,10 +27,15 @@ _audit_logger_cls = None
 def _get_loggers():
     global _activity_logger_cls, _audit_logger_cls
     if _activity_logger_cls is None:
-        from common_lib.modules.observability.control_center.service import ActivityLogger, AuditLogger
+        from common_lib.modules.control_center.service import (
+            ActivityLogger,
+            AuditLogger,
+        )
+
         _activity_logger_cls = ActivityLogger
         _audit_logger_cls = AuditLogger
     return _activity_logger_cls, _audit_logger_cls
+
 
 # Endpoints that trigger audit logging (critical actions)
 AUDIT_CATEGORIES = {
@@ -113,7 +119,9 @@ class ActivityLoggingMiddleware(BaseHTTPMiddleware):
             "status_code": status,
             "method": method,
             "elapsed_ms": elapsed_ms,
-            "query_params": dict(request.query_params) if request.query_params else None,
+            "query_params": dict(request.query_params)
+            if request.query_params
+            else None,
             "user_agent": request.headers.get("user-agent", ""),
         }
 
@@ -121,6 +129,7 @@ class ActivityLoggingMiddleware(BaseHTTPMiddleware):
         try:
             from sqlmodel import Session as SQLSession
             from common_lib.modules.data_storage.database.connection import engine
+
             ActivityLogCls, _ = _get_loggers()
 
             with SQLSession(engine) as session:
@@ -143,10 +152,16 @@ class ActivityLoggingMiddleware(BaseHTTPMiddleware):
             logger.debug(f"Activity logging skipped: {e}")
 
         # For critical mutations, also log to audit table + entity_audit_log
-        if method in AUDIT_METHODS and category in ("auth", "rbac", "user_management", "data"):
+        if method in AUDIT_METHODS and category in (
+            "auth",
+            "rbac",
+            "user_management",
+            "data",
+        ):
             try:
                 from sqlmodel import Session as SQLSession
                 from common_lib.modules.data_storage.database.connection import engine
+
                 _, AuditLogCls = _get_loggers()
 
                 with SQLSession(engine) as session:
@@ -154,10 +169,15 @@ class ActivityLoggingMiddleware(BaseHTTPMiddleware):
                     # ── Also write to entity_audit_log for auth events (same transaction) ──
                     entity_audit = None
                     if category == "auth":
-                        from common_lib.modules.marketplace.entity_audit_models import EntityAuditLog
+                        from common_lib.modules.marketplace.entity_audit_models import (
+                            EntityAuditLog,
+                        )
+
                         entity_audit = EntityAuditLog(
                             entity_type="auth",
-                            entity_id=str(user_id) if user_id else (user_email or "anonymous"),
+                            entity_id=str(user_id)
+                            if user_id
+                            else (user_email or "anonymous"),
                             entity_name=user_email,
                             action=_AUTH_ACTION_MAP.get(action, "updated"),
                             actor_id=str(user_id) if user_id else None,

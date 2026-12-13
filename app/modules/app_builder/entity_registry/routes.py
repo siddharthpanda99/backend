@@ -65,11 +65,19 @@ logger = logging.getLogger(__name__)
 
 # Database session dependency using integration port
 def get_db_session() -> Session:
-    """Get database session via integration port."""
+    """Get database session via integration port.
+
+    The data_storage ``get_session`` is a yield-style generator factory:
+    calling it returns a generator whose first yielded value is the
+    session (same normalization as schema bundles / api-builder routes).
+    """
     session_factory = get_data_storage_session()
     if session_factory is None:
         raise HTTPException(status_code=503, detail="Database session not available")
-    return session_factory()
+    session = session_factory()
+    if hasattr(session, "__next__"):
+        session = next(session)
+    return session
 
 
 router = APIRouter(tags=["Entity Registry"])
