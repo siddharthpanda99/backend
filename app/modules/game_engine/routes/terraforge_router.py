@@ -21,17 +21,25 @@ from common_lib.modules.game_engine.exceptions import (
     DAGError,
     DeviceUnavailableError,
     FeatureDisabledError,
+    GenAIBackendUnavailableError,
     InvalidArgumentError,
     ProjectValidationError,
     TerraForgeError,
 )
+from common_lib.modules.game_engine.terraforge.genai_layout import GenAILayoutService
 from common_lib.modules.game_engine.terraforge.schemas import (
     DagRunRequest,
     DagRunResponse,
     DevicesResponse,
+    GenAILayoutRequest,
+    GenAILayoutResult,
     GenerateWorldRequest,
     GenerateWorldResponse,
     HealthResponse,
+    ProposeLandmarksRequest,
+    ProposeLandmarksResult,
+    SegmentLayoutRequest,
+    SegmentLayoutResult,
     ValidationReport,
     ValidationRequest,
 )
@@ -46,11 +54,17 @@ def _service() -> TerraForgeService:
     return TerraForgeService()
 
 
+def _genai_service() -> GenAILayoutService:
+    return GenAILayoutService()
+
+
 def _http_error(exc: TerraForgeError) -> HTTPException:
     detail = {"error": exc.message, "details": exc.details}
     if isinstance(exc, FeatureDisabledError):
         return HTTPException(status_code=503, detail=detail)
     if isinstance(exc, DeviceUnavailableError):
+        return HTTPException(status_code=503, detail=detail)
+    if isinstance(exc, GenAIBackendUnavailableError):
         return HTTPException(status_code=503, detail=detail)
     if isinstance(exc, ProjectValidationError):
         return HTTPException(status_code=422, detail=detail)
@@ -100,6 +114,63 @@ def run_validation(request: ValidationRequest) -> ValidationReport:
     """Analytical validation report (checks + landmark placements)."""
     try:
         return ValidationReport(**_service().validate_project(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/genai/layout", response_model=GenAILayoutResult)
+def generate_layout(request: GenAILayoutRequest) -> GenAILayoutResult:
+    """Generate a flat-palette layout, segment it, propose landmarks."""
+    try:
+        return GenAILayoutResult(
+            **_genai_service().generate_layout(request).model_dump(mode="json")
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/genai/segment", response_model=SegmentLayoutResult)
+def segment_layout(request: SegmentLayoutRequest) -> SegmentLayoutResult:
+    """Palette-segment a layout image (path under the resources root)."""
+    try:
+        if request.method != "palette":
+            raise InvalidArgumentError(
+                f"segmentation method {request.method!r} is not available in "
+                "Stage 0 (palette only; sam3 is ADR-0014 Stage 1)",
+                field="method",
+            )
+        if not request.image_path:
+            raise InvalidArgumentError(
+                "image_path is required for palette segmentation", field="image_path"
+            )
+        result = _genai_service().segment_layout(
+            request.image_path,
+            strict=request.strict,
+            tenant_id=request.tenant_id,
+            min_area_fraction=request.min_area_fraction,
+            distance_threshold=request.distance_threshold,
+            palette_id=request.palette_id,
+        )
+        return SegmentLayoutResult(**result.model_dump(mode="json"))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/genai/propose-landmarks", response_model=ProposeLandmarksResult)
+def propose_landmarks(request: ProposeLandmarksRequest) -> ProposeLandmarksResult:
+    """Heuristic landmark proposals from a zones payload (no AI call)."""
+    try:
+        landmarks = _genai_service().propose_landmarks(
+            request.zones,
+            max_per_kind=request.max_per_kind,
+            max_total=request.max_total,
+            tenant_id=request.tenant_id,
+        )
+        return ProposeLandmarksResult(
+            status="ok",
+            landmarks=landmarks,
+            count=len(landmarks),
+        )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
