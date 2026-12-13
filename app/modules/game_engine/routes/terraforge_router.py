@@ -74,6 +74,28 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     ProposeLandmarksResult,
     SegmentLayoutRequest,
     SegmentLayoutResult,
+    SsotBiomeOverrideRequest,
+    SsotBiomeOverrideResponse,
+    SsotBuildingsRequest,
+    SsotCaveRequest,
+    SsotCrossingsRequest,
+    SsotDungeonRequest,
+    SsotFloodRequest,
+    SsotFloodResponse,
+    SsotFloorplanRequest,
+    SSOT_HTTP_POINTS_MAX,
+    SsotInteriorRequest,
+    SsotMineRequest,
+    SsotPackageRequest,
+    SsotPackageResponse,
+    SsotPartitionRequest,
+    SsotPreflightRequest,
+    SsotQualityRequest,
+    SsotSeasonalRequest,
+    SsotSeasonalResponse,
+    SsotTraversalResponse,
+    SsotVegetationResponse,
+    SsotWorldRequest,
     SemanticWorld,
     TemplateCatalogRow,
     TerrainCharacter,
@@ -647,6 +669,362 @@ def export_heightmap_exr(
             content=data,
             media_type="application/octet-stream",
             headers=_attachment(f"terraforge-seed{seed}-heightmap.exr"),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# SSOT A-F wiring (SSOT-INT1; thin /ssot/* handlers, one service call each)
+# ----------------------------------------------------------------------
+#
+# Stateless like the exports: world endpoints generate a fresh world
+# from seed/points per request (points <= 800 typed 400 via
+# ``_check_ssot_points`` — checked before the service call like the
+# export cap), then apply ONE TerraForgeService SSOT method. Flag-off
+# -> 503 via ``_http_error``; subpackage ValueErrors arrive already
+# translated to typed ``InvalidArgumentError`` by the service -> 400.
+# Seasonal/vegetation/traversal routes pass ``include_arrays=True``
+# (full per-cell lists, <=800 cells); flood returns the downsampled
+# mask preview; package-manifest writes only under the bounded
+# ``GENERATED_CONTENT/terraforge_packages/<stable_id>`` directory
+# (the service owns the path — no caller path is accepted here).
+
+
+def _check_ssot_points(points: int) -> None:
+    if points > SSOT_HTTP_POINTS_MAX:
+        raise ResolutionCapError(
+            field="points",
+            requested=points,
+            maximum=SSOT_HTTP_POINTS_MAX,
+            what="semantic-world SSOT points",
+        )
+
+
+def _ssot_world_kwargs(request: SsotWorldRequest) -> dict[str, Any]:
+    return {
+        "seed": request.seed,
+        "points": request.points,
+        "landmass_type": request.landmass_type,
+        "terrain_character": request.terrain_character,
+        "tenant_id": request.tenant_id,
+    }
+
+
+@router.post("/ssot/macro")
+def ssot_macro(request: SsotWorldRequest) -> dict[str, Any]:
+    """Measured world-form classification for a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().analyze_macro(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/geology")
+def ssot_geology(request: SsotWorldRequest) -> dict[str, Any]:
+    """Per-cell geological layer assignment for a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().assign_geology(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/flood", response_model=SsotFloodResponse)
+def ssot_flood(request: SsotFloodRequest) -> SsotFloodResponse:
+    """Flood variant stats + downsampled mask preview."""
+    try:
+        _check_ssot_points(request.points)
+        return SsotFloodResponse(
+            **_service().flood_variant_endpoint(
+                None, request.level_offset, **_ssot_world_kwargs(request)
+            )
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/seasonal", response_model=SsotSeasonalResponse)
+def ssot_seasonal(request: SsotSeasonalRequest) -> SsotSeasonalResponse:
+    """Seasonal climate/biomes with full per-cell arrays (<=800)."""
+    try:
+        _check_ssot_points(request.points)
+        return SsotSeasonalResponse(
+            **_service().seasonal_climate(
+                None, request.season, include_arrays=True, **_ssot_world_kwargs(request)
+            )
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/biome-override", response_model=SsotBiomeOverrideResponse)
+def ssot_biome_override(request: SsotBiomeOverrideRequest) -> SsotBiomeOverrideResponse:
+    """Force a biome on cells; returns before/after counts summary."""
+    try:
+        _check_ssot_points(request.points)
+        return SsotBiomeOverrideResponse(
+            **_service().biome_override(
+                None,
+                request.cell_ids,
+                request.biome_id,
+                **_ssot_world_kwargs(request),
+            )
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/vegetation", response_model=SsotVegetationResponse)
+def ssot_vegetation(request: SsotWorldRequest) -> SsotVegetationResponse:
+    """Vegetation summary + stands + full density arrays (<=800)."""
+    try:
+        _check_ssot_points(request.points)
+        return SsotVegetationResponse(
+            **_service().vegetation_density(
+                include_arrays=True, **_ssot_world_kwargs(request)
+            )
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/landmarks")
+def ssot_landmarks(request: SsotWorldRequest) -> dict[str, Any]:
+    """Explorable natural-landmark catalogue for a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().natural_landmarks(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/network")
+def ssot_network(request: SsotWorldRequest) -> dict[str, Any]:
+    """Burg transport-network connectivity report."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().transport_network(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/railways")
+def ssot_railways(request: SsotWorldRequest) -> dict[str, Any]:
+    """Rail specs between burgs of a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().plan_railways(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/canals")
+def ssot_canals(request: SsotWorldRequest) -> dict[str, Any]:
+    """Canal cut candidates between water bodies."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().canal_candidates(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/crossings")
+def ssot_crossings(request: SsotCrossingsRequest) -> dict[str, Any]:
+    """Bridge/tunnel crossings (all routes, or ``route_ids`` subset)."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().scan_crossings(
+            None, request.route_ids, **_ssot_world_kwargs(request)
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/utilities")
+def ssot_utilities(request: SsotWorldRequest) -> dict[str, Any]:
+    """Per-burg utility coverage/deficit report."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().utility_report(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/parcels")
+def ssot_parcels(request: SsotWorldRequest) -> dict[str, Any]:
+    """Settlement parcels for all burgs of a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().parcels_for_world(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/buildings")
+def ssot_buildings(request: SsotBuildingsRequest) -> dict[str, Any]:
+    """Building footprint specs for a fresh world (specs only)."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().buildings_for_world(
+            building_seed=request.building_seed, **_ssot_world_kwargs(request)
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/floorplan")
+def ssot_floorplan(request: SsotFloorplanRequest) -> dict[str, Any]:
+    """Interior spec from a footprint polygon (metres)."""
+    try:
+        return _service().generate_floorplan(
+            request.footprint,
+            request.floors,
+            request.seed,
+            request.style,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/interior-populate")
+def ssot_interior_populate(request: SsotInteriorRequest) -> dict[str, Any]:
+    """Furniture placements for an interior spec dict (capped 200)."""
+    try:
+        return _service().populate_interior(
+            request.interior, request.seed, tenant_id=request.tenant_id
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/interior-validate")
+def ssot_interior_validate(request: SsotInteriorRequest) -> dict[str, Any]:
+    """Connectivity/door/stair checks for an interior spec dict."""
+    try:
+        return _service().validate_interior(
+            request.interior, tenant_id=request.tenant_id
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/cave")
+def ssot_cave(request: SsotCaveRequest) -> dict[str, Any]:
+    """Cave system spec (seed/chambers/entrances; no world)."""
+    try:
+        return _service().generate_cave(
+            request.seed,
+            chamber_count=request.chamber_count,
+            surface_points=request.surface_points,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/mine")
+def ssot_mine(request: SsotMineRequest) -> dict[str, Any]:
+    """Mine layout derived from a cave spec dict."""
+    try:
+        return _service().generate_mine(
+            request.cave, request.seed, tenant_id=request.tenant_id
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/dungeon")
+def ssot_dungeon(request: SsotDungeonRequest) -> dict[str, Any]:
+    """Semantic dungeon graph spec (seed/rooms; no world)."""
+    try:
+        return _service().generate_dungeon(
+            request.seed,
+            room_count=request.room_count,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/traversal", response_model=SsotTraversalResponse)
+def ssot_traversal(request: SsotWorldRequest) -> SsotTraversalResponse:
+    """Per-cell traversal classes/slopes (full lists, <=800 cells)."""
+    try:
+        _check_ssot_points(request.points)
+        return SsotTraversalResponse(
+            **_service().traversal_classes(
+                include_arrays=True, **_ssot_world_kwargs(request)
+            )
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/reachability")
+def ssot_reachability(request: SsotWorldRequest) -> dict[str, Any]:
+    """Land reachability report for a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().reachability_report(**_ssot_world_kwargs(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/partition")
+def ssot_partition(request: SsotPartitionRequest) -> dict[str, Any]:
+    """Streaming tiles of ``tile_m`` metres for a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().partition_world(
+            None, request.tile_m, **_ssot_world_kwargs(request)
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/quality")
+def ssot_quality(request: SsotQualityRequest) -> dict[str, Any]:
+    """Quality-gate score report over a fresh world."""
+    try:
+        _check_ssot_points(request.points)
+        return _service().quality_gates(
+            validation_report=request.validation_report,
+            **_ssot_world_kwargs(request),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/preflight")
+def ssot_preflight(request: SsotPreflightRequest) -> dict[str, Any]:
+    """Resource tier for a job size (no world generation)."""
+    try:
+        return _service().preflight(
+            points=request.points,
+            resolution=request.resolution,
+            resources=request.resources,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/ssot/package-manifest", response_model=SsotPackageResponse)
+def ssot_package_manifest(request: SsotPackageRequest) -> SsotPackageResponse:
+    """Write a bounded package under generated_content and return manifest.
+
+    The output directory is service-owned
+    (``terraforge_packages/<stable_id>``); no caller path is accepted.
+    """
+    try:
+        _check_ssot_points(request.points)
+        return SsotPackageResponse(
+            **_service().package_manifest(
+                heightmap_res=request.heightmap_res, **_ssot_world_kwargs(request)
+            )
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
