@@ -205,7 +205,7 @@ async def get_entity_type_versions(
 
 @router.post(
     "/{entity_type_id}/versions/{version_id}/restore",
-    response_model="EntityTypeResponse",
+    response_model=EntityTypeResponse,
 )
 async def restore_entity_type_version(
     entity_type_id: str,

@@ -282,7 +282,7 @@ async def sync_registry(
     try:
         sync_results = container.registry_sync.sync(force=force_sync)
         if force_reindex:
-            container.health_monitor.verify_all_models()
+            container.health_monitor.verify_all_models(force=True)
         return APIResponse(
             data=sync_results,
             message=f"Registry synchronized ({sync_results['total']} models) and health verified",
