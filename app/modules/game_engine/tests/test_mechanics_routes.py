@@ -37,10 +37,11 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     from app.modules.game_engine.routes.mechanics_router import router
 
     post_routes = [r for r in router.routes if "POST" in (r.methods or set())]
-    # 109 = one POST per service_api method across 26 modules + the
-    # terraforge networks service (time ephemeris alias omitted).
-    assert len(post_routes) == 109
-    assert len(router.routes) == 109
+    # 130 = 109 (INT-3c) + 21 INT-3d rows: farming/sailing/epidemic/
+    # food_web/weather x3 each, time expansions2 x3, dishonored
+    # expansions2 x3 (time ephemeris alias still omitted).
+    assert len(post_routes) == 130
+    assert len(router.routes) == 130
 
 
 def test_rpg_compute_stats_200_shape(client):

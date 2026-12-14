@@ -125,9 +125,12 @@ from common_lib.modules.game_engine.mechanics.destruction.service_api import (
     ValidateDeltaLogRequest,
 )
 from common_lib.modules.game_engine.mechanics.dishonored.service_api import (
+    ApplyAttributionRequest,
     BlinkResolveRequest,
     BonecharmEquipRequest,
     ChaosComputeRequest,
+    ClassifyKillRequest,
+    DetectRampageRequest,
     DishonoredMechanicsService,
     GadgetResolveRequest,
 )
@@ -139,6 +142,24 @@ from common_lib.modules.game_engine.mechanics.economy.service_api import (
     LedgerIdentityRequest,
     VendorQuoteRequest,
     VendorTradeRequest,
+)
+from common_lib.modules.game_engine.mechanics.epidemic.service_api import (
+    EpidemicMechanicsService,
+    EstimateReffRequest,
+    SeedAndCureRequest,
+    SimulateRunRequest,
+)
+from common_lib.modules.game_engine.mechanics.farming.service_api import (
+    FarmingMechanicsService,
+    GrowthFactorRequest,
+    HarvestRequest,
+    TickDayRequest,
+)
+from common_lib.modules.game_engine.mechanics.food_web.service_api import (
+    CoupledTickRequest,
+    EcosystemStepRequest,
+    FoodWebMechanicsService,
+    KeystoneRemovalRequest,
 )
 from common_lib.modules.game_engine.mechanics.loot.service_api import (
     ExpectedValueRequest,
@@ -202,6 +223,12 @@ from common_lib.modules.game_engine.mechanics.rpg.service_api import (
     SpendSkillPointsRequest,
     TickStatusesRequest,
 )
+from common_lib.modules.game_engine.mechanics.sailing.service_api import (
+    BoatSpeedRequest,
+    CanBoardRequest,
+    SailingMechanicsService,
+    StepShipRequest,
+)
 from common_lib.modules.game_engine.mechanics.settlement.service_api import (
     SettlementMechanicsService,
     SolveUtilitiesRequest,
@@ -225,6 +252,9 @@ from common_lib.modules.game_engine.mechanics.time.service_api import (
     BoundariesBetweenRequest,
     ClockAdvanceRequest,
     EphemerisRequest,
+    SubscriberActiveRequest,
+    SubscribersDueForEpochsRequest,
+    SubscribersDueRequest,
     TimeMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.traversal.service_api import (
@@ -254,6 +284,12 @@ from common_lib.modules.game_engine.terraforge.networks.service_api import (
     NetworksMechanicsService,
     UnifiedPathRequest,
     ValidateTravelGraphRequest,
+)
+from common_lib.modules.game_engine.terraforge.weather.service_api import (
+    FrontInfluenceRequest,
+    SpawnFrontsRequest,
+    StepWeatherRequest,
+    WeatherMechanicsService,
 )
 
 logger = logging.getLogger(__name__)
@@ -482,6 +518,44 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         ValidateTravelGraphRequest,
     ),
     ("networks", "unified_path", NetworksMechanicsService, UnifiedPathRequest),
+    # farming (INT-3d)
+    ("farming", "tick_day", FarmingMechanicsService, TickDayRequest),
+    ("farming", "harvest", FarmingMechanicsService, HarvestRequest),
+    ("farming", "growth_factor", FarmingMechanicsService, GrowthFactorRequest),
+    # sailing (INT-3d)
+    ("sailing", "boat_speed", SailingMechanicsService, BoatSpeedRequest),
+    ("sailing", "step_ship", SailingMechanicsService, StepShipRequest),
+    ("sailing", "can_board", SailingMechanicsService, CanBoardRequest),
+    # epidemic (INT-3d)
+    ("epidemic", "simulate_run", EpidemicMechanicsService, SimulateRunRequest),
+    ("epidemic", "estimate_r_eff", EpidemicMechanicsService, EstimateReffRequest),
+    ("epidemic", "seed_and_cure", EpidemicMechanicsService, SeedAndCureRequest),
+    # food_web (INT-3d)
+    ("food_web", "coupled_tick", FoodWebMechanicsService, CoupledTickRequest),
+    ("food_web", "ecosystem_step", FoodWebMechanicsService, EcosystemStepRequest),
+    ("food_web", "keystone_removal", FoodWebMechanicsService, KeystoneRemovalRequest),
+    # terraforge weather (INT-3d)
+    ("weather", "step_weather", WeatherMechanicsService, StepWeatherRequest),
+    ("weather", "spawn_fronts", WeatherMechanicsService, SpawnFrontsRequest),
+    ("weather", "front_influence", WeatherMechanicsService, FrontInfluenceRequest),
+    # time expansions2 (INT-3d)
+    ("time", "subscribers_due", TimeMechanicsService, SubscribersDueRequest),
+    ("time", "subscriber_active", TimeMechanicsService, SubscriberActiveRequest),
+    (
+        "time",
+        "subscribers_due_for_epochs",
+        TimeMechanicsService,
+        SubscribersDueForEpochsRequest,
+    ),
+    # dishonored expansions2 (INT-3d)
+    ("dishonored", "classify_kill", DishonoredMechanicsService, ClassifyKillRequest),
+    (
+        "dishonored",
+        "apply_attribution",
+        DishonoredMechanicsService,
+        ApplyAttributionRequest,
+    ),
+    ("dishonored", "detect_rampage", DishonoredMechanicsService, DetectRampageRequest),
 )
 
 
