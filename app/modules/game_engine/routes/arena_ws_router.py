@@ -29,13 +29,31 @@ Wire contract (TF-NET-02 frontend builds to this — pinned here):
   ``kind`` only; ``channel`` must be a valid channel (``validate_
   envelope``) but is not kind-checked this slice.
 - Client -> server kinds:
-  - ``input`` (payload ``{x, y, yaw?, speed_mps?, vy?}``): ``x``/``y``
+  - ``input`` (payload ``{x, y, yaw?, speed_mps?, vy?, spawn?}``): ``x``/``y``
     required finite numbers (absolute claimed position — the server
     does NOT integrate velocity); ``yaw`` optional finite number
     (absent keeps the last yaw); ``speed_mps`` optional finite number
     >= 0 (absent/invalid-claim handling below); ``vy`` optional finite
     number, accepted and ignored this slice (stored internally only,
     never in the public player view, never integrated).
+  - TF-NET-04 spawn warp handshake: payload key ``spawn: true`` (strict
+    JSON boolean true only) on an ``input`` envelope is honoured ONLY
+    while the player has never had an input ACCEPTED (still at the
+    server spawn ``(0, 0)``, never moved by an accepted input): the
+    claimed ``(x, y, yaw)`` is set directly (the speed check is skipped
+    for that one input), ``seq`` is consumed normally, no error is
+    sent, and the next 10 Hz ``state`` tick publishes the warped
+    position (no extra broadcast; no accepted-spawn counter is kept —
+    the never-accepted flag below IS the whole state). A ``spawn``
+    claim arriving after any accepted input is ignored for positioning
+    (the normal speed check applies; the claim buys nothing). Rejected
+    inputs (invalid fields, or a speed reject) do NOT consume the
+    allowance — the player never moved, so a later spawn claim is
+    still honoured; this is what lets a pre-``welcome`` far input
+    (speed-rejected) be followed by the client's post-``welcome``
+    spawn input. Chat/ping envelopes never affect eligibility (only
+    accepted inputs end it), and a fresh connection (new
+    ``player`` row at the origin) starts eligible again.
   - ``chat`` (payload ``{text}``): ``text`` required non-blank string.
     Relayed to every OTHER room member as the accepted envelope with
     its payload enriched by the authoritative ``player_id`` / ``id`` /
@@ -91,13 +109,16 @@ Wire contract (TF-NET-02 frontend builds to this — pinned here):
   allowance is a teleport reject: position unchanged,
   ``last_accepted_tick`` unchanged, ``error`` envelope with reason
   exactly ``"speed"`` (payload also carries ``player_id``, the kept
-  ``x``/``y`` and ``allowed_delta_m``).
+  ``x``/``y`` and ``allowed_delta_m``). The single exception is the
+  TF-NET-04 spawn warp above (never-accepted player, ``spawn: true``),
+  which skips this check exactly once.
 - Rooms: in-memory ``room_id -> {members, tick, server_seq, task}`` in
   this process only (documented limitation — Redis/pubsub fan-out is
   deferred). Joining creates the room (and its 10 Hz tick task);
   disconnect of the last member deletes the room and cancels the task.
-  Spawn is ``(0, 0, yaw=0)`` for every player this slice (overlap at
-  the origin is a documented POC limitation).
+  Spawn is ``(0, 0, yaw=0)`` for every player (overlap at the origin
+  is a documented POC limitation) until a TF-NET-04 spawn warp or a
+  within-cap accepted input moves the player.
 """
 
 from __future__ import annotations
@@ -292,6 +313,20 @@ def _apply_input(
             return {"reason": "invalid_input:speed_mps"}
         claimed_speed = parsed_speed
 
+    # TF-NET-04 spawn warp: honoured only before the first ACCEPTED
+    # input (player still at the server spawn, never moved). Rejected
+    # inputs above never reach here and never burn the allowance; a
+    # spawn claim after any accepted input falls through to the
+    # normal speed check below (claim ignored, no bypass).
+    if payload.get("spawn") is True and not player.get("has_accepted_input", False):
+        player["x"] = x
+        player["y"] = y
+        player["yaw"] = yaw
+        player["vy"] = vy
+        player["last_tick"] = room["tick"]
+        player["has_accepted_input"] = True
+        return None
+
     effective_speed = min(claimed_speed, SERVER_SPEED_CAP_MPS)
     dt_ticks = max(1, room["tick"] - player["last_tick"])
     allowed_delta = effective_speed * dt_ticks / SERVER_TICK_HZ + SPEED_TOLERANCE_M
@@ -310,6 +345,7 @@ def _apply_input(
     player["yaw"] = yaw
     player["vy"] = vy
     player["last_tick"] = room["tick"]
+    player["has_accepted_input"] = True
     return None
 
 
@@ -425,6 +461,9 @@ async def arena_ws(websocket: WebSocket) -> None:
         "ws": websocket,
         "buffer": [],
         "last_tick": room["tick"],
+        # TF-NET-04: spawn-warp eligibility ends at the first accepted
+        # input; internal only (never in the public player view).
+        "has_accepted_input": False,
         "send_lock": asyncio.Lock(),
     }
     room["members"][websocket] = player

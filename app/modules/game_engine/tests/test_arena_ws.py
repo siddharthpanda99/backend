@@ -306,3 +306,137 @@ def test_flag_off_close_4503(arena_client, monkeypatch):
     ):
         pass
     assert excinfo.value.code == 4503
+
+
+# ---------------------------------------------------------------------------
+# TF-NET-04 — spawn warp handshake (first accepted input only)
+# ---------------------------------------------------------------------------
+
+
+def test_spawn_warp_first_input_accepted_then_second_far_rejected(arena_client):
+    room = _room()
+    ctx_a, peer_a, _ = _welcome_peer(arena_client, room, "Alice")
+    ctx_b, peer_b, _ = _welcome_peer(arena_client, room, "Bob")
+    try:
+        # Fresh connection: spawn:true warps straight to the claimed
+        # walkthrough-style position (far beyond any speed allowance).
+        peer_a.send(
+            "input",
+            {"x": 50.0, "y": -30.0, "yaw": 0.5, "speed_mps": 0.0, "spawn": True},
+            channel="state",
+        )
+        state = _recv_state_where(
+            peer_b.ws,
+            lambda p: _player_in_state(p, peer_a.player_id)["x"] == 50.0,
+        )
+        warped = _player_in_state(state["payload"], peer_a.player_id)
+        assert warped["y"] == -30.0
+        assert warped["yaw"] == 0.5
+
+        # A second far input gets no warp: normal speed check rejects.
+        peer_a.send(
+            "input",
+            {"x": 150.0, "y": -30.0, "yaw": 0.5, "speed_mps": 12.0},
+            channel="state",
+        )
+        error = _recv_until(peer_a.ws, "error")
+        assert error["payload"]["reason"] == "speed"
+        assert error["payload"]["x"] == 50.0
+        assert error["payload"]["y"] == -30.0
+
+        state = _recv_until(peer_b.ws, "state")
+        kept = _player_in_state(state["payload"], peer_a.player_id)
+        assert (kept["x"], kept["y"]) == (50.0, -30.0)
+    finally:
+        ctx_b.__exit__(None, None, None)
+        ctx_a.__exit__(None, None, None)
+
+
+def test_spawn_claim_as_second_input_does_not_bypass(arena_client):
+    room = _room()
+    ctx_a, peer_a, _ = _welcome_peer(arena_client, room, "Alice")
+    ctx_b, peer_b, _ = _welcome_peer(arena_client, room, "Bob")
+    try:
+        # First input accepted normally (within cap, no spawn claim).
+        peer_a.send(
+            "input",
+            {"x": 0.5, "y": 0.0, "speed_mps": 6.0},
+            channel="state",
+        )
+        _recv_state_where(
+            peer_b.ws,
+            lambda p: _player_in_state(p, peer_a.player_id)["x"] == 0.5,
+        )
+
+        # spawn:true now buys nothing: speed check applies, rejected.
+        peer_a.send(
+            "input",
+            {"x": 80.0, "y": 0.0, "speed_mps": 12.0, "spawn": True},
+            channel="state",
+        )
+        error = _recv_until(peer_a.ws, "error")
+        assert error["payload"]["reason"] == "speed"
+        assert error["payload"]["x"] == 0.5
+
+        state = _recv_until(peer_b.ws, "state")
+        assert _player_in_state(state["payload"], peer_a.player_id)["x"] == 0.5
+    finally:
+        ctx_b.__exit__(None, None, None)
+        ctx_a.__exit__(None, None, None)
+
+
+def test_non_spawn_first_far_input_still_rejected(arena_client):
+    # TF-NET-01 regression pin: without spawn:true a far first input
+    # is still a speed reject (position pinned at the server spawn).
+    room = _room()
+    ctx_a, peer_a, _ = _welcome_peer(arena_client, room, "Alice")
+    ctx_b, peer_b, _ = _welcome_peer(arena_client, room, "Bob")
+    try:
+        peer_a.send(
+            "input",
+            {"x": 50.0, "y": -30.0, "yaw": 0.0, "speed_mps": 12.0},
+            channel="state",
+        )
+        error = _recv_until(peer_a.ws, "error")
+        assert error["payload"]["reason"] == "speed"
+        assert (error["payload"]["x"], error["payload"]["y"]) == (0.0, 0.0)
+
+        state = _recv_until(peer_b.ws, "state")
+        kept = _player_in_state(state["payload"], peer_a.player_id)
+        assert (kept["x"], kept["y"]) == (0.0, 0.0)
+    finally:
+        ctx_b.__exit__(None, None, None)
+        ctx_a.__exit__(None, None, None)
+
+
+def test_spawn_after_speed_reject_still_honoured(arena_client):
+    # Eligibility = never had an ACCEPTED input: a pre-welcome far
+    # input that was speed-rejected leaves the player at the server
+    # spawn, so the post-welcome spawn warp still lands.
+    room = _room()
+    ctx_a, peer_a, _ = _welcome_peer(arena_client, room, "Alice")
+    ctx_b, peer_b, _ = _welcome_peer(arena_client, room, "Bob")
+    try:
+        peer_a.send(
+            "input",
+            {"x": 50.0, "y": -30.0, "speed_mps": 0.0},
+            channel="state",
+        )
+        error = _recv_until(peer_a.ws, "error")
+        assert error["payload"]["reason"] == "speed"
+
+        peer_a.send(
+            "input",
+            {"x": 50.0, "y": -30.0, "yaw": 0.25, "speed_mps": 0.0, "spawn": True},
+            channel="state",
+        )
+        state = _recv_state_where(
+            peer_b.ws,
+            lambda p: _player_in_state(p, peer_a.player_id)["x"] == 50.0,
+        )
+        warped = _player_in_state(state["payload"], peer_a.player_id)
+        assert warped["y"] == -30.0
+        assert warped["yaw"] == 0.25
+    finally:
+        ctx_b.__exit__(None, None, None)
+        ctx_a.__exit__(None, None, None)
