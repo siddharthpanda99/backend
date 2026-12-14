@@ -158,7 +158,10 @@ from common_lib.modules.game_engine.terraforge.networks.navmesh_journeys_service
     NavmeshJourneysMechanicsService,
     NavmeshRouteJourneyRequest,
 )
-from common_lib.modules.game_engine.terraforge.service import TerraForgeService
+from common_lib.modules.game_engine.terraforge.service import (
+    TerraForgeService,
+    WorldEditNotFoundError,
+)
 from common_lib.modules.game_engine.terraforge.spatial_service import (
     BuildAndSearchRequest,
     BuildIndexRequest,
@@ -4082,6 +4085,160 @@ def generate_world_and_bake(request: GenerateWorldAndBakeRequest) -> dict[str, A
         }
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# BG-11 world-edit write-back (thin; additive section at END, sole
+# owner this wave)
+# ----------------------------------------------------------------------
+#
+# Click-edit write-back contract for stored worlds (PORT-00 gap: the
+# editors were read-only/local overlays). Sibling-relative POST
+# actions under the ``/projects`` prefix (the router is mounted at
+# ``/api/v1/game-engine/terraforge``), matching this file's dominant
+# POST-action convention (cf. ``/projects/{id}/versions``,
+# ``.../restore``):
+#
+# - ``POST /projects/{project_id}/world-edits/rename-state``
+#   {state_id, name}
+# - ``POST /projects/{project_id}/world-edits/rename-burg``
+#   {burg_id, name}
+# - ``POST /projects/{project_id}/world-edits/move-burg``
+#   {burg_id, x, y}                       (x/y in [0, 1])
+# - ``POST /projects/{project_id}/world-edits/repaint-cell-state``
+#   {cell_id, state_id}                   (0 = unassign)
+# - ``POST /projects/{project_id}/world-edits/repaint-cell-province``
+#   {cell_id, province_id}                (0 = unassign)
+#
+# Store choice: the service operates on the *project-stored* world
+# (``ProjectFile.semantic_world`` via the existing projects store —
+# load, deep-copy, apply one op, atomic validated save), so edits
+# persist exactly like a PUT and the existing TF-67 snapshot/diff
+# version them (an edit does not auto-snapshot, like a PUT). Each
+# handler calls ONE ``TerraForgeService`` world-edit method; the
+# ``TERRAFORGE_ENABLED`` projects gate lives in the service
+# (off -> typed ``FeatureDisabledError`` -> 503), unknown project ->
+# typed 404, unknown state/burg/cell/province ->
+# ``WorldEditNotFoundError`` -> 404 here, scalar out-of-range ->
+# ``InvalidArgumentError`` -> 400 naming the field. Request shapes
+# are route-local models (rule 07; ``schemas.py`` is BG-2's this
+# wave) with NO range constraints, so range validation stays in the
+# service as a typed 400 (not framework 422). Responses are the
+# service dicts unchanged: save record + ``project_id`` + ``op`` +
+# audit fields + re-read ``project`` (``project.semantic_world`` is
+# the updated world). Derived fields (labels/borders, burg anchor
+# cell, province<->state coherence) are NOT recomputed server-side —
+# see the service section header; they regenerate client-side.
+
+
+class WorldEditRenameStateRequest(BaseModel):
+    """Route-local request for ``.../world-edits/rename-state`` (BG-11)."""
+
+    state_id: int
+    name: str
+
+
+class WorldEditRenameBurgRequest(BaseModel):
+    """Route-local request for ``.../world-edits/rename-burg`` (BG-11)."""
+
+    burg_id: int
+    name: str
+
+
+class WorldEditMoveBurgRequest(BaseModel):
+    """Route-local request for ``.../world-edits/move-burg`` (BG-11).
+
+    ``x``/``y`` carry no range constraint here: the service owns the
+    [0, 1] check as a typed 400 naming the field.
+    """
+
+    burg_id: int
+    x: float
+    y: float
+
+
+class WorldEditRepaintCellStateRequest(BaseModel):
+    """Route-local request for ``.../repaint-cell-state`` (BG-11)."""
+
+    cell_id: int
+    state_id: int
+
+
+class WorldEditRepaintCellProvinceRequest(BaseModel):
+    """Route-local request for ``.../repaint-cell-province`` (BG-11)."""
+
+    cell_id: int
+    province_id: int
+
+
+def _world_edit_http_error(exc: TerraForgeError) -> HTTPException:
+    """World-edit 404s first, then the shared ``_http_error`` mapping."""
+    if isinstance(exc, WorldEditNotFoundError):
+        return HTTPException(
+            status_code=404, detail={"error": exc.message, "details": exc.details}
+        )
+    return _http_error(exc)
+
+
+@router.post("/projects/{project_id}/world-edits/rename-state")
+def rename_world_state(
+    project_id: str, request: WorldEditRenameStateRequest
+) -> dict[str, Any]:
+    """Rename one state in the stored world (BG-11 ``rename_state``)."""
+    try:
+        return _service().rename_world_state(project_id, request.state_id, request.name)
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/rename-burg")
+def rename_world_burg(
+    project_id: str, request: WorldEditRenameBurgRequest
+) -> dict[str, Any]:
+    """Rename one burg in the stored world (BG-11 ``rename_burg``)."""
+    try:
+        return _service().rename_world_burg(project_id, request.burg_id, request.name)
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/move-burg")
+def move_world_burg(
+    project_id: str, request: WorldEditMoveBurgRequest
+) -> dict[str, Any]:
+    """Move one burg to normalised (x, y) (BG-11 ``move_burg``)."""
+    try:
+        return _service().move_world_burg(
+            project_id, request.burg_id, request.x, request.y
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/repaint-cell-state")
+def repaint_world_cell_state(
+    project_id: str, request: WorldEditRepaintCellStateRequest
+) -> dict[str, Any]:
+    """Repaint one cell to a state (BG-11 ``repaint_cell_state``)."""
+    try:
+        return _service().repaint_world_cell_state(
+            project_id, request.cell_id, request.state_id
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/repaint-cell-province")
+def repaint_world_cell_province(
+    project_id: str, request: WorldEditRepaintCellProvinceRequest
+) -> dict[str, Any]:
+    """Repaint one cell to a province (BG-11 ``repaint_cell_province``)."""
+    try:
+        return _service().repaint_world_cell_province(
+            project_id, request.cell_id, request.province_id
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
 
 
 __all__ = ["router"]
