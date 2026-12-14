@@ -1,0 +1,277 @@
+"""Customization thin-route tests: minimal app, real service paths.
+
+Builds a local app mounting ONLY the customization router at
+``/api/v1/game-engine/customization`` (the shared conftest mounts the
+terraforge router; this module shadows the ``app``/``client`` fixtures
+locally — no conftest edit). Flag-on comes from the conftest autouse
+fixture (``GAME_ENGINE_ENABLED=1`` staging).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+BASE = "/api/v1/game-engine/customization"
+
+
+@pytest.fixture()
+def app() -> FastAPI:
+    from app.modules.game_engine.routes.customization_router import router
+
+    application = FastAPI()
+    application.include_router(router, prefix=BASE)
+    return application
+
+
+@pytest.fixture()
+def client(app: FastAPI) -> Generator[TestClient, None, None]:
+    with TestClient(app) as c:
+        yield c
+
+
+def _rifle_installed(**overrides: str) -> dict:
+    installed = {
+        "receiver": "parts:rifle_receiver_standard",
+        "barrel": "parts:rifle_barrel_standard",
+        "trigger_group": "parts:rifle_trigger_group_standard",
+        "grip": "parts:rifle_grip_standard",
+        "stock": "parts:rifle_stock_standard",
+        "magazine": "parts:rifle_magazine_standard",
+        "optic": "parts:rifle_optic_iron",
+        "muzzle": "parts:rifle_muzzle_none",
+        "underbarrel": "parts:rifle_underbarrel_none",
+        "paint": "parts:rifle_paint_solid_graphite",
+        "accessory": "parts:rifle_accessory_none",
+    }
+    installed.update(overrides)
+    return installed
+
+
+# ----------------------------------------------------------------------
+# Catalogues
+# ----------------------------------------------------------------------
+
+
+def test_weapon_catalogue_200_counts(client):
+    resp = client.get(f"{BASE}/weapons/catalogue")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["archetype_names"] == ["pistol", "rifle", "sniper", "shotgun"]
+    assert body["archetypes"]["rifle"]["item_id"] == "parts:rifle_545"
+    assert body["archetypes"]["rifle"]["mod_count"] == 37
+    assert body["archetypes"]["pistol"]["mod_count"] == 31
+
+
+def test_vehicle_catalogue_200_counts(client):
+    resp = client.get(f"{BASE}/vehicles/catalogue")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["slots"]) == 10
+    assert body["part_count"] == 38
+    assert "stock-only" in body["preset_builds"]
+
+
+def test_outfit_catalogue_200(client):
+    resp = client.get(f"{BASE}/character/outfits/catalogue")
+    assert resp.status_code == 200
+    body = resp.json()
+    ids = {d["id"] for d in body["defs"]}
+    assert "knight_helm" in ids
+    assert len(body["slots"]) == 11
+
+
+# ----------------------------------------------------------------------
+# Weapons resolve / validate
+# ----------------------------------------------------------------------
+
+
+def test_weapon_resolve_200_stats_present(client):
+    resp = client.post(
+        f"{BASE}/weapons/resolve",
+        json={
+            "item_id": "rifle",
+            "installed": _rifle_installed(receiver="parts:rifle_receiver_heavy"),
+            "affix_ids": ["equipment:mighty"],
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    # (33 + 5 heavy receiver) x 1.25 Mighty = 47.5
+    assert body["stats"]["damage"] == 47.5
+    assert body["display_name"] == "Mighty rifle"
+    assert body["archetype"] == "rifle"
+
+
+def test_weapon_resolve_invalid_build_400_reasons(client):
+    resp = client.post(
+        f"{BASE}/weapons/resolve",
+        json={
+            "item_id": "rifle",
+            "installed": _rifle_installed(
+                receiver="parts:rifle_receiver_conversion",  # 762
+                barrel="parts:rifle_barrel_standard",  # 545 -> mismatch
+            ),
+        },
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    reasons = detail["details"]["reasons"]
+    assert any(r.startswith("caliber_mismatch:barrel") for r in reasons)
+
+
+def test_weapon_validate_is_advisory_200(client):
+    resp = client.post(
+        f"{BASE}/weapons/validate",
+        json={
+            "item_id": "rifle",
+            "installed": _rifle_installed(
+                receiver="parts:rifle_receiver_conversion",
+                barrel="parts:rifle_barrel_standard",
+            ),
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["valid"] is False
+    assert body["reasons"]
+
+
+# ----------------------------------------------------------------------
+# Character appearance / preset / outfits
+# ----------------------------------------------------------------------
+
+
+def test_appearance_validate_clamps_200(client):
+    resp = client.post(
+        f"{BASE}/character/appearance/validate",
+        json={"blob": {"body": {"morphs": {"body.height": 300}}}},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["blob"]["body"]["morphs"]["body.height"] == 255
+    assert "clamped:body.height" in body["report"]
+
+
+def test_preset_encode_decode_roundtrip_and_crc_400(client):
+    enc = client.post(f"{BASE}/character/appearance/preset/encode", json={"blob": {}})
+    assert enc.status_code == 200
+    code = enc.json()["code"]
+    assert code.startswith("CHAR1.HMN001.")
+
+    dec = client.post(f"{BASE}/character/appearance/preset/decode", json={"code": code})
+    assert dec.status_code == 200
+    assert dec.json()["blob"]["profile_id"] == "hmn001"
+
+    tag, token, payload, checksum = code.split(".")
+    bad_checksum = ("0" if checksum[0] != "0" else "1") + checksum[1:]
+    tampered = client.post(
+        f"{BASE}/character/appearance/preset/decode",
+        json={"code": f"{tag}.{token}.{payload}.{bad_checksum}"},
+    )
+    assert tampered.status_code == 400
+    detail = tampered.json()["detail"]
+    assert detail["details"]["reason"] == "checksum_mismatch"
+
+
+def test_randomize_deterministic_200(client):
+    first = client.post(f"{BASE}/character/appearance/randomize", json={"seed": 42})
+    second = client.post(f"{BASE}/character/appearance/randomize", json={"seed": 42})
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["blob"] == second.json()["blob"]
+
+
+def test_outfits_preview_and_dye_200(client):
+    state = {
+        "agent_id": "hero",
+        "equipped": {},
+        "instances": {
+            "cuirass_i": {"instance_id": "cuirass_i", "def_id": "knight_cuirass"}
+        },
+    }
+    prev = client.post(
+        f"{BASE}/character/outfits/preview-equip",
+        json={"state": state, "slot": "torso_outer", "item_id": "cuirass_i"},
+    )
+    assert prev.status_code == 200
+    body = prev.json()
+    assert body["ok"] is True
+    resulting = body["resulting_state"]
+    assert resulting["equipped"]["torso_outer"] == "cuirass_i"
+
+    dye = client.post(
+        f"{BASE}/character/outfits/dye-resolve",
+        json={"state": resulting, "slot": "torso_outer", "dye": {"primary": "crimson"}},
+    )
+    assert dye.status_code == 200
+    assert dye.json()["dye"]["primary"] == "crimson"
+
+    apply_resp = client.post(
+        f"{BASE}/character/outfits/apply-equip",
+        json={"state": state, "slot": "torso_outer", "item_id": "cuirass_i"},
+    )
+    assert apply_resp.status_code == 200
+    assert (
+        apply_resp.json()["resulting_state"]["equipped"]["torso_outer"] == "cuirass_i"
+    )
+
+
+# ----------------------------------------------------------------------
+# Vehicles
+# ----------------------------------------------------------------------
+
+
+def test_vehicle_pi_ladder_via_catalogue_presets(client):
+    catalogue = client.get(f"{BASE}/vehicles/catalogue").json()
+    presets = catalogue["preset_builds"]
+    pis = {}
+    for name in ("stock-only", "street-custom", "race-tuned"):
+        resp = client.post(
+            f"{BASE}/vehicles/performance-index",
+            json={"vehicle": None, "installed": presets[name], "preset": "simcade"},
+        )
+        assert resp.status_code == 200
+        pis[name] = resp.json()["pi"]
+    assert pis["stock-only"] < pis["street-custom"] < pis["race-tuned"]
+
+
+def test_vehicle_paint_and_repair_200(client):
+    paint = client.post(
+        f"{BASE}/vehicles/paint/resolve",
+        json={"paintjob": {"finish": "gloss", "base_color_rgb": [255, 0, 0]}},
+    )
+    assert paint.status_code == 200
+    body = paint.json()
+    assert body["metallic"] == 0.0
+    assert "mu_road" not in body and "power_factor" not in body
+
+    quote = client.post(
+        f"{BASE}/vehicles/repair-quote",
+        json={"hull": 0.5, "damaged_zones_count": 2, "kind": "garage"},
+    )
+    assert quote.status_code == 200
+    assert quote.json()["cost_credits"] == 2500.0
+    assert quote.json()["time_s"] == 180.0
+
+
+def test_vehicle_invalid_paint_400(client):
+    resp = client.post(
+        f"{BASE}/vehicles/paint/resolve",
+        json={"paintjob": {"finish": "bogus", "base_color_rgb": [1, 2, 3]}},
+    )
+    assert resp.status_code == 400
+
+
+# ----------------------------------------------------------------------
+# Flag gate (existing monkeypatch env toggle pattern from test_routes)
+# ----------------------------------------------------------------------
+
+
+def test_flag_off_503(client, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.get(f"{BASE}/vehicles/catalogue")
+    assert resp.status_code == 503
+    assert "disabled" in resp.json()["detail"]["error"].lower()
