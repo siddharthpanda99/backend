@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import unquote
@@ -3770,6 +3771,315 @@ def voxel_sculpt_flatten(request: VoxelSculptFlattenRequest) -> dict[str, Any]:
             z_min_m=request.z_min_m,
             tenant_id=request.tenant_id,
         )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-3D-02 generate-and-bake composite (thin; additive section at END)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-3D-02, sole owner this
+# wave). Sibling-relative path under the terraforge prefix (the router is
+# mounted at ``/api/v1/game-engine/terraforge``):
+#
+# - ``POST /generate/world-and-bake`` — one-call chain:
+#   generate a ``SemanticWorld`` -> run the EXISTING tiled bake machinery
+#   over it -> return bake metadata the walkthrough consumes unchanged
+#   (``GET /tiles/{bake_id}/manifest`` + ``GET /tiles/{bake_id}/{file}``,
+#   TF-21g). This closes the generate->bake link only; the frontend
+#   adoption (a "generate playable 3D" action handing ``bake_id`` to the
+#   walkthrough) is TF-3D-03 — see the TF-3D-02 tracker append for the
+#   exact frontend contract. No bake machinery is reimplemented here.
+#
+# Request choice (per existing conventions as-read): BOTH forms exist in
+# this router — ``POST /generate/world`` takes generate params
+# (``GenerateWorldFullRequest``) and ``POST /dag/bake`` takes
+# seed/points + dag/extent — but the owner requirement is a generated
+# world becoming playable in one flow, so the PRIMARY form is the
+# generate-params form (same field names/defaults as
+# ``GenerateWorldFullRequest``, except ``points`` defaults to the bake
+# route's 800 because the composite's job is a bake, not a 10k-cell
+# export). The ``{world: <SemanticWorld dump>}`` alternative is also
+# accepted (the world is Pydantic-validated at parse time; the generate
+# knobs are then ignored, and seed/points for the default out-dir are
+# taken from the world itself). ``dag`` defaults to the single-node
+# ``azgaar_bridge`` DAG the existing bake tests / TF-21h bake use (the
+# bridge is what windows SemanticWorld elevations into tiles; a
+# generator-only DAG would ignore the generated world). ``extent``
+# defaults to ``BuildExtent`` exactly as ``POST /dag/bake``; callers
+# should pass a capped extent explicitly (default 4096x4096 @1024 tiles
+# exceeds the bake caps below and fails typed 400, never truncated).
+# ``tile_res`` / ``halo`` are the ``TiledBakeService.bake`` kwargs
+# (override ``extent.tile_resolution`` / ``extent.halo_pixels``).
+#
+# Bake directory derivation is EXACTLY the existing bake route's
+# (``_resolve_bake_out_dir`` / TF-21g ``_resolve_tile_bake_dir``):
+# ``bake_id`` (bare basename under the bakes root) > ``out_dir``
+# (strictly under ``GENERATED_CONTENT/terraforge_bakes``) > default
+# ``seed<seed>_points<points>``. Supplying both ``bake_id`` and
+# ``out_dir`` is a typed 400 (ambiguous destination, never guessed).
+# The returned ``bake_id`` is the bake directory name, so the existing
+# tile-serving routes and the walkthrough ``?bake=<id>`` deep-link find
+# the bake unchanged. Caps mirror ``/dag/bake`` exactly (extent pixels
+# <= 4M and tiles <= 64 over the EFFECTIVE tile resolution) via
+# ``_check_bake_caps`` on a shim ``DagBakeRequest``; the points cap is
+# the ``/generate/world`` HTTP cap (10000, typed ``ResolutionCapError``)
+# — deliberately NOT the 800 export cap ``/dag/bake`` inherits, because
+# the composite's generation step is the full-world surface (this is
+# what lets a 900-point generated world bake in one call).
+#
+# Flag: ``TERRAFORGE_TILED_BAKE`` checked at handler entry via the
+# TF-21g ``_require_tiled_bake_enabled`` (off -> 503 before any
+# generation work); the generate step additionally surfaces
+# ``TERRAFORGE_ENABLED`` and the bake step re-checks the bake flag,
+# all typed via ``_http_error``. Failures are never partial success:
+# typed ``TerraForgeError`` subclasses map through ``_http_error``
+# (400 caps/invalid, 503 feature-disabled), non-typed bake exceptions
+# become a structured 503 ``{field: "bake", reason, error_type}``, and
+# a non-``complete`` BakeReport status becomes a structured 503
+# naming the status/reason. Generation knobs are forwarded to
+# ``TerraForgeService.generate_semantic_world`` verbatim (incl.
+# ``sea_level_m`` -> ``sea_level``), so knobs ``bake_from_seed`` cannot
+# honour (sea level, counts, landmass, terrain) work here; the bake
+# windows the normalised world over ``extent`` exactly as
+# ``TiledBakeService.bake(world=...)`` does — pass ``world_size_m``
+# matching the extent span for metre coherence (the ``/dag/bake``
+# test-fixture convention).
+
+
+class GenerateWorldAndBakeRequest(BaseModel):
+    """Route-local request for ``POST /generate/world-and-bake`` (TF-3D-02).
+
+    Generate knobs mirror ``GenerateWorldFullRequest`` field-for-field
+    (contract SSOT in ``terraforge.schemas``); the remaining fields are
+    the ``POST /dag/bake`` transport knobs (``DagBakeRequest`` precedent:
+    router-local model reusing the schemas contract models verbatim).
+    """
+
+    seed: int = 42
+    points: int = 800
+    landmass_type: LandmassType = LandmassType.CONTINENT
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH
+    world_size_m: tuple[float, float] = (16384.0, 16384.0)
+    sea_level_m: float = 0.0
+    states_count: int | None = None
+    cultures_count: int | None = None
+    religions_count: int | None = None
+    burg_count_target: int | None = None
+    trade_routes: bool = True
+    story_markers_count: int | None = None
+    journeys_count: int = 3
+    labels_enabled: bool = True
+    world: SemanticWorld | None = None
+    dag: TerrainDAG | None = None
+    extent: BuildExtent = Field(default_factory=BuildExtent)
+    tile_res: int | None = None
+    halo: int | None = None
+    bake_id: str | None = None
+    out_dir: str | None = None
+    output_node: str | None = None
+    output_port: str | None = None
+
+
+def _default_bridge_dag(seed_label: Any) -> TerrainDAG:
+    """Single-node ``azgaar_bridge`` DAG (the ``/dag/bake`` test shape)."""
+    try:
+        params_seed = int(seed_label)
+    except (TypeError, ValueError):
+        params_seed = 42
+    return TerrainDAG.model_validate(
+        {
+            "nodes": [
+                {
+                    "id": "src",
+                    "device_type": "azgaar_bridge",
+                    "params": {"seed": params_seed},
+                }
+            ],
+            "edges": [],
+        }
+    )
+
+
+def _composite_bake_failed(
+    message: str, *, reason: str, details: dict[str, Any] | None = None
+) -> HTTPException:
+    """Structured 503 for bake failures (mirrors the ``_http_error`` shape)."""
+    merged: dict[str, Any] = {"field": "bake", "reason": reason}
+    if details:
+        merged.update(details)
+    return HTTPException(status_code=503, detail={"error": message, "details": merged})
+
+
+def _resolve_composite_bake_out_dir(
+    request: GenerateWorldAndBakeRequest, *, seed_label: Any, points_label: int
+) -> Path:
+    """Bake out-dir derivation exactly as the existing bake route."""
+    if request.bake_id is not None and request.out_dir is not None:
+        raise InvalidArgumentError(
+            "bake_id and out_dir are mutually exclusive; pass at most one",
+            field="bake_id",
+            details={
+                "bake_id": request.bake_id,
+                "out_dir": request.out_dir,
+                "reason": "both_supplied",
+            },
+        )
+    if request.bake_id is not None:
+        return _resolve_tile_bake_dir(request.bake_id)
+    base = (GENERATED_CONTENT / _BAKE_OUT_SUBDIR).resolve()
+    if request.out_dir is not None:
+        resolved = Path(request.out_dir).expanduser().resolve()
+        if resolved == base or not resolved.is_relative_to(base):
+            raise InvalidArgumentError(
+                "out_dir must resolve under GENERATED_CONTENT/terraforge_bakes",
+                field="out_dir",
+                details={"out_dir": str(resolved), "base": str(base)},
+            )
+        return resolved
+    return base / f"seed{seed_label}_points{points_label}"
+
+
+@router.post("/generate/world-and-bake")
+def generate_world_and_bake(request: GenerateWorldAndBakeRequest) -> dict[str, Any]:
+    """Generate a SemanticWorld and bake it to playable 3D tiles in one call.
+
+    Returns ``{status, seed, points, states_count, burgs_count, bake_id,
+    manifest_relpath, tile_count, completed_count, world_hash, seams_ok,
+    bake_ms}`` where ``bake_ms`` times only the bake call, ``points``
+    is the generated world's actual cell count, and ``bake_id`` /
+    ``manifest_relpath`` address the bake through the existing TF-21g
+    tile-serving routes (``manifest_relpath`` is relative to
+    ``GENERATED_CONTENT``, e.g. ``terraforge_bakes/<bake_id>/manifest.json``).
+    """
+    try:
+        _require_tiled_bake_enabled()
+        if request.world is None and request.points > GENERATE_WORLD_HTTP_POINTS_MAX:
+            raise ResolutionCapError(
+                field="points",
+                requested=request.points,
+                maximum=GENERATE_WORLD_HTTP_POINTS_MAX,
+                what="semantic-world points",
+            )
+        seed_label: Any = (
+            request.world.seed if request.world is not None else request.seed
+        )
+        dag = request.dag or _default_bridge_dag(seed_label)
+        extent_updates: dict[str, Any] = {}
+        if request.tile_res is not None:
+            extent_updates["tile_resolution"] = request.tile_res
+        if request.halo is not None:
+            extent_updates["halo_pixels"] = request.halo
+        effective_extent = (
+            request.extent.model_copy(update=extent_updates)
+            if extent_updates
+            else request.extent
+        )
+        # Exact /dag/bake caps (4M pixels / 64 tiles over the effective
+        # resolution) — checked before any generation work.
+        _check_bake_caps(
+            DagBakeRequest(
+                seed=request.seed,
+                points=request.points,
+                dag=dag,
+                extent=effective_extent,
+            )
+        )
+        world_points_label = (
+            len(request.world.cells) if request.world is not None else request.points
+        )
+        out_dir = _resolve_composite_bake_out_dir(
+            request, seed_label=seed_label, points_label=world_points_label
+        )
+        if request.world is not None:
+            world = request.world
+        else:
+            world = _service().generate_semantic_world(
+                seed=request.seed,
+                points=request.points,
+                landmass_type=request.landmass_type,
+                terrain_character=request.terrain_character,
+                world_size_m=request.world_size_m,
+                sea_level=request.sea_level_m,
+                states_count=request.states_count,
+                cultures_count=request.cultures_count,
+                religions_count=request.religions_count,
+                burg_count_target=request.burg_count_target,
+                trade_routes=request.trade_routes,
+                story_markers_count=request.story_markers_count,
+                journeys_count=request.journeys_count,
+                labels_enabled=request.labels_enabled,
+            )
+        started = time.perf_counter()
+        try:
+            report = _bake_service().bake(
+                dag,
+                extent=effective_extent,
+                out_dir=out_dir,
+                world=world,
+                seed=seed_label,
+                tile_res=request.tile_res,
+                halo=request.halo,
+                output_node=request.output_node,
+                output_port=request.output_port,
+            )
+        except TerraForgeError:
+            raise
+        except Exception as exc:
+            raise _composite_bake_failed(
+                f"tiled bake failed for seed {seed_label!r}: {exc}",
+                reason="bake_exception",
+                details={"error_type": type(exc).__name__},
+            ) from exc
+        bake_ms = (time.perf_counter() - started) * 1000.0
+        report_dict: dict[str, Any] = (
+            report.to_dict() if hasattr(report, "to_dict") else dict(report)  # type: ignore[arg-type]
+        )
+        bake_status = report_dict.get("status")
+        if bake_status != "complete":
+            raise _composite_bake_failed(
+                f"tiled bake for seed {seed_label!r} did not complete "
+                f"(status={bake_status!r})",
+                reason=str(bake_status),
+                details={
+                    "bake_id": out_dir.name,
+                    "tile_count": report_dict.get("tile_count"),
+                    "completed_count": report_dict.get("completed_count"),
+                },
+            )
+        bake_id = out_dir.name
+        try:
+            manifest_relpath = (
+                (out_dir.resolve() / _TILE_MANIFEST_FILENAME)
+                .relative_to((GENERATED_CONTENT).resolve())
+                .as_posix()
+            )
+        except ValueError:
+            manifest_relpath = f"{_BAKE_OUT_SUBDIR}/{bake_id}/{_TILE_MANIFEST_FILENAME}"
+        logger.info(
+            "terraforge.generate_world_and_bake.completed seed=%s points=%s "
+            "bake_id=%s tiles=%s bake_ms=%.1f",
+            seed_label,
+            len(world.cells),
+            bake_id,
+            report_dict.get("tile_count"),
+            bake_ms,
+        )
+        return {
+            "status": "ok",
+            "seed": str(world.seed),
+            "points": len(world.cells),
+            "states_count": len(world.states),
+            "burgs_count": len(world.burgs),
+            "bake_id": bake_id,
+            "manifest_relpath": manifest_relpath,
+            "tile_count": report_dict.get("tile_count"),
+            "completed_count": report_dict.get("completed_count"),
+            "world_hash": report_dict.get("world_hash"),
+            "seams_ok": report_dict.get("seams_ok"),
+            "bake_ms": bake_ms,
+        }
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
