@@ -42,6 +42,25 @@ NODE_TITLES = {
 }
 
 
+def _build_approved_action(decision: Dict[str, Any]) -> Dict[str, Any]:
+    """Build the ``approved_actions`` entry persisted for a HITL decision.
+
+    Carries ``choice_id`` through when the UI decision payload provides one
+    (e.g. the user picked among proposed choices); omitted when absent so
+    existing approved/modify flows are unchanged.
+    """
+    approved: Dict[str, Any] = {
+        "tool": decision.get("tool"),
+        "tool_input": decision.get("tool_input") or {},
+        "approved_at": datetime.now().isoformat(),
+        "request_id": decision.get("request_id", ""),
+    }
+    choice_id = decision.get("choice_id")
+    if choice_id is not None:
+        approved["choice_id"] = choice_id
+    return approved
+
+
 async def stream_agent_generator(
     message: str,
     session_id: str,
@@ -190,12 +209,7 @@ async def stream_agent_generator(
                         request_id, "Agent runtime resumed after human decision"
                     )
                 # Inject approval into high-level state so execute_tool_node sees it
-                approved = {
-                    "tool": decision.get("tool"),
-                    "tool_input": tool_input,
-                    "approved_at": datetime.now().isoformat(),
-                    "request_id": request_id,
-                }
+                approved = _build_approved_action(decision)
                 # We need to update the state BEFORE streaming
                 agent.graph.update_state(
                     {"configurable": {"thread_id": session_id}},
