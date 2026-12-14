@@ -113,6 +113,13 @@ from common_lib.modules.game_engine.terraforge.schemas import (
 from common_lib.modules.game_engine.terraforge.projects_store import (
     ProjectNotFoundError,
 )
+from common_lib.modules.game_engine.terraforge.runtime.service_api import (
+    BuildGraphRequest,
+    GenerationGraphMechanicsService,
+    PartialRegenerationPlanRequest,
+    RequestPartialRegenerationRequest,
+    SetStageLockRequest,
+)
 from common_lib.modules.game_engine.terraforge.service import TerraForgeService
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.tiled_bake import TiledBakeService
@@ -1234,6 +1241,95 @@ def dag_bake(request: DagBakeRequest) -> dict[str, Any]:
             output_port=request.output_port,
         )
         return report.to_dict()
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-44 generation-graph mechanics (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Stateless like the exports: every handler rebuilds the graph from the
+# supplied stage dicts via ONE ``GenerationGraphMechanicsService``
+# method, instantiated per call through ``_generation_graph_service``
+# (the ``_service`` / ``_genai_service`` / ``_bake_service`` precedent in
+# this file — the service holds no state between calls). Request shapes
+# are the ``runtime.service_api`` models verbatim (rule 15); responses
+# are the service dicts unchanged. Flag gate
+# (``GAME_MECHANICS_GENERATION_GRAPH_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error``; invalid stages /
+# unknown stage ids -> typed ``InvalidArgumentError`` -> 400 via
+# ``_http_error``. Persist the returned ``stages`` / ``locks`` and pass
+# them back for the next call.
+
+
+def _generation_graph_service() -> GenerationGraphMechanicsService:
+    return GenerationGraphMechanicsService()
+
+
+@router.post("/generation-graph/build")
+def generation_graph_build(request: BuildGraphRequest) -> dict[str, Any]:
+    """Build and validate a generation graph from stage dicts."""
+    try:
+        return _generation_graph_service().build_graph(
+            request.stages,
+            world=request.world,
+            locks=request.locks,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/generation-graph/partial-plan")
+def generation_graph_partial_plan(
+    request: PartialRegenerationPlanRequest,
+) -> dict[str, Any]:
+    """Downstream-only rerun plan for ``changed_stage_ids`` (no execution)."""
+    try:
+        return _generation_graph_service().partial_regeneration_plan(
+            request.stages,
+            request.changed_stage_ids,
+            world=request.world,
+            locks=request.locks,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/generation-graph/request-regen")
+def generation_graph_request_regen(
+    request: RequestPartialRegenerationRequest,
+) -> dict[str, Any]:
+    """Re-seed one stage (``node_id`` / ``seed``) and plan its rerun set."""
+    try:
+        return _generation_graph_service().request_partial_regeneration(
+            request.stages,
+            node_id=request.node_id,
+            seed=request.seed,
+            world=request.world,
+            locks=request.locks,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/generation-graph/set-lock")
+def generation_graph_set_lock(request: SetStageLockRequest) -> dict[str, Any]:
+    """Lock or unlock one stage's authored output (§22.5)."""
+    try:
+        return _generation_graph_service().set_stage_lock(
+            request.stages,
+            stage_id=request.stage_id,
+            locked=request.locked,
+            override_hash=request.override_hash,
+            world=request.world,
+            locks=request.locks,
+            tenant_id=request.tenant_id,
+        )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
