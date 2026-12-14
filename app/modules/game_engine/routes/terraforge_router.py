@@ -23,10 +23,12 @@ and ``GET /catalogues`` (static tables assembled from the pure
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse, Response
+from pydantic import BaseModel, Field
 
 from common_lib.modules.game_engine.exceptions import (
     DAGError,
@@ -57,6 +59,7 @@ from common_lib.modules.game_engine.terraforge.assets.prefab_jobs import (
 from common_lib.modules.game_engine.terraforge.genai_layout import GenAILayoutService
 from common_lib.modules.game_engine.terraforge.schemas import (
     BiomeCatalogEntry,
+    BuildExtent,
     CataloguesResponse,
     DagRunRequest,
     DagRunResponse,
@@ -102,6 +105,7 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     SemanticWorld,
     TemplateCatalogRow,
     TerrainCharacter,
+    TerrainDAG,
     ValidationReport,
     ValidationRequest,
     WORLD_POINTS_HTTP_MAX,
@@ -110,6 +114,8 @@ from common_lib.modules.game_engine.terraforge.projects_store import (
     ProjectNotFoundError,
 )
 from common_lib.modules.game_engine.terraforge.service import TerraForgeService
+from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
+from common_lib.modules.game_engine.terraforge.tiled_bake import TiledBakeService
 from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
     BIOME_COLORS,
     BURG_ICONS,
@@ -119,6 +125,7 @@ from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
     template_catalog,
 )
 from common_lib.modules.game_engine.terraforge.two_d.biomes import biome_dict
+from common_lib.paths import GENERATED_CONTENT
 
 logger = logging.getLogger(__name__)
 
@@ -1096,6 +1103,137 @@ def delete_project(project_id: str) -> Response:
     try:
         _service().delete_project(project_id)
         return Response(status_code=204)
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# INT-3c tiled DAG bake (synchronous; jobs wiring deferred)
+# ----------------------------------------------------------------------
+#
+# POST /dag/bake runs the halo-padded tiled bake synchronously in the
+# request (the ``terraforge.tiled_bake`` core-jobs submission path in
+# ``TiledBakeService.submit_to_jobs`` is NOT wired here — a later slice
+# can queue the same call). The world is generated from ``seed`` /
+# ``points`` via ``TiledBakeService.bake_from_seed`` (the same
+# ``two_d.pipeline.build_semantic_world`` builder the service's
+# ``generate_semantic_world`` exports use), keeping the route
+# stateless like the exports: ``points`` <= 800 typed 400 via
+# ``_check_export_points``; total extent pixels (width x height from
+# ``extent_pixels``) <= 4M and tile count <= 64, both typed 400
+# (``InvalidArgumentError``) — caps are checked before the service
+# call, never silently truncated. The ``TERRAFORGE_TILED_BAKE`` flag
+# gate lives in the service (typed ``FeatureDisabledError`` -> 503
+# via ``_http_error``).
+#
+# ``out_dir`` is optional: omitted, the bake lands in the
+# service-owned default ``GENERATED_CONTENT/terraforge_bakes/
+# seed<seed>_points<points>`` (resumable — a repeat call with the same
+# dag/extent resumes/skips completed tiles per the bake manifest
+# semantics). A caller-supplied ``out_dir`` must resolve strictly
+# under ``GENERATED_CONTENT/terraforge_bakes`` (path traversal ->
+# typed 400); tests monkeypatch this module's ``GENERATED_CONTENT``
+# global to a tmp root. Tile size / halo come from the extent's
+# ``tile_resolution`` / ``halo_pixels`` fields.
+
+_BAKE_MAX_EXTENT_PIXELS = 4_000_000
+_BAKE_MAX_TILES = 64
+_BAKE_OUT_SUBDIR = "terraforge_bakes"
+
+
+class DagBakeRequest(BaseModel):
+    """Route-local request for ``POST /dag/bake`` (INT-3c).
+
+    ``dag`` / ``extent`` reuse the ``terraforge.schemas`` contract
+    models (rule 15); the remaining fields are transport-only.
+    """
+
+    seed: int = 42
+    points: int = 800
+    dag: TerrainDAG
+    extent: BuildExtent = Field(default_factory=BuildExtent)
+    out_dir: str | None = None
+    output_node: str | None = None
+    output_port: str | None = None
+
+
+def _bake_service() -> TiledBakeService:
+    return TiledBakeService()
+
+
+def _resolve_bake_out_dir(request: DagBakeRequest) -> Path:
+    base = (GENERATED_CONTENT / _BAKE_OUT_SUBDIR).resolve()
+    if request.out_dir is None:
+        return base / f"seed{request.seed}_points{request.points}"
+    resolved = Path(request.out_dir).expanduser().resolve()
+    if resolved == base or not resolved.is_relative_to(base):
+        raise InvalidArgumentError(
+            "out_dir must resolve under GENERATED_CONTENT/terraforge_bakes",
+            field="out_dir",
+            details={"out_dir": str(resolved), "base": str(base)},
+        )
+    return resolved
+
+
+def _check_bake_caps(request: DagBakeRequest) -> None:
+    width_px, height_px = extent_pixels(request.extent)
+    total_pixels = width_px * height_px
+    if total_pixels > _BAKE_MAX_EXTENT_PIXELS:
+        raise InvalidArgumentError(
+            f"tiled bake extent is {total_pixels} pixels "
+            f"({width_px}x{height_px}), exceeding the maximum of "
+            f"{_BAKE_MAX_EXTENT_PIXELS} for this phase",
+            field="extent",
+            details={
+                "requested": total_pixels,
+                "maximum": _BAKE_MAX_EXTENT_PIXELS,
+                "width_px": width_px,
+                "height_px": height_px,
+            },
+        )
+    tile_res = int(request.extent.tile_resolution)
+    tile_count = -(-width_px // tile_res) * -(-height_px // tile_res)
+    if tile_count > _BAKE_MAX_TILES:
+        raise InvalidArgumentError(
+            f"tiled bake extent plans {tile_count} tiles at "
+            f"tile_resolution={tile_res}, exceeding the maximum of "
+            f"{_BAKE_MAX_TILES} for this phase",
+            field="tile_resolution",
+            details={
+                "requested": tile_count,
+                "maximum": _BAKE_MAX_TILES,
+                "width_px": width_px,
+                "height_px": height_px,
+                "tile_resolution": tile_res,
+            },
+        )
+
+
+@router.post("/dag/bake")
+def dag_bake(request: DagBakeRequest) -> dict[str, Any]:
+    """Synchronously bake a terrain DAG over a build extent (tiled).
+
+    Seed-based and stateless (fresh world per request, points <= 800;
+    extent pixels <= 4M; tiles <= 64). Returns the ``BakeReport`` dict
+    (``status``/``tiles``/``seams``/``world_hash``/``manifest_path``/
+    ...); tiles + ``manifest.json`` are written under ``out_dir``
+    (default ``GENERATED_CONTENT/terraforge_bakes/seed<seed>_points
+    <points>``). Flag-off (``TERRAFORGE_TILED_BAKE``) -> 503 via
+    ``_http_error``; invalid dag -> 400 typed from the bake service.
+    """
+    try:
+        _check_export_points(request.points)
+        _check_bake_caps(request)
+        report = _bake_service().bake_from_seed(
+            request.dag,
+            extent=request.extent,
+            out_dir=_resolve_bake_out_dir(request),
+            seed=request.seed,
+            points=request.points,
+            output_node=request.output_node,
+            output_port=request.output_port,
+        )
+        return report.to_dict()
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 

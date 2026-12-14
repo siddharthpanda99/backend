@@ -43,7 +43,7 @@ def test_devices_entries_gain_specs_additively(client):
     resp = client.get(f"{BASE}/devices")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["count"] == 21 == len(body["devices"])
+    assert body["count"] == 25 == len(body["devices"])
     by_type = {d["device_type"]: d for d in body["devices"]}
     # Old fields preserved for existing UI consumers.
     assert by_type["hydraulic_erosion"]["primary_port"] == "height"

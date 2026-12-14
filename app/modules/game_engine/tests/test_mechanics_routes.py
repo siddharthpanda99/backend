@@ -1,0 +1,121 @@
+"""Mechanics thin-route tests (INT-3c): minimal app, real service paths.
+
+Builds a local app mounting ONLY the mechanics router at
+``/api/v1/game-engine/mechanics`` (the shared conftest mounts the
+terraforge router; this module shadows the ``app``/``client`` fixtures
+locally — no conftest edit, the customization-test pattern). Flag-on
+comes from the conftest autouse fixture (``GAME_ENGINE_ENABLED=1``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Generator
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+BASE = "/api/v1/game-engine/mechanics"
+
+
+@pytest.fixture()
+def app() -> FastAPI:
+    from app.modules.game_engine.routes.mechanics_router import router
+
+    application = FastAPI()
+    application.include_router(router, prefix=BASE)
+    return application
+
+
+@pytest.fixture()
+def client(app: FastAPI) -> Generator[TestClient, None, None]:
+    with TestClient(app) as c:
+        yield c
+
+
+def test_all_mechanics_routes_registered_post(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import router
+
+    post_routes = [r for r in router.routes if "POST" in (r.methods or set())]
+    # 109 = one POST per service_api method across 26 modules + the
+    # terraforge networks service (time ephemeris alias omitted).
+    assert len(post_routes) == 109
+    assert len(router.routes) == 109
+
+
+def test_rpg_compute_stats_200_shape(client):
+    resp = client.post(
+        f"{BASE}/rpg/compute-stats",
+        json={
+            "base_attrs": {"str": 18.0},
+            "modifiers": [
+                {
+                    "target_stat": "str",
+                    "kind": "flat",
+                    "value": 2.0,
+                    "source_id": "gear",
+                }
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["stats"]["str"] == pytest.approx(20.0)
+    assert body["modifier_count"] == 1
+
+
+def test_stealth_sample_perception_200_shape(client):
+    resp = client.post(
+        f"{BASE}/stealth/sample-perception",
+        json={
+            "observer": {"id": "g1", "pos": [0.0, 0.0, 0.0], "facing_yaw_deg": 0.0},
+            "targets": [{"id": "p1", "pos": [10.0, 0.0, 0.0]}],
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    vision = [s for s in body["stimuli"] if s["sense"] == "vision"]
+    assert vision and vision[0]["strength"] > 0.0
+
+
+def test_nemesis_generate_200_deterministic(client):
+    payload = {"seed": 42, "tier": "captain", "archetype": "warrior"}
+    first = client.post(f"{BASE}/nemesis/generate-nemesis", json=payload)
+    second = client.post(f"{BASE}/nemesis/generate-nemesis", json=payload)
+    assert first.status_code == 200 and second.status_code == 200
+    assert first.json()["nemesis"] == second.json()["nemesis"]  # seeded determinism
+    assert first.json()["nemesis"]["id"]
+
+
+def test_loot_list_builtin_tables_200_empty_body(client):
+    resp = client.post(f"{BASE}/loot/list-builtin-tables", json={})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "loot.wolf_pack" in body["table_ids"]
+
+
+def test_spend_skill_points_missing_tree_400_typed(client):
+    resp = client.post(
+        f"{BASE}/rpg/spend-skill-points",
+        json={"state": {"points": 1, "ranks": {}}, "node_ids": ["power"]},
+    )
+    assert resp.status_code == 400
+    detail = resp.json()["detail"]
+    assert "tree" in detail["details"]["field"]
+
+
+def test_flag_off_503(client, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/rpg/compute-stats",
+        json={"base_attrs": {"str": 10.0}},
+    )
+    assert resp.status_code == 503
+    assert "disabled" in resp.json()["detail"]["error"].lower()
+
+
+def test_unknown_module_path_404(client):
+    resp = client.post(f"{BASE}/nope/nope", json={})
+    assert resp.status_code == 404

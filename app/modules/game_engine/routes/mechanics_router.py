@@ -1,0 +1,516 @@
+"""Game Engine Mechanics Routes — thin HTTP transport (rule 07).
+
+INT-3c: one ``POST`` endpoint per public ``service_api`` method of the
+mechanics modules (plus the terraforge ``networks`` service), mounted
+at prefix ``/game-engine/mechanics`` by ``ROUTER_DEFINITIONS``
+(effective path ``/api/v1/game-engine/mechanics``), feature flag
+``GAME_ENGINE_ENABLED``.
+
+Registration is data-driven: ``_ROUTE_TABLE`` rows are
+``(segment, method_name, service_class, request_model)`` and the loop
+at the bottom builds one thin generated handler per row
+(``POST /<segment>/<method-kebab>``: parse the service-layer request
+model -> one service call with ``request.model_dump()`` -> return the
+service dict directly). Request models are imported verbatim from each
+``service_api`` module (rule 15 contract SSOT); responses are the
+services' plain serialisable dicts. The router adds no business logic
+and no new caps — service-level caps raise the typed errors below.
+
+Error mapping at this boundary (rule 10, local copy of the
+``terraforge_router`` ``_http_error`` pattern):
+``FeatureDisabledError`` -> 503; ``InvalidArgumentError`` -> 400 with
+``{"error", "details"}``; any other ``GameEngineError`` -> 500. All
+mechanics ``service_api`` failures are one of those typed errors
+(verified: every module raises only ``FeatureDisabledError`` /
+``InvalidArgumentError`` via its ``_translate`` helper), so anything
+else propagates to the framework's default 500. The
+``GAME_ENGINE_ENABLED`` gate itself lives in every service method
+(rule 13, checked at the service entry point).
+
+Signature deviations found while binding (documented, no service
+edits — out of scope for this router):
+
+- ``time``: ``EphemerisRequest`` binds the canonical
+  ``ephemeris_at`` method; the ``ephemeris`` alias method is not given
+  a second route (same signature, same behaviour).
+- ``economy``: one ``VendorTradeRequest`` model serves both
+  ``vendor_buy`` and ``vendor_sell`` (identical field sets), exposed
+  as ``vendor-buy`` / ``vendor-sell``.
+- ``loot``: ``list_builtin_tables`` has no service request model
+  (tenant-only), so a route-local empty-body model
+  (``_ListBuiltinTablesRequest``) binds it.
+- ``quests.EvaluateDialogueRequest`` -> ``evaluate_dialogue_conditions``
+  and ``clothwear.GarmentDamageRequest`` -> ``apply_garment_damage``
+  (request-name/method-name mismatch only; fields match exactly).
+- ``clothwear`` / ``softbody`` / ``sandbox`` services live under
+  ``mechanics/physics/<name>/service_api.py`` but keep the bare module
+  name as their route segment.
+- A few service kwargs are not in their request models and therefore
+  always take the service default over HTTP (e.g. traversal
+  ``slip_per_s``/``grace_s``/``drain_per_s``/``speed_mps``/
+  ``walkable_slope_deg``/``tau_s``, combat ``start_ms``, stealth
+  ``strategy_id``/``route_observer_ids``, magic ``range_m``,
+  creatures ``safety_delta``, softbody ``plane``). Every request-model
+  field, conversely, is accepted by its service method (audited).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, ConfigDict
+
+from common_lib.modules.game_engine.exceptions import (
+    FeatureDisabledError,
+    GameEngineError,
+    InvalidArgumentError,
+)
+from common_lib.modules.game_engine.mechanics.ai_agents.service_api import (
+    AiAgentsMechanicsService,
+    ChooseTargetRequest,
+    CompanionDecideRequest,
+    SteeringStepRequest,
+)
+from common_lib.modules.game_engine.mechanics.animation.service_api import (
+    AnimationMechanicsService,
+    EmoteDecodeRequest,
+    EmoteEncodeRequest,
+    EvaluateGraphRequest,
+    IkSolveRequest,
+    StridePhaseRequest,
+)
+from common_lib.modules.game_engine.mechanics.camera.service_api import (
+    BoomCollideRequest,
+    CameraMechanicsService,
+    ComputeRigPoseRequest,
+    SmoothStepRequest,
+)
+from common_lib.modules.game_engine.mechanics.combat.service_api import (
+    ApplyGoreDamageRequest,
+    CombatMechanicsService,
+    DecodeSequenceRequest,
+    FinishTransitionRequest,
+    ResolveMartialHitRequest,
+    ResolveWeaponHitRequest,
+)
+from common_lib.modules.game_engine.mechanics.cosmetics.service_api import (
+    CatalogueListRequest,
+    CollectionStatusRequest,
+    CosmeticsMechanicsService,
+    PackPriceRequest,
+    ResolveSkinRequest,
+    ValidateDecorationRequest,
+)
+from common_lib.modules.game_engine.mechanics.crafting.service_api import (
+    CookItemRequest,
+    CraftRecipeRequest,
+    CraftingMechanicsService,
+    DiscoverMixRequest,
+    TemperItemRequest,
+)
+from common_lib.modules.game_engine.mechanics.creatures.service_api import (
+    CreaturesMechanicsService,
+    NpcScheduleAtRequest,
+    NpcTickNeedsRequest,
+    SwarmStepRequest,
+    TamingEvaluateRequest,
+    TamingStepRequest,
+)
+from common_lib.modules.game_engine.mechanics.destruction.service_api import (
+    ApplyDeltaRequest,
+    CollapseOrderRequest,
+    DestructionMechanicsService,
+    ValidateDeltaLogRequest,
+)
+from common_lib.modules.game_engine.mechanics.dishonored.service_api import (
+    BlinkResolveRequest,
+    BonecharmEquipRequest,
+    ChaosComputeRequest,
+    DishonoredMechanicsService,
+    GadgetResolveRequest,
+)
+from common_lib.modules.game_engine.mechanics.economy.service_api import (
+    BoardMatchTickRequest,
+    BoardPlaceOrderRequest,
+    CaravanPlanRequest,
+    EconomyMechanicsService,
+    LedgerIdentityRequest,
+    VendorQuoteRequest,
+    VendorTradeRequest,
+)
+from common_lib.modules.game_engine.mechanics.loot.service_api import (
+    ExpectedValueRequest,
+    LootMechanicsService,
+    RegisterTableRequest,
+    ResolveDropsRequest,
+)
+from common_lib.modules.game_engine.mechanics.magic.service_api import (
+    CanCastRequest,
+    ComposeSpellRequest,
+    MagicMechanicsService,
+    PayCastRequest,
+    PortalVelocityTransformRequest,
+    ShieldApplyDamageRequest,
+    ValidateTeleportRequest,
+)
+from common_lib.modules.game_engine.mechanics.mods.service_api import (
+    ModsMechanicsService,
+    ProfileRoundtripRequest,
+    ResolveLoadOrderRequest,
+    SandboxDispatchRequest,
+    ValidateManifestRequest,
+)
+from common_lib.modules.game_engine.mechanics.nemesis.service_api import (
+    ApplyMemoryEventRequest,
+    BrandDominanceRequest,
+    GenerateNemesisRequest,
+    NemesisMechanicsService,
+    TickOffscreenRequest,
+)
+from common_lib.modules.game_engine.mechanics.physics.clothwear.service_api import (
+    ClothwearMechanicsService,
+    GarmentDamageRequest,
+    GarmentStepRequest,
+    RepairQuoteRequest,
+)
+from common_lib.modules.game_engine.mechanics.physics.sandbox.service_api import (
+    DeviceOutputRequest,
+    JointImpulseRequest,
+    SandboxMechanicsService,
+    ValidateBuildRequest,
+)
+from common_lib.modules.game_engine.mechanics.physics.softbody.service_api import (
+    ClothStepRequest,
+    HairStepRequest,
+    JiggleStepRequest,
+    SoftbodyMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.quests.service_api import (
+    EvaluateDialogueRequest,
+    GenerateQuestRequest,
+    PickEncounterRequest,
+    QuestsMechanicsService,
+    RumourTickRequest,
+)
+from common_lib.modules.game_engine.mechanics.rpg.service_api import (
+    ApplyXpRequest,
+    ComputeStatsRequest,
+    RollLootRequest,
+    RpgMechanicsService,
+    SpendSkillPointsRequest,
+    TickStatusesRequest,
+)
+from common_lib.modules.game_engine.mechanics.settlement.service_api import (
+    SettlementMechanicsService,
+    SolveUtilitiesRequest,
+    SupplySharingRequest,
+    TickSimulationRequest,
+    ValidatePlacementRequest,
+)
+from common_lib.modules.game_engine.mechanics.social.service_api import (
+    AggregateFactionRequest,
+    ApplyActionTagRequest,
+    DeriveStateRequest,
+    PriceModifierRequest,
+    SocialMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.stealth.service_api import (
+    SamplePerceptionRequest,
+    StealthMechanicsService,
+    TickAwarenessRequest,
+)
+from common_lib.modules.game_engine.mechanics.time.service_api import (
+    BoundariesBetweenRequest,
+    ClockAdvanceRequest,
+    EphemerisRequest,
+    TimeMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.traversal.service_api import (
+    ClimbStepRequest,
+    GlideStepRequest,
+    StaminaOpRequest,
+    StepSwingRequest,
+    TraversalMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.ui.service_api import (
+    HackingGuessRequest,
+    HudEmitRequest,
+    LockpickAttemptRequest,
+    StackOpsRequest,
+    UiMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.vfx.service_api import (
+    BlastCalcRequest,
+    EmitterStepRequest,
+    FireStepRequest,
+    VfxMechanicsService,
+    WaterDepthColorRequest,
+)
+from common_lib.modules.game_engine.terraforge.networks.service_api import (
+    BuildRoadGraphRequest,
+    DelineateBasinsRequest,
+    NetworksMechanicsService,
+    UnifiedPathRequest,
+    ValidateTravelGraphRequest,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(tags=["GameEngine", "Mechanics"])
+
+
+def _http_error(exc: GameEngineError) -> HTTPException:
+    """Translate typed mechanics errors (rule 10); see module docstring."""
+    detail = {"error": exc.message, "details": exc.details}
+    if isinstance(exc, FeatureDisabledError):
+        return HTTPException(status_code=503, detail=detail)
+    if isinstance(exc, InvalidArgumentError):
+        return HTTPException(status_code=400, detail=detail)
+    return HTTPException(status_code=500, detail=detail)
+
+
+class _ListBuiltinTablesRequest(BaseModel):
+    """Route-local empty-body model for ``loot.list_builtin_tables``.
+
+    The service method takes only ``tenant_id`` and the service_api
+    layer defines no request model for it (see module docstring).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    tenant_id: str | None = None
+
+
+# (segment, method_name, service_class, request_model) — one POST
+# endpoint per row at /<segment>/<method_name with "-" for "_">.
+_ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
+    # rpg
+    ("rpg", "compute_stats", RpgMechanicsService, ComputeStatsRequest),
+    ("rpg", "apply_xp", RpgMechanicsService, ApplyXpRequest),
+    ("rpg", "spend_skill_points", RpgMechanicsService, SpendSkillPointsRequest),
+    ("rpg", "tick_statuses", RpgMechanicsService, TickStatusesRequest),
+    ("rpg", "roll_loot", RpgMechanicsService, RollLootRequest),
+    # traversal
+    ("traversal", "step_swing", TraversalMechanicsService, StepSwingRequest),
+    ("traversal", "stamina_op", TraversalMechanicsService, StaminaOpRequest),
+    ("traversal", "climb_step", TraversalMechanicsService, ClimbStepRequest),
+    ("traversal", "glide_step", TraversalMechanicsService, GlideStepRequest),
+    # combat
+    ("combat", "resolve_weapon_hit", CombatMechanicsService, ResolveWeaponHitRequest),
+    ("combat", "resolve_martial_hit", CombatMechanicsService, ResolveMartialHitRequest),
+    ("combat", "decode_sequence", CombatMechanicsService, DecodeSequenceRequest),
+    ("combat", "finish_transition", CombatMechanicsService, FinishTransitionRequest),
+    ("combat", "apply_gore_damage", CombatMechanicsService, ApplyGoreDamageRequest),
+    # stealth
+    ("stealth", "sample_perception", StealthMechanicsService, SamplePerceptionRequest),
+    ("stealth", "tick_awareness", StealthMechanicsService, TickAwarenessRequest),
+    # ai_agents
+    ("ai_agents", "choose_target", AiAgentsMechanicsService, ChooseTargetRequest),
+    ("ai_agents", "companion_decide", AiAgentsMechanicsService, CompanionDecideRequest),
+    ("ai_agents", "steering_step", AiAgentsMechanicsService, SteeringStepRequest),
+    # social
+    ("social", "apply_action_tag", SocialMechanicsService, ApplyActionTagRequest),
+    ("social", "derive_state", SocialMechanicsService, DeriveStateRequest),
+    ("social", "aggregate_faction", SocialMechanicsService, AggregateFactionRequest),
+    ("social", "price_modifier", SocialMechanicsService, PriceModifierRequest),
+    # settlement
+    (
+        "settlement",
+        "validate_placement",
+        SettlementMechanicsService,
+        ValidatePlacementRequest,
+    ),
+    (
+        "settlement",
+        "solve_utilities",
+        SettlementMechanicsService,
+        SolveUtilitiesRequest,
+    ),
+    (
+        "settlement",
+        "tick_simulation",
+        SettlementMechanicsService,
+        TickSimulationRequest,
+    ),
+    ("settlement", "supply_sharing", SettlementMechanicsService, SupplySharingRequest),
+    # magic
+    ("magic", "can_cast", MagicMechanicsService, CanCastRequest),
+    ("magic", "pay_cast", MagicMechanicsService, PayCastRequest),
+    ("magic", "compose_spell", MagicMechanicsService, ComposeSpellRequest),
+    ("magic", "validate_teleport", MagicMechanicsService, ValidateTeleportRequest),
+    (
+        "magic",
+        "portal_velocity_transform",
+        MagicMechanicsService,
+        PortalVelocityTransformRequest,
+    ),
+    ("magic", "shield_apply_damage", MagicMechanicsService, ShieldApplyDamageRequest),
+    # camera
+    ("camera", "compute_rig_pose", CameraMechanicsService, ComputeRigPoseRequest),
+    ("camera", "smooth_step", CameraMechanicsService, SmoothStepRequest),
+    ("camera", "boom_collide", CameraMechanicsService, BoomCollideRequest),
+    # animation
+    ("animation", "evaluate_graph", AnimationMechanicsService, EvaluateGraphRequest),
+    ("animation", "stride_phase", AnimationMechanicsService, StridePhaseRequest),
+    ("animation", "ik_solve", AnimationMechanicsService, IkSolveRequest),
+    ("animation", "emote_encode", AnimationMechanicsService, EmoteEncodeRequest),
+    ("animation", "emote_decode", AnimationMechanicsService, EmoteDecodeRequest),
+    # creatures
+    ("creatures", "taming_evaluate", CreaturesMechanicsService, TamingEvaluateRequest),
+    ("creatures", "taming_step", CreaturesMechanicsService, TamingStepRequest),
+    ("creatures", "npc_schedule_at", CreaturesMechanicsService, NpcScheduleAtRequest),
+    ("creatures", "npc_tick_needs", CreaturesMechanicsService, NpcTickNeedsRequest),
+    ("creatures", "swarm_step", CreaturesMechanicsService, SwarmStepRequest),
+    # time (ephemeris alias omitted — see module docstring)
+    ("time", "clock_advance", TimeMechanicsService, ClockAdvanceRequest),
+    ("time", "ephemeris_at", TimeMechanicsService, EphemerisRequest),
+    ("time", "boundaries_between", TimeMechanicsService, BoundariesBetweenRequest),
+    # mods
+    ("mods", "validate_manifest", ModsMechanicsService, ValidateManifestRequest),
+    ("mods", "resolve_load_order", ModsMechanicsService, ResolveLoadOrderRequest),
+    ("mods", "profile_roundtrip", ModsMechanicsService, ProfileRoundtripRequest),
+    ("mods", "sandbox_dispatch", ModsMechanicsService, SandboxDispatchRequest),
+    # nemesis
+    ("nemesis", "generate_nemesis", NemesisMechanicsService, GenerateNemesisRequest),
+    ("nemesis", "apply_memory_event", NemesisMechanicsService, ApplyMemoryEventRequest),
+    ("nemesis", "brand_dominance", NemesisMechanicsService, BrandDominanceRequest),
+    ("nemesis", "tick_offscreen", NemesisMechanicsService, TickOffscreenRequest),
+    # quests
+    ("quests", "pick_encounter", QuestsMechanicsService, PickEncounterRequest),
+    ("quests", "generate_quest", QuestsMechanicsService, GenerateQuestRequest),
+    (
+        "quests",
+        "evaluate_dialogue_conditions",
+        QuestsMechanicsService,
+        EvaluateDialogueRequest,
+    ),
+    ("quests", "rumour_tick", QuestsMechanicsService, RumourTickRequest),
+    # loot
+    ("loot", "resolve_drops", LootMechanicsService, ResolveDropsRequest),
+    ("loot", "expected_value", LootMechanicsService, ExpectedValueRequest),
+    ("loot", "register_table", LootMechanicsService, RegisterTableRequest),
+    ("loot", "list_builtin_tables", LootMechanicsService, _ListBuiltinTablesRequest),
+    # economy (VendorTradeRequest shared by vendor_buy/vendor_sell)
+    ("economy", "vendor_quote", EconomyMechanicsService, VendorQuoteRequest),
+    ("economy", "vendor_buy", EconomyMechanicsService, VendorTradeRequest),
+    ("economy", "vendor_sell", EconomyMechanicsService, VendorTradeRequest),
+    ("economy", "board_place_order", EconomyMechanicsService, BoardPlaceOrderRequest),
+    ("economy", "board_match_tick", EconomyMechanicsService, BoardMatchTickRequest),
+    ("economy", "caravan_plan", EconomyMechanicsService, CaravanPlanRequest),
+    ("economy", "ledger_identity", EconomyMechanicsService, LedgerIdentityRequest),
+    # cosmetics
+    ("cosmetics", "catalogue_list", CosmeticsMechanicsService, CatalogueListRequest),
+    ("cosmetics", "resolve_skin", CosmeticsMechanicsService, ResolveSkinRequest),
+    (
+        "cosmetics",
+        "validate_decoration",
+        CosmeticsMechanicsService,
+        ValidateDecorationRequest,
+    ),
+    ("cosmetics", "pack_price", CosmeticsMechanicsService, PackPriceRequest),
+    (
+        "cosmetics",
+        "collection_status",
+        CosmeticsMechanicsService,
+        CollectionStatusRequest,
+    ),
+    # vfx
+    ("vfx", "emitter_step", VfxMechanicsService, EmitterStepRequest),
+    ("vfx", "blast_calc", VfxMechanicsService, BlastCalcRequest),
+    ("vfx", "fire_step", VfxMechanicsService, FireStepRequest),
+    ("vfx", "water_depth_color", VfxMechanicsService, WaterDepthColorRequest),
+    # destruction
+    ("destruction", "apply_delta", DestructionMechanicsService, ApplyDeltaRequest),
+    (
+        "destruction",
+        "validate_delta_log",
+        DestructionMechanicsService,
+        ValidateDeltaLogRequest,
+    ),
+    (
+        "destruction",
+        "collapse_order",
+        DestructionMechanicsService,
+        CollapseOrderRequest,
+    ),
+    # clothwear (mechanics/physics/clothwear — bare segment, see docstring)
+    ("clothwear", "garment_step", ClothwearMechanicsService, GarmentStepRequest),
+    (
+        "clothwear",
+        "apply_garment_damage",
+        ClothwearMechanicsService,
+        GarmentDamageRequest,
+    ),
+    ("clothwear", "repair_quote", ClothwearMechanicsService, RepairQuoteRequest),
+    # softbody (mechanics/physics/softbody)
+    ("softbody", "hair_step", SoftbodyMechanicsService, HairStepRequest),
+    ("softbody", "cloth_step", SoftbodyMechanicsService, ClothStepRequest),
+    ("softbody", "jiggle_step", SoftbodyMechanicsService, JiggleStepRequest),
+    # sandbox (mechanics/physics/sandbox)
+    ("sandbox", "validate_build", SandboxMechanicsService, ValidateBuildRequest),
+    ("sandbox", "joint_impulse", SandboxMechanicsService, JointImpulseRequest),
+    ("sandbox", "device_output", SandboxMechanicsService, DeviceOutputRequest),
+    # ui
+    ("ui", "stack_ops", UiMechanicsService, StackOpsRequest),
+    ("ui", "lockpick_attempt", UiMechanicsService, LockpickAttemptRequest),
+    ("ui", "hacking_guess", UiMechanicsService, HackingGuessRequest),
+    ("ui", "hud_emit", UiMechanicsService, HudEmitRequest),
+    # crafting
+    ("crafting", "craft_recipe", CraftingMechanicsService, CraftRecipeRequest),
+    ("crafting", "discover_mix", CraftingMechanicsService, DiscoverMixRequest),
+    ("crafting", "cook_item", CraftingMechanicsService, CookItemRequest),
+    ("crafting", "temper_item", CraftingMechanicsService, TemperItemRequest),
+    # dishonored
+    ("dishonored", "blink_resolve", DishonoredMechanicsService, BlinkResolveRequest),
+    ("dishonored", "chaos_compute", DishonoredMechanicsService, ChaosComputeRequest),
+    ("dishonored", "gadget_resolve", DishonoredMechanicsService, GadgetResolveRequest),
+    (
+        "dishonored",
+        "bonecharm_equip",
+        DishonoredMechanicsService,
+        BonecharmEquipRequest,
+    ),
+    # terraforge networks service
+    ("networks", "delineate_basins", NetworksMechanicsService, DelineateBasinsRequest),
+    ("networks", "build_road_graph", NetworksMechanicsService, BuildRoadGraphRequest),
+    (
+        "networks",
+        "validate_travel_graph",
+        NetworksMechanicsService,
+        ValidateTravelGraphRequest,
+    ),
+    ("networks", "unified_path", NetworksMechanicsService, UnifiedPathRequest),
+)
+
+
+def _make_handler(
+    service_class: type,
+    method_name: str,
+    request_model: type[BaseModel],
+    endpoint_name: str,
+) -> Any:
+    """Build one thin endpoint: parse -> one service call -> dict out."""
+
+    def handler(request: Any) -> dict[str, Any]:
+        try:
+            return getattr(service_class(), method_name)(**request.model_dump())
+        except GameEngineError as exc:
+            raise _http_error(exc) from exc
+
+    handler.__name__ = endpoint_name
+    handler.__qualname__ = endpoint_name
+    # FastAPI resolves the body model from __annotations__; the real
+    # annotation is the per-row service-layer request model.
+    handler.__annotations__ = {"request": request_model, "return": dict[str, Any]}
+    return handler
+
+
+for _segment, _method_name, _service_class, _request_model in _ROUTE_TABLE:
+    _endpoint_name = f"{_segment}_{_method_name}"
+    router.post(f"/{_segment}/{_method_name.replace('_', '-')}")(
+        _make_handler(_service_class, _method_name, _request_model, _endpoint_name)
+    )
+
+__all__ = ["router"]
