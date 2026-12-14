@@ -16,6 +16,7 @@ Endpoints:
 """
 
 import asyncio
+import dataclasses
 import json
 import logging
 import time
@@ -87,6 +88,31 @@ def _get_runner():
     return get_dynamic_runner()
 
 
+def _node_sse_events_enabled() -> bool:
+    """Wave 2 gate (default OFF): emit stored per-node events in job mode."""
+    from common_lib.modules.workflows.feature_flags import (
+        is_workflow_node_sse_events_enabled,
+    )
+
+    return is_workflow_node_sse_events_enabled()
+
+
+def _dry_run_validation_enabled() -> bool:
+    """Wave 2 gate (default OFF): additive dry-run validate fields."""
+    from common_lib.modules.workflows.feature_flags import (
+        is_workflow_dry_run_validation_enabled,
+    )
+
+    return is_workflow_dry_run_validation_enabled()
+
+
+def _node_events_since(result: Any, cursor: int):
+    """Thin delegate to the shared envelope cursor helper (common_lib)."""
+    from common_lib.modules.workflows.node_events import node_events_since
+
+    return node_events_since(result, cursor)
+
+
 def _submit_dynamic_run(
     workflow: Any | None,
     config: Any | None,
@@ -136,9 +162,17 @@ def _job_status_payload(record: JobRecord) -> Dict[str, Any]:
 
 
 async def _poll_job_sse(job_id: str, timeout: int) -> AsyncGenerator[str, None]:
-    """Yield SSE progress events backed by job progress until terminal."""
+    """Yield SSE progress events backed by job progress until terminal.
+
+    Wave 2 (flag ``WORKFLOW_NODE_SSE_EVENTS``, default OFF): when on, the
+    stored per-node envelope events (``result["node_events"]`` written by
+    the job executor) are emitted by cursor — no duplicates across polls,
+    always before the terminal event. Legacy ``progress{percent}`` and
+    terminal events are emitted exactly as before either way.
+    """
     deadline: float = time.time() + float(timeout) + 30.0
     last_progress: float = -1.0
+    node_cursor: int = 0
     yield f"data: {json.dumps({'event_type': 'workflow.started', 'job_id': job_id})}\n\n"
     while True:
         record: JobRecord | None = get_job_service().get(job_id)
@@ -148,6 +182,14 @@ async def _poll_job_sse(job_id: str, timeout: int) -> AsyncGenerator[str, None]:
         if record.progress != last_progress:
             last_progress = record.progress
             yield f"data: {json.dumps({'event_type': 'progress', 'job_id': job_id, 'percent': record.progress, 'status': record.status})}\n\n"
+        if _node_sse_events_enabled():
+            result_snapshot = _read_job_result(job_id)
+            if result_snapshot is not None:
+                fresh_events, node_cursor = _node_events_since(
+                    result_snapshot, node_cursor
+                )
+                for node_event in fresh_events:
+                    yield f"data: {json.dumps(node_event, default=str)}\n\n"
         if record.status in TERMINAL_STATUSES:
             if record.status == "completed":
                 result: Optional[Dict[str, Any]] = _read_job_result(job_id)
@@ -247,8 +289,10 @@ async def dynamic_ws_run_stream(websocket: WebSocket):
     WebSocket endpoint for real-time workflow execution progress.
 
     Execution runs as a background job (off the event loop); this socket only
-    polls job progress and forwards it. Per-node events are not emitted in
-    job mode — clients get coarse ``progress`` + terminal ``result``/``error``.
+    polls job progress and forwards it. Clients get coarse ``progress`` +
+    terminal ``result``/``error``; with ``WORKFLOW_NODE_SSE_EVENTS`` on,
+    stored per-node envelope events (``type: node_*``) are additionally
+    forwarded by cursor before the terminal message.
 
     Protocol:
       Client → Server:
@@ -283,6 +327,7 @@ async def dynamic_ws_run_stream(websocket: WebSocket):
         nonlocal running_task
         start = time.time()
         last_progress: float = -1.0
+        node_cursor: int = 0
         try:
             while True:
                 record: JobRecord | None = get_job_service().get(job_id)
@@ -302,6 +347,14 @@ async def dynamic_ws_run_stream(websocket: WebSocket):
                             "job_id": job_id,
                         }
                     )
+                if _node_sse_events_enabled():
+                    result_snapshot = _read_job_result(job_id)
+                    if result_snapshot is not None:
+                        fresh_events, node_cursor = _node_events_since(
+                            result_snapshot, node_cursor
+                        )
+                        for node_event in fresh_events:
+                            await websocket.send_json(node_event)
                 if record.status in TERMINAL_STATUSES:
                     elapsed = time.time() - start
                     if record.status == "completed":
@@ -428,11 +481,97 @@ async def dynamic_ws_run_stream(websocket: WebSocket):
             pass
 
 
+# ── Wave 2 dry-run validation seams ────────────────────────────────────────────
+# CanvasValidator lives in the orchestration module and has no
+# integration/ports accessor; Backend transport may import common_lib
+# directly (existing routes do), so the thin call lives here — keeping
+# common_lib's cross-module guard unchanged. The validator instance is
+# expensive to build (scans node-definition templates), hence the lazy
+# module-level singleton.
+
+_canvas_validator_singleton: Any = None
+
+
+def _get_canvas_validator() -> Any:
+    global _canvas_validator_singleton
+    if _canvas_validator_singleton is None:
+        from common_lib.modules.orchestration.workflow.canvas_validator import (
+            CanvasValidator,
+        )
+
+        _canvas_validator_singleton = CanvasValidator()
+    return _canvas_validator_singleton
+
+
+def _serialize_validation_result(result: Any) -> Dict[str, Any]:
+    """Serialize a CanvasValidator result (dataclass / dict / model)."""
+    if isinstance(result, dict):
+        return result
+    if dataclasses.is_dataclass(result):
+        return dataclasses.asdict(result)
+    for method_name in ("model_dump", "to_dict"):
+        method = getattr(result, method_name, None)
+        if callable(method):
+            dumped = method()
+            if isinstance(dumped, dict):
+                return dumped
+    return {
+        "valid": bool(getattr(result, "valid", False)),
+        "issues": [],
+        "node_count": getattr(result, "node_count", 0),
+        "edge_count": getattr(result, "edge_count", 0),
+        "cycles_found": list(getattr(result, "cycles_found", []) or []),
+        "summary": str(getattr(result, "summary", "") or ""),
+    }
+
+
+def _validate_merged_workflow(merged: Dict[str, Any]) -> Dict[str, Any]:
+    return _serialize_validation_result(_get_canvas_validator().validate(merged))
+
+
+def _compute_merged_execution_order(merged: Dict[str, Any]) -> list:
+    """Topological order via the existing WorkflowStateBuilder helper.
+
+    Reuses ``WorkflowStateBuilder.from_workflow_yaml`` (which delegates to
+    its Kahn ``_compute_execution_order``) — no second topo sort is written
+    here. Edges are alias-normalised (``source``/``target`` → ``from``/``to``,
+    the tolerant-loader aliases) and id-less nodes dropped before the call,
+    matching that helper's input expectations.
+    """
+    from common_lib.modules.workflows.standard.state_builder import (
+        WorkflowStateBuilder,
+    )
+
+    nodes = [
+        n for n in (merged.get("nodes") or []) if isinstance(n, dict) and n.get("id")
+    ]
+    edges = []
+    for edge in merged.get("edges") or []:
+        if isinstance(edge, dict):
+            edges.append(
+                {
+                    "from": edge.get("from") or edge.get("source"),
+                    "to": edge.get("to") or edge.get("target"),
+                }
+            )
+    normalized = {
+        "id": merged.get("id", "unknown"),
+        "nodes": nodes,
+        "edges": edges,
+    }
+    state_def = WorkflowStateBuilder.from_workflow_yaml(normalized)
+    return list(state_def.execution_order or [])
+
+
 @router.post("/validate")
 def dynamic_validate(req: DynamicValidateRequest):
     """
     Dry-run: merge workflow + config and return the resolved graph
     without executing. Useful for debugging parameter resolution.
+
+    With ``WORKFLOW_DRY_RUN_VALIDATION`` on, the payload additionally
+    carries ``dry_run: true``, ``validation`` (CanvasValidator result,
+    including ``cycles_found``) and ``execution_order`` (topological).
     """
     runner = _get_runner()
 
@@ -446,20 +585,39 @@ def dynamic_validate(req: DynamicValidateRequest):
     cfg = runner.load_config(req.config)
     merged = runner.merge(wf, cfg, req.overrides)
 
-    return {
-        "data": {
-            "workflow_id": merged.get("id"),
-            "node_count": len(merged.get("nodes", [])),
-            "edge_count": len(merged.get("edges", [])),
-            "resolved_params": merged.get("metadata", {}).get("resolved_params", {}),
-            "nodes": [
-                {
-                    "id": n.get("id"),
-                    "type": n.get("type"),
-                    "properties": n.get("properties") or n.get("inputs", {}),
-                }
-                for n in merged.get("nodes", [])
-            ],
-            "edges": merged.get("edges", []),
-        }
+    data: Dict[str, Any] = {
+        "workflow_id": merged.get("id"),
+        "node_count": len(merged.get("nodes", [])),
+        "edge_count": len(merged.get("edges", [])),
+        "resolved_params": merged.get("metadata", {}).get("resolved_params", {}),
+        "nodes": [
+            {
+                "id": n.get("id"),
+                "type": n.get("type"),
+                "properties": n.get("properties") or n.get("inputs", {}),
+            }
+            for n in merged.get("nodes", [])
+        ],
+        "edges": merged.get("edges", []),
     }
+
+    # Wave 2 (additive, flag-gated): dry-run validation + execution order.
+    # Legacy fields above are unchanged in both modes; validator/order
+    # failures degrade to error fields inside ``data`` — never a 500 from
+    # the validate endpoint (matches this route's existing style of
+    # returning structured detail rather than crashing on bad graphs).
+    if _dry_run_validation_enabled():
+        data["dry_run"] = True
+        try:
+            data["validation"] = _validate_merged_workflow(merged)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("dynamic validate: validator failed: %s", exc)
+            data["validation"] = {"valid": False, "error": str(exc), "issues": []}
+        try:
+            data["execution_order"] = _compute_merged_execution_order(merged)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("dynamic validate: execution order failed: %s", exc)
+            data["execution_order"] = []
+            data["execution_order_error"] = str(exc)
+
+    return {"data": data}

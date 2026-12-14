@@ -457,10 +457,34 @@ def _graph_job_payload(record: JobRecord) -> Dict[str, Any]:
     return payload
 
 
+def _node_sse_events_enabled() -> bool:
+    """Wave 2 gate (default OFF): emit stored per-node events in job mode."""
+    from common_lib.modules.workflows.feature_flags import (
+        is_workflow_node_sse_events_enabled,
+    )
+
+    return is_workflow_node_sse_events_enabled()
+
+
+def _node_events_since(result: Any, cursor: int):
+    """Thin delegate to the shared envelope cursor helper (common_lib)."""
+    from common_lib.modules.workflows.node_events import node_events_since
+
+    return node_events_since(result, cursor)
+
+
 async def _poll_graph_job_sse(job_id: str) -> AsyncGenerator[str, None]:
-    """Yield SSE progress events backed by graph-run job progress."""
+    """Yield SSE progress events backed by graph-run job progress.
+
+    Wave 2 (flag ``WORKFLOW_NODE_SSE_EVENTS``, default OFF): when on, the
+    stored per-node envelope events (``result["node_events"]`` written by
+    ``job_executors._run_graph_async``) are emitted by cursor — no
+    duplicates across polls, always before the terminal event. Legacy
+    ``progress{percent}`` and terminal events are unchanged either way.
+    """
     deadline: float = time.time() + float(GRAPH_RUN_TIMEOUT) + 30.0
     last_progress: float = -1.0
+    node_cursor: int = 0
     yield f"data: {json.dumps({'event_type': 'workflow.started', 'job_id': job_id})}\n\n"
     while True:
         record: JobRecord | None = get_job_service().get(job_id)
@@ -470,6 +494,14 @@ async def _poll_graph_job_sse(job_id: str) -> AsyncGenerator[str, None]:
         if record.progress != last_progress:
             last_progress = record.progress
             yield f"data: {json.dumps({'event_type': 'progress', 'job_id': job_id, 'percent': record.progress, 'status': record.status})}\n\n"
+        if _node_sse_events_enabled():
+            result_snapshot = _read_graph_result(job_id)
+            if result_snapshot is not None:
+                fresh_events, node_cursor = _node_events_since(
+                    result_snapshot, node_cursor
+                )
+                for node_event in fresh_events:
+                    yield f"data: {json.dumps(node_event, default=str)}\n\n"
         if record.status in TERMINAL_STATUSES:
             if record.status == "completed":
                 result: Optional[Dict[str, Any]] = _read_graph_result(job_id)
