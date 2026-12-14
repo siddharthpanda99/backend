@@ -6,11 +6,14 @@ Long-running operations are jobs-backed by default; pass ``sync=true`` to run in
 import json
 import logging
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
 from app.modules.common.types.index import APIResponse
-from common_lib.modules.image_processing.sam3.service import get_sam3_service, check_sam3_status
+from common_lib.modules.image_processing.sam3.service import (
+    get_sam3_service,
+    check_sam3_status,
+)
 
 from app.modules.sam3.runtime.actor import capture_job_actor, owned_job_service
 from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
@@ -278,9 +281,7 @@ async def create_session(req: SessionCreateRequest):
     try:
         svc = get_sam3_service()
         result = svc.create_session(req.image_base64)
-        return APIResponse(
-            status="success", message="Session created", data=result
-        )
+        return APIResponse(status="success", message="Session created", data=result)
     except Exception as e:
         logger.error(f"Failed to create session: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -361,10 +362,43 @@ async def model_status():
 @router.get("/features", response_model=APIResponse)
 async def list_features():
     """Return the full catalog of 150+ SAM3 segmentation features organized by category."""
-    from common_lib.modules.image_processing.sam3.features_catalog import FEATURES_CATALOG
+    from common_lib.modules.image_processing.sam3.features_catalog import (
+        FEATURES_CATALOG,
+    )
 
     return APIResponse(
         status="success",
         message="SAM3 features catalog",
         data=FEATURES_CATALOG,
     )
+
+
+# ---------------------------------------------------------------------------
+# Wave B1 path-alignment aliases (execution stays on HOLD — owner directive)
+#
+# The AIStudio hooks POST to the bare SAM3 root (``/api/v1/sam3``,
+# ``API_CONFIG.SAM3``). This router is mounted at ``/sam3``, so a root POST
+# alias aligns the path without changing any execution behaviour: SAM3
+# segmentation is NOT invoked here. When the HOLD is lifted, replace these
+# aliases with a delegate to the session API below (``POST /session/create``
+# + ``/session/action``); frontend hooks should then repoint there (Wave B2).
+# ---------------------------------------------------------------------------
+
+_SAM3_HOLD_DETAIL = (
+    "SAM3 execution is on HOLD (owner directive, Wave B1). The bare-root "
+    "segment alias does not run segmentation; use the session API "
+    "(POST /sam3/session/create, POST /sam3/session/action) once the HOLD "
+    "is lifted."
+)
+
+
+@router.post("")
+async def sam3_segment_root_alias(payload: Dict[str, Any] | None = Body(default=None)):
+    """Bare-root alias for ``POST /api/v1/sam3`` — path alignment only (HOLD)."""
+    raise HTTPException(status_code=501, detail=_SAM3_HOLD_DETAIL)
+
+
+@router.post("/segment")
+async def sam3_segment_alias(payload: Dict[str, Any] | None = Body(default=None)):
+    """``POST /api/v1/sam3/segment`` alias — path alignment only (HOLD)."""
+    raise HTTPException(status_code=501, detail=_SAM3_HOLD_DETAIL)

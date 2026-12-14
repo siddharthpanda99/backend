@@ -10,6 +10,7 @@ from fastapi.responses import StreamingResponse
 from common_lib.modules.workflows.stepper.analyzer import analyze_workflow_for_stepper
 from common_lib.modules.workflows.stepper.executor import StepperExecutor
 from common_lib.modules.workflows.stepper.schemas import (
+    STEPPER_ENGINE_NOTE,
     StepperAnalysisResponse,
     StepperExecutionRequest,
     StepperExecutionResponse,
@@ -142,7 +143,31 @@ async def execute_stepper(
         status="running",
         stream_url=f"/api/v1/workflows/stepper/{workflow_id}/execute/stream?execution_id={execution_id}",
         current_step=0,
+        # Additive labelling (Wave 0): stepper never runs the workflow engine.
+        synthetic=True,
+        engine_note=STEPPER_ENGINE_NOTE,
     )
+
+
+def _stepper_status_payload(exec_data: dict) -> dict[str, Any]:
+    """Build one stepper SSE status payload (transport shaping only).
+
+    Carries the additive Wave 0 labelling on every payload — including the
+    terminal one: ``synthetic: true`` plus an ``engine_note`` stating the
+    stepper preview does not execute the workflow engine.
+    """
+    return {
+        "execution_id": str(exec_data["id"]),
+        "status": exec_data["status"],
+        "current_step": exec_data["current_step"],
+        "total_steps": exec_data["total_steps"],
+        "step_status": exec_data["step_status"],
+        "node_status": exec_data["node_status"],
+        "outputs": exec_data["outputs"],
+        "error": exec_data["error"],
+        "synthetic": True,
+        "engine_note": STEPPER_ENGINE_NOTE,
+    }
 
 
 @router.get("/{workflow_id}/execute/stream")
@@ -164,16 +189,7 @@ async def stream_stepper_execution(
                 yield f"data: {json.dumps({'error': 'Execution not found'})}\n\n"
                 break
 
-            status_data = {
-                "execution_id": str(exec_data["id"]),
-                "status": exec_data["status"],
-                "current_step": exec_data["current_step"],
-                "total_steps": exec_data["total_steps"],
-                "step_status": exec_data["step_status"],
-                "node_status": exec_data["node_status"],
-                "outputs": exec_data["outputs"],
-                "error": exec_data["error"],
-            }
+            status_data = _stepper_status_payload(exec_data)
 
             if status_data != last_status:
                 yield f"data: {json.dumps(status_data)}\n\n"

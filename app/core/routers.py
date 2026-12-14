@@ -111,6 +111,13 @@ def _effects_router():
     return router
 
 
+def _cli_router():
+    """Thin CLI HTTP bridge (`POST /api/v1/cli/invoke`); flag `cli.http.invoke` OFF in handler."""
+    from app.modules.cli.routes import router
+
+    return router
+
+
 def _event_ingestion_router():
     from app.modules.event_ingestion.routes import router
 
@@ -731,6 +738,11 @@ def register_routers(
 
     def _workflows_router():
         from app.modules.workflows.routes.index import router
+
+        return router
+
+    def _custom_workflow_router():
+        from app.modules.workflows.routes.custom import router
 
         return router
 
@@ -1542,6 +1554,11 @@ def register_routers(
 
         return router
 
+    def _stage_workflows_router():
+        from app.modules.stage_workflows.routes import router
+
+        return router
+
     def _claude_mem_router():
         from common_lib.modules.memory.claude_mem_features.api.routes import router
 
@@ -1565,7 +1582,9 @@ def register_routers(
         return router
 
     def _background_tasks_router():
-        from common_lib.modules.orchestration.task_runner.backends.script_api import router
+        from common_lib.modules.orchestration.task_runner.backends.script_api import (
+            router,
+        )
 
         return router
 
@@ -2091,6 +2110,13 @@ def register_routers(
             "router": _workflows_router,
             "prefix": "/workflows",
             "tags": ["Workflows"],
+            "auth": True,
+            "module": "workflows",
+        },
+        {
+            "router": _custom_workflow_router,
+            "prefix": "/workflows",
+            "tags": ["Workflows Custom"],
             "auth": True,
             "module": "workflows",
         },
@@ -3731,6 +3757,14 @@ def register_routers(
             "auth": True,
             "module": "hospital_management",
         },
+        # ── Stage Workflows (generic, stage = subflow) ──────────────────
+        {
+            "router": _stage_workflows_router,
+            "prefix": "/stage-workflows",
+            "tags": ["Stage Workflows"],
+            "auth": True,
+            "module": "workflows",
+        },
         # ── Nexus Studio (Custom GPT Builder) ───────────────────────────
         {
             "router": _studio_router,
@@ -3945,6 +3979,16 @@ def register_routers(
             "auth": True,
             "module": "effects",
             "feature_flag": "EFFECTS_ENABLED",
+        },
+        # CLI HTTP bridge: POST /api/v1/cli/invoke {node|module+method, args}
+        # delegates to common_lib CLIDispatcher/run_cli_invoke. Execution is
+        # gated by cli.http.invoke (default OFF) inside the handler, so the
+        # router mounts always but refuses work until enabled (G9).
+        {
+            "router": _cli_router,
+            "prefix": "/cli",
+            "tags": ["CLI"],
+            "auth": True,
         },
         # Unified event ingestion: GitHub, Slack, Webhook, CI (dsh-superagent Source/Trigger)
         {

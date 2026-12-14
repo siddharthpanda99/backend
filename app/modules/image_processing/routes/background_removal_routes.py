@@ -9,7 +9,11 @@ from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 import time
 
-router = APIRouter(prefix="/background-removal", tags=["Background Removal"])
+# No APIRouter prefix here: ROUTER_DEFINITIONS mounts this router at
+# "/image-processing/background-removal" (app/core/routers.py), so a prefix
+# here double-mounts to .../background-removal/background-removal/remove
+# while the frontend calls /api/v1/image-processing/background-removal/remove.
+router = APIRouter(tags=["Background Removal"])
 
 
 # Request/Response Schemas (mirror common_lib schemas)

@@ -47,7 +47,9 @@ def _pep_enforce_or_403(action: str, workflow_id: str) -> None:
     }
     verdict = checks[action]("api-user", workflow_id)
     if not verdict.allowed:
-        raise HTTPException(status_code=403, detail=f"PEP denied {action}: {verdict.reason}")
+        raise HTTPException(
+            status_code=403, detail=f"PEP denied {action}: {verdict.reason}"
+        )
 
 
 class WorkflowCreateRequest(BaseModel):
@@ -83,6 +85,16 @@ class TemplateGenerationRequest(BaseModel):
     options: Optional[Dict[str, Any]] = None
 
 
+class WorkflowExecuteRequest(BaseModel):
+    """Body for POST /workflows/execute (frontend ThreeDWorkflowPanel contract)."""
+
+    workflow_id: str
+    inputs: Dict[str, Any] = {}
+    workflow: Optional[str] = None
+    config: Optional[Any] = None
+    timeout: int = 600
+
+
 @router.get("/")
 def list_workflows(
     search: Optional[str] = None,
@@ -110,6 +122,117 @@ def create_workflow(req: WorkflowCreateRequest):
         edges=req.edges,
     )
     return {"data": result, "message": "Workflow created"}
+
+
+def _param_descriptor(name: str, spec: Any, required: bool) -> Dict[str, Any]:
+    """One palette param descriptor from a @node input_schema entry."""
+    if isinstance(spec, dict):
+        entry: Dict[str, Any] = {
+            "name": name,
+            "type": str(spec.get("type") or "string"),
+            "description": str(spec.get("description") or ""),
+            "required": bool(spec.get("required", required)),
+        }
+        if "default" in spec:
+            entry["default"] = spec["default"]
+        if isinstance(spec.get("enum_values"), list):
+            entry["enum_values"] = spec["enum_values"]
+        return entry
+    return {
+        "name": name,
+        "type": str(spec or "string"),
+        "description": "",
+        "required": required,
+    }
+
+
+def _normalize_node_params(raw: Any) -> List[Dict[str, Any]]:
+    """Normalize a @node ``input_schema`` into palette param descriptors.
+
+    Accepts the canonical SchemaObject shape (``{type: object,
+    properties: {...}}``), the legacy ``{param: "type"}`` shorthand, or a
+    pre-shaped descriptor list. Returns
+    ``[{name, type, description, required, ...}]`` entries.
+    """
+    params: List[Dict[str, Any]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict) and item.get("name"):
+                entry = dict(item)
+                entry.setdefault("type", "string")
+                params.append(entry)
+        return params
+    if not isinstance(raw, dict) or not raw:
+        return params
+    properties = raw.get("properties")
+    if isinstance(properties, dict):
+        required_list = raw.get("required")
+        required_names = required_list if isinstance(required_list, list) else []
+        for name, spec in properties.items():
+            params.append(_param_descriptor(str(name), spec, name in required_names))
+        return params
+    for name, spec in raw.items():
+        params.append(_param_descriptor(str(name), spec, True))
+    return params
+
+
+def _node_field(node: Any, key: str, default: Any = None) -> Any:
+    if isinstance(node, dict):
+        return node.get(key, default)
+    return getattr(node, key, default)
+
+
+def _shape_node_search_hit(node: Any) -> Dict[str, Any]:
+    """Shape one discovered @node into the palette search contract."""
+    name = str(_node_field(node, "name") or _node_field(node, "id") or "")
+    tags = _node_field(node, "tags") or []
+    shaped: Dict[str, Any] = {
+        "id": name,
+        "name": name,
+        "type": name,
+        "description": str(_node_field(node, "description") or ""),
+        "category": str(_node_field(node, "category") or "uncategorized"),
+        "tags": [str(t) for t in tags] if isinstance(tags, list) else [],
+        "input_schema": _normalize_node_params(_node_field(node, "input_schema")),
+    }
+    timeout = _node_field(node, "execution_timeout")
+    if isinstance(timeout, (int, float)):
+        shaped["execution_timeout"] = timeout
+    return shaped
+
+
+@router.get("/nodes/search")
+def search_workflow_nodes(q: str = "", limit: int = 200) -> Dict[str, Any]:
+    """Search discoverable @node definitions for workflow-building palettes.
+
+    Thin delegate (G1) to the existing node discovery in
+    ``common_lib.modules.nodes_registry`` — no new registry logic here.
+    ``q`` is a case-insensitive substring filter over name/description/
+    category; ``limit`` is clamped to [1, 500]. Duplicate node names keep
+    the first hit (palettes address nodes by name). Returns
+    ``{"nodes": [{id, name, type, description, category, tags,
+    input_schema}], "total": <matches before cap>}``.
+    """
+    from common_lib.modules.nodes_registry import discover_nodes
+
+    capped = max(1, min(int(limit if limit is not None else 200), 500))
+    needle = (q or "").strip().lower()
+    hits: List[Dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for node in discover_nodes():
+        shaped = _shape_node_search_hit(node)
+        name = shaped["name"]
+        if not name or name in seen_names:
+            continue
+        if (
+            needle
+            and needle
+            not in " ".join([name, shaped["description"], shaped["category"]]).lower()
+        ):
+            continue
+        seen_names.add(name)
+        hits.append(shaped)
+    return {"nodes": hits[:capped], "total": len(hits)}
 
 
 @router.get("/{workflow_id}")
@@ -189,6 +312,107 @@ def graph_job_status(job_id: str) -> Dict[str, Any]:
     if record is None:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
     return {"data": _graph_job_payload(record)}
+
+
+def _frontend_job_status(status: Optional[str]) -> str:
+    """Map internal job status to the execute/poll contract the UI expects."""
+    mapped = (status or "queued").lower()
+    return "queued" if mapped in {"pending", "queued"} else mapped
+
+
+def _normalize_execution_steps(raw_steps: Any) -> List[Dict[str, Any]]:
+    """Map runner trace/step entries to the panel's {id,label,status} shape."""
+    steps: List[Dict[str, Any]] = []
+    if not isinstance(raw_steps, list):
+        return steps
+    for entry in raw_steps:
+        if not isinstance(entry, dict):
+            continue
+        node_id = entry.get("node_id") or entry.get("id")
+        if not node_id:
+            continue
+        event_type = str(entry.get("event_type") or "")
+        if entry.get("status"):
+            step_status = str(entry["status"])
+        elif event_type.endswith("exited") or event_type.endswith("completed"):
+            step_status = "completed"
+        elif event_type.endswith("entered") or event_type.endswith("started"):
+            step_status = "running"
+        else:
+            step_status = "completed"
+        steps.append(
+            {
+                "id": str(node_id),
+                "label": str(entry.get("label") or node_id),
+                "status": step_status,
+                "duration_ms": entry.get("duration_ms"),
+                "enabled": entry.get("enabled", True),
+            }
+        )
+    return steps
+
+
+@router.post("/execute", status_code=202)
+def execute_workflow(req: WorkflowExecuteRequest) -> Dict[str, Any]:
+    """Submit a YAML workflow run as a background job (202 {execution_id}).
+
+    Thin delegate to the existing dynamic-run job submission
+    (``routes/dynamic.py::_submit_dynamic_run`` → DynamicWorkflowRunner);
+    ``workflow_id`` is resolved by the dynamic runner (e.g.
+    ``three_d_asset_pipeline``) and ``inputs`` become run overrides.
+    Poll ``GET /workflows/executions/{execution_id}`` for status/outputs —
+    the contract the 3D Asset Pipeline panel already calls.
+    """
+    from app.modules.workflows.routes.dynamic import _submit_dynamic_run
+
+    _pep_enforce_or_403("workflow.start", req.workflow_id)
+    record: JobRecord = _submit_dynamic_run(
+        workflow=req.workflow or req.workflow_id,
+        config=req.config,
+        workflow_id=req.workflow_id,
+        overrides=req.inputs or {},
+        timeout=req.timeout,
+        static=None,
+        trace_db=False,
+    )
+    return {
+        "execution_id": record.id,
+        "job_id": record.id,
+        "status": _frontend_job_status(record.status),
+        "workflow_id": req.workflow_id,
+    }
+
+
+@router.get("/executions/{execution_id}")
+def get_execution(execution_id: str) -> Dict[str, Any]:
+    """Return one execution's status/outputs by job (execution) id.
+
+    Shape matches the panel poller: top-level ``status``/``outputs``/
+    ``steps``/``error`` plus the raw job ``result`` when completed.
+    """
+    record: JobRecord | None = get_job_service().get(execution_id)
+    if record is None:
+        raise HTTPException(
+            status_code=404, detail=f"Execution not found: {execution_id}"
+        )
+    result: Optional[Dict[str, Any]] = None
+    if record.status == "completed":
+        result = _read_graph_result(record.id)
+    outputs: Dict[str, Any] = {}
+    raw_steps: Any = None
+    if isinstance(result, dict):
+        outputs = result.get("outputs") or {}
+        raw_steps = result.get("steps")
+    return {
+        "execution_id": record.id,
+        "job_id": record.id,
+        "status": _frontend_job_status(record.status),
+        "progress": record.progress,
+        "outputs": outputs,
+        "steps": _normalize_execution_steps(raw_steps),
+        "error": record.error,
+        "result": result,
+    }
 
 
 def _submit_graph_run(
