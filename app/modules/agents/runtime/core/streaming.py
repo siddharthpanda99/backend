@@ -1147,12 +1147,22 @@ async def stream_agent_generator(
                 if not isinstance(out, str):
                     out = json.dumps(out, default=str)
                 _tool_content, _tool_sidecars = _extract_sidecars(out)
+                # Additive per-tool cost/duration (observability track): the
+                # duration is measured here from tool_start; the cost is
+                # forwarded ONLY when the tool's own output reported a
+                # numeric cost_usd — never estimated. Absent ⇒ field omitted.
+                _tool_duration_ms = (
+                    (time.time() - tool_start_times[name]) * 1000
+                    if name in tool_start_times
+                    else None
+                )
                 yield _enc(
                     _with_sidecars(
                         {
                             "event_type": "tool_end",
                             "tool_name": name,
                             "content": str(_tool_content),
+                            **_tool_end_cost_fields(out, _tool_duration_ms),
                         },
                         _tool_sidecars,
                     )
@@ -1496,6 +1506,40 @@ def _reasoning_result_text(level: str, tool_name: str, output: str) -> str:
     if level == "detailed" and out_s:
         return f"'{tool_name}' returned: {out_s}"
     return f"'{tool_name}' completed." + (f" Result: {out_s}" if out_s else "")
+
+
+def _tool_end_cost_fields(output: Any, duration_ms: float | None) -> dict[str, Any]:
+    """Additive ``tool_end`` fields: measured duration + reported cost only.
+
+    ``duration_ms`` is the stream's own wall-clock measurement (tool start →
+    end), included only when a start was actually tracked. ``cost_usd`` is
+    forwarded only when the tool's JSON output itself reported a numeric
+    ``cost_usd`` (top-level or under ``usage``); a missing/non-numeric cost
+    omits the field — a consumer must never see an estimated tool cost.
+    """
+    fields: dict[str, Any] = {}
+    if duration_ms is not None:
+        fields["duration_ms"] = round(float(duration_ms), 2)
+    parsed: Any = None
+    if isinstance(output, dict):
+        parsed = output
+    elif isinstance(output, str):
+        stripped = output.strip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+            except (ValueError, TypeError):
+                parsed = None
+    if isinstance(parsed, dict):
+        candidates: list[Any] = [parsed.get("cost_usd")]
+        usage = parsed.get("usage")
+        if isinstance(usage, dict):
+            candidates.append(usage.get("cost_usd"))
+        for candidate in candidates:
+            if isinstance(candidate, (int, float)) and not isinstance(candidate, bool):
+                fields["cost_usd"] = float(candidate)
+                break
+    return fields
 
 
 def _enc(payload: dict) -> str:
