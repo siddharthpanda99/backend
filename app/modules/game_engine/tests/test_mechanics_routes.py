@@ -37,12 +37,14 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     from app.modules.game_engine.routes.mechanics_router import router
 
     post_routes = [r for r in router.routes if "POST" in (r.methods or set())]
-    # 152 = 149 (INT-3c 109 + INT-3d 21 + INT-3e 3 + INT-3g 16) + 3 INT-3h
-    # vehicles rows (create/step/apply-damage foundation facade; vehicle
+    # 156 = 152 (INT-3c 109 + INT-3d 21 + INT-3e 3 + INT-3g 16 + INT-3h 3)
+    # + 4 TF-ECON-03b economy ledger rows (ledger-append / ledger-replay /
+    # ledger-snapshot / ledger-verify over expansions2.LedgerStore; vehicle
     # *customization* still stays on customization_router, not duplicated
-    # here; time ephemeris alias still omitted).
-    assert len(post_routes) == 152
-    assert len(router.routes) == 152
+    # here; time ephemeris alias still omitted). Count measured live from
+    # the imported router 2026-12-14.
+    assert len(post_routes) == 156
+    assert len(router.routes) == 156
 
 
 def test_rpg_compute_stats_200_shape(client):

@@ -11,6 +11,12 @@ at prefix ``/game-engine/mechanics`` by ``ROUTER_DEFINITIONS``
 (``FixedStepVehicle`` step + ``DamageModel``) gets its mechanics
 facade (``mechanics/vehicles/service_api.py``, 3 methods);
 vehicle *customization* stays solely on ``customization_router``.
+TF-ECON-03b adds the ``economy`` ledger-persistence rows
+(``ledger-append`` / ``ledger-replay`` / ``ledger-snapshot`` /
+``ledger-verify``, 152 -> 156 routes) exposing the foundation
+``expansions2.LedgerStore`` (EXP-ECON-03). Physical ``compact()``
+stays foundation-level (no route/node in this slice); the snapshot
+row is the compaction anchor write.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -23,7 +29,15 @@ per-request instance would silently drop presence/locks/sessions
 between HTTP calls. ``vehicles`` (INT-3h) is stateful the same way:
 ``FixedStepVehicle`` carries pose/velocity/gear between ``step``
 calls, so its facade owns a ``{vehicle_id: (vehicle, damage)}``
-registry. ``_STATEFUL_SEGMENTS`` therefore resolves those three
+registry. ``economy`` (TF-ECON-03b) joins them for a narrower reason:
+``LedgerStore`` itself is stateless file-backed (every call re-reads
+and re-validates the JSONL file; no cached index, no open handle), so
+per-request instances would still be sequentially correct — but the
+facade instance owns the ``LedgerStore``-per-root cache and the lock
+serialising appends, and that ownership must outlive one request for
+the lock to mean anything under concurrency. Sharing the instance is
+harmless for the pre-existing economy rows (pure dict-in/dict-out, no
+instance mutation). ``_STATEFUL_SEGMENTS`` therefore resolves those
 segments through lazily-created module-level singletons
 (``_SERVICE_SINGLETONS``, one instance per service class, created on
 first request and reused thereafter — mirroring the ``@node``
@@ -190,7 +204,11 @@ from common_lib.modules.game_engine.mechanics.economy.service_api import (
     BoardPlaceOrderRequest,
     CaravanPlanRequest,
     EconomyMechanicsService,
+    LedgerAppendRequest,
     LedgerIdentityRequest,
+    LedgerReplayRequest,
+    LedgerSnapshotRequest,
+    LedgerVerifyRequest,
     VendorQuoteRequest,
     VendorTradeRequest,
 )
@@ -524,6 +542,12 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("economy", "board_match_tick", EconomyMechanicsService, BoardMatchTickRequest),
     ("economy", "caravan_plan", EconomyMechanicsService, CaravanPlanRequest),
     ("economy", "ledger_identity", EconomyMechanicsService, LedgerIdentityRequest),
+    # ledger persistence (TF-ECON-03b, expansions2.LedgerStore; economy is
+    # STATEFUL for these rows — see _STATEFUL_SEGMENTS docstring note)
+    ("economy", "ledger_append", EconomyMechanicsService, LedgerAppendRequest),
+    ("economy", "ledger_replay", EconomyMechanicsService, LedgerReplayRequest),
+    ("economy", "ledger_snapshot", EconomyMechanicsService, LedgerSnapshotRequest),
+    ("economy", "ledger_verify", EconomyMechanicsService, LedgerVerifyRequest),
     # cosmetics
     ("cosmetics", "catalogue_list", CosmeticsMechanicsService, CatalogueListRequest),
     ("cosmetics", "resolve_skin", CosmeticsMechanicsService, ResolveSkinRequest),
@@ -726,11 +750,13 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 )
 
 
-# Instance-stateful segments (INT-3g; vehicles added INT-3h): their
-# service owns the presence/lock/oplog registries, the SessionManager,
-# or the {vehicle_id: (FixedStepVehicle, DamageModel)} registry, so
-# the instance must outlive a single HTTP request. See module docstring.
-_STATEFUL_SEGMENTS = frozenset({"collaboration", "minigames", "vehicles"})
+# Instance-stateful segments (INT-3g; vehicles added INT-3h; economy
+# added TF-ECON-03b): their service owns the presence/lock/oplog
+# registries, the SessionManager, the {vehicle_id: (FixedStepVehicle,
+# DamageModel)} registry, or — for economy — the LedgerStore-per-root
+# cache + append lock behind the ledger-persistence rows, so the
+# instance must outlive a single HTTP request. See module docstring.
+_STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}
 
 
