@@ -137,6 +137,15 @@ from common_lib.modules.game_engine.terraforge.runtime.service_api import (
 from common_lib.modules.game_engine.terraforge.service import TerraForgeService
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.tiled_bake import TiledBakeService
+from common_lib.modules.game_engine.terraforge.two_d.civilization_service import (
+    CampaignTickRequest,
+    CivilizationMechanicsService,
+    ComposeEmblemSvgRequest,
+    DiplomacyRelationRequest,
+    DiplomacyResolveRequest,
+    RandomizeEmblemRequest,
+    ValidateEmblemRequest,
+)
 from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
     BIOME_COLORS,
     BURG_ICONS,
@@ -1608,6 +1617,139 @@ def generation_graph_execute_partial(request: ExecutePartialRequest) -> dict[str
             locks=request.locks,
             initial_outputs=request.initial_outputs,
             handler_kinds=request.handler_kinds,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-14c civilization mechanics (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-14c, sole owner this
+# wave). Sibling-relative paths under the ``/civilization`` prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# this file's kebab segment/action convention exactly (cf.
+# ``/generation-graph/build``, ``/dag/bake``):
+#
+# - ``POST /civilization/emblem/randomize`` -> ``{status, seed, spec,
+#   svg_path}`` (deterministic sha256-counter draw for ``seed``).
+# - ``POST /civilization/emblem/compose`` -> ``{status, spec,
+#   svg_path}`` for an emblem edit spec / as-read EmblemSpec dump.
+# - ``POST /civilization/emblem/validate`` -> ``{status, valid,
+#   problems}`` (problems are the result; never raises for bad specs).
+# - ``POST /civilization/campaign/tick`` -> ``{status, state, events}``
+#   for one campaign tick over a plain-dict ArmyState.
+# - ``POST /civilization/diplomacy/relation`` -> ``{status, a, b,
+#   score, kind}`` (symmetric relation score/band).
+# - ``POST /civilization/diplomacy/resolve`` -> ``{status, state,
+#   event}`` for one diplomacy action (rejections are events).
+#
+# Stateless like the generation-graph section: every handler calls ONE
+# ``CivilizationMechanicsService`` method, instantiated per call
+# through ``_civilization_service`` (the ``_generation_graph_service``
+# precedent). Request shapes are the ``two_d.civilization_service``
+# models verbatim (rule 15); responses are the service dicts unchanged.
+# Flag gate (``GAME_MECHANICS_CIVILIZATION_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid inputs -> typed ``InvalidArgumentError`` -> 400
+# via ``_http_error``. Persist the returned ``state`` / ``spec`` and
+# pass it back for the next call.
+
+
+def _civilization_service() -> CivilizationMechanicsService:
+    return CivilizationMechanicsService()
+
+
+@router.post("/civilization/emblem/randomize")
+def civilization_randomize_emblem(request: RandomizeEmblemRequest) -> dict[str, Any]:
+    """Draw a deterministic random emblem spec (+ composed SVG) from a seed."""
+    try:
+        return _civilization_service().randomize_emblem(
+            request.seed,
+            palette=request.palette,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/emblem/compose")
+def civilization_compose_emblem_svg(request: ComposeEmblemSvgRequest) -> dict[str, Any]:
+    """Compose the deterministic SVG path string for an emblem spec."""
+    try:
+        return _civilization_service().compose_emblem_svg(
+            request.spec,
+            palette=request.palette,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/emblem/validate")
+def civilization_validate_emblem(request: ValidateEmblemRequest) -> dict[str, Any]:
+    """Validate an emblem spec; return problems (empty = valid)."""
+    try:
+        return _civilization_service().validate_emblem(
+            request.spec,
+            palette=request.palette,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/campaign/tick")
+def civilization_campaign_tick(request: CampaignTickRequest) -> dict[str, Any]:
+    """Advance one campaign tick over a plain-dict ArmyState."""
+    try:
+        return _civilization_service().campaign_tick(
+            request.state,
+            request.orders,
+            request.terrain_costs,
+            attacker_advantage=request.attacker_advantage,
+            defender_advantage=request.defender_advantage,
+            move_points_per_tick=request.move_points_per_tick,
+            supply_rate=request.supply_rate,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/diplomacy/relation")
+def civilization_diplomacy_relation(
+    request: DiplomacyRelationRequest,
+) -> dict[str, Any]:
+    """Symmetric relation score (and band kind) for a state pair."""
+    try:
+        return _civilization_service().diplomacy_relation(
+            request.a,
+            request.b,
+            request.relations,
+            request.attitudes,
+            state=request.state,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/diplomacy/resolve")
+def civilization_diplomacy_resolve(request: DiplomacyResolveRequest) -> dict[str, Any]:
+    """Resolve one diplomacy action over a plain-dict state."""
+    try:
+        return _civilization_service().diplomacy_resolve(
+            request.state,
+            request.action,
+            request.actor,
+            request.target,
+            tick=request.tick,
+            war_grievance_threshold=request.war_grievance_threshold,
+            cooldown_ticks=request.cooldown_ticks,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
