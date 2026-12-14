@@ -16,7 +16,13 @@ TF-ECON-03b adds the ``economy`` ledger-persistence rows
 ``ledger-verify``, 152 -> 156 routes) exposing the foundation
 ``expansions2.LedgerStore`` (EXP-ECON-03). Physical ``compact()``
 stays foundation-level (no route/node in this slice); the snapshot
-row is the compaction anchor write.
+row is the compaction anchor write. TF-CRAFT-01c adds the
+``crafting`` queued-production + settlement-consumer rows
+(``queue-enqueue`` / ``queue-tick`` / ``queue-cancel`` /
+``queue-rush`` / ``consume-production`` / ``staffing-demand`` /
+``input-starvation``, 156 -> 163 routes) exposing the TF-CRAFT-01b
+stateless facade methods over ``expansions2`` plain job-list dicts
+(queue dicts in/out per request; no registry state held server-side).
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -46,7 +52,14 @@ The remaining INT-3g segments stay per-request: ``character`` wraps
 ``CharacterCustomizationService``, whose ``__init__`` stores only
 optional def config (methods take wardrobe dicts in and work on
 copies out; no mutable registry state) and ``multiplayer`` is pure
-dict-in/dict-out. The data-driven table supports both lifetimes via
+dict-in/dict-out. ``crafting`` likewise stays per-request after
+TF-CRAFT-01c: ``CraftingMechanicsService`` has no ``__init__`` and no
+instance state (verified as-read in ``crafting/service_api.py`` —
+every queue method deep-copies the caller's queue list, runs a pure
+``expansions2`` function, and returns a fresh plain list; the queue
+is threaded between HTTP calls by the caller, never held here), so
+``crafting`` is deliberately *not* in ``_STATEFUL_SEGMENTS``. The
+data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
 Registration is data-driven: ``_ROUTE_TABLE`` rows are
@@ -169,10 +182,17 @@ from common_lib.modules.game_engine.mechanics.cosmetics.service_api import (
     ValidateDecorationRequest,
 )
 from common_lib.modules.game_engine.mechanics.crafting.service_api import (
+    ConsumeProductionRequest,
     CookItemRequest,
     CraftRecipeRequest,
     CraftingMechanicsService,
     DiscoverMixRequest,
+    InputStarvationRequest,
+    QueueCancelRequest,
+    QueueEnqueueRequest,
+    QueueRushRequest,
+    QueueTickRequest,
+    StaffingDemandRequest,
     TemperItemRequest,
 )
 from common_lib.modules.game_engine.mechanics.creatures.service_api import (
@@ -610,6 +630,26 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("crafting", "discover_mix", CraftingMechanicsService, DiscoverMixRequest),
     ("crafting", "cook_item", CraftingMechanicsService, CookItemRequest),
     ("crafting", "temper_item", CraftingMechanicsService, TemperItemRequest),
+    # crafting queued production + settlement consumers (TF-CRAFT-01c,
+    # TF-CRAFT-01b stateless facade; queue dicts in/out per request —
+    # crafting stays OUT of _STATEFUL_SEGMENTS, see module docstring)
+    ("crafting", "queue_enqueue", CraftingMechanicsService, QueueEnqueueRequest),
+    ("crafting", "queue_tick", CraftingMechanicsService, QueueTickRequest),
+    ("crafting", "queue_cancel", CraftingMechanicsService, QueueCancelRequest),
+    ("crafting", "queue_rush", CraftingMechanicsService, QueueRushRequest),
+    (
+        "crafting",
+        "consume_production",
+        CraftingMechanicsService,
+        ConsumeProductionRequest,
+    ),
+    ("crafting", "staffing_demand", CraftingMechanicsService, StaffingDemandRequest),
+    (
+        "crafting",
+        "input_starvation",
+        CraftingMechanicsService,
+        InputStarvationRequest,
+    ),
     # dishonored
     ("dishonored", "blink_resolve", DishonoredMechanicsService, BlinkResolveRequest),
     ("dishonored", "chaos_compute", DishonoredMechanicsService, ChaosComputeRequest),
