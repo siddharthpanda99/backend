@@ -2276,6 +2276,117 @@ def get_bake_tile_file(bake_id: str, filename: str) -> FileResponse:
 
 
 # ----------------------------------------------------------------------
+# TF-21i bake listing (thin; bake artifacts read-only)
+# ----------------------------------------------------------------------
+#
+# Additive section directly after the TF-21g tile-serving section (TF-21i,
+# sole owner this wave). Sibling-relative path under the terraforge
+# prefix (the router is mounted at ``/api/v1/game-engine/terraforge``):
+#
+# - ``GET /tiles`` -> ``{bakes: [{bake_id, complete, tile_count,
+#   present_count, world_hash, manifest_ok, error}]}`` scanning the
+#   bakes root (``GENERATED_CONTENT/terraforge_bakes``, this module's
+#   ``GENERATED_CONTENT`` global + ``_BAKE_OUT_SUBDIR`` exactly as
+#   TF-21g ``_resolve_tile_bake_dir`` does; tests monkeypatch the
+#   global to a tmp root).
+#
+# Entries are directory names from a scandir of the bakes root, sorted
+# by ``bake_id`` -- there is no user-supplied id parameter on this
+# listing route, so no traversal input reaches a path join here.
+# Non-directories in the root are ignored, and a symlinked directory
+# resolving outside the bakes root is ignored (never followed out).
+# A missing bakes root is NOT an error: 200 ``{bakes: []}``.
+#
+# Per-bake summary is derived AS-READ from ``manifest.json``'s
+# ``tiles`` list (the top-level ``tile_count``/``completed_count``
+# scalars are deliberately not trusted -- counts come from the tiles):
+# - ``tile_count`` = ``len(tiles)``; ``present_count`` = tiles whose
+#   ``state`` is ``complete`` or ``resume-skipped`` (present/completed).
+# - ``complete`` = manifest parses AND ``tiles`` is non-empty AND
+#   every tile's ``state`` is ``complete``/``resume-skipped``.
+# - ``world_hash`` = the manifest's ``world_hash`` string, else
+#   ``None`` (key always present, null when unavailable).
+#
+# A single corrupt bake NEVER fails the whole listing: a missing
+# manifest, unreadable/invalid-JSON manifest, or a parsed manifest
+# whose shape is not a dict with a ``tiles`` list yields one entry
+# with ``manifest_ok=False``, zero counts, ``complete=False``,
+# ``world_hash=None`` and ``error`` naming the failure kind:
+# ``"missing"`` (no ``manifest.json``), the exception class name
+# (``"JSONDecodeError"`` for invalid JSON, ``"OSError"`` /
+# ``"UnicodeDecodeError"`` for unreadable bytes), or
+# ``"invalid_shape"`` (parsed JSON is not a manifest-shaped dict).
+# ``manifest_ok=True`` entries carry ``error=None``.
+#
+# Flag: ``TERRAFORGE_TILED_BAKE`` via TF-21g ``_require_tiled_bake_enabled``
+# at handler entry; off -> ``FeatureDisabledError`` -> 503 via
+# ``_http_error``. No new flag. Route order vs TF-21g is immaterial:
+# ``/tiles`` matches one fewer segment than ``/tiles/{bake_id}/...``.
+
+
+def _tile_bake_summary(bake_id: str, bake_dir: Path) -> dict[str, Any]:
+    """Manifest summary for one scanned bake dir (never raises)."""
+    entry: dict[str, Any] = {
+        "bake_id": bake_id,
+        "complete": False,
+        "tile_count": 0,
+        "present_count": 0,
+        "world_hash": None,
+        "manifest_ok": False,
+        "error": None,
+    }
+    manifest_path = bake_dir / _TILE_MANIFEST_FILENAME
+    if not manifest_path.is_file():
+        entry["error"] = "missing"
+        return entry
+    try:
+        parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        entry["error"] = type(exc).__name__
+        return entry
+    tiles = parsed.get("tiles") if isinstance(parsed, dict) else None
+    if not isinstance(tiles, list):
+        entry["error"] = "invalid_shape"
+        return entry
+    present = [
+        tile
+        for tile in tiles
+        if isinstance(tile, dict)
+        and tile.get("state") in ("complete", "resume-skipped")
+    ]
+    entry["tile_count"] = len(tiles)
+    entry["present_count"] = len(present)
+    entry["complete"] = bool(tiles) and len(present) == len(tiles)
+    world_hash = parsed.get("world_hash")
+    entry["world_hash"] = world_hash if isinstance(world_hash, str) else None
+    entry["manifest_ok"] = True
+    return entry
+
+
+@router.get("/tiles")
+def list_bake_tiles() -> dict[str, Any]:
+    """List bake ids with manifest summaries under the terraforge bakes root."""
+    try:
+        _require_tiled_bake_enabled()
+        base = (GENERATED_CONTENT / _BAKE_OUT_SUBDIR).resolve()
+        if not base.is_dir():
+            return {"bakes": []}
+        bakes: list[dict[str, Any]] = []
+        for scandir_entry in sorted(base.iterdir(), key=lambda p: p.name):
+            # Dir names only (no user-supplied id on this route); a
+            # symlink resolving outside the bakes root is ignored.
+            if not scandir_entry.is_dir():
+                continue
+            resolved = scandir_entry.resolve()
+            if resolved == base or not resolved.is_relative_to(base):
+                continue
+            bakes.append(_tile_bake_summary(scandir_entry.name, resolved))
+        return {"bakes": bakes}
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
 # TF-19h voxel mesh facade (thin; stateless dict-in/dict-out)
 # ----------------------------------------------------------------------
 #
