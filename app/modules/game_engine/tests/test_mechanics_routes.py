@@ -37,11 +37,12 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     from app.modules.game_engine.routes.mechanics_router import router
 
     post_routes = [r for r in router.routes if "POST" in (r.methods or set())]
-    # 130 = 109 (INT-3c) + 21 INT-3d rows: farming/sailing/epidemic/
-    # food_web/weather x3 each, time expansions2 x3, dishonored
-    # expansions2 x3 (time ephemeris alias still omitted).
-    assert len(post_routes) == 130
-    assert len(router.routes) == 130
+    # 133 = 130 (INT-3c 109 + INT-3d 21) + 3 INT-3e equipment rows:
+    # list_catalogue / validate_only / resolve_build (time ephemeris
+    # alias still omitted; vehicles customization stays on
+    # customization_router, not duplicated here).
+    assert len(post_routes) == 133
+    assert len(router.routes) == 133
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -115,6 +116,31 @@ def test_flag_off_503(client, monkeypatch):
     )
     assert resp.status_code == 503
     assert "disabled" in resp.json()["detail"]["error"].lower()
+
+
+def test_equipment_resolve_build_200_anchor(client):
+    # INT-3e: (33 rifle base + 5 heavy receiver) x 1.25 Mighty = 47.5.
+    resp = client.post(
+        f"{BASE}/equipment/resolve-build",
+        json={
+            "item_id": "rifle",
+            "installed": {"receiver": "parts:rifle_receiver_heavy"},
+            "affix_ids": ["equipment:mighty"],
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["stats"]["damage"] == pytest.approx(47.5)
+    assert body["archetype"] == "rifle"
+
+
+def test_equipment_list_catalogue_200_empty_body(client):
+    resp = client.post(f"{BASE}/equipment/list-catalogue", json={})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["archetype_names"] == ["pistol", "rifle", "sniper", "shotgun"]
 
 
 def test_unknown_module_path_404(client):

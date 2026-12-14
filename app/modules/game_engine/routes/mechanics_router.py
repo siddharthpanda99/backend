@@ -45,6 +45,14 @@ edits — out of scope for this router):
 - ``clothwear`` / ``softbody`` / ``sandbox`` services live under
   ``mechanics/physics/<name>/service_api.py`` but keep the bare module
   name as their route segment.
+- ``equipment`` (INT-3e): ``list_catalogue`` is tenant-only with no
+  service request model, so a route-local empty-body model
+  (``_ListEquipmentCatalogueRequest``) binds it — the loot pattern.
+  The same ``WeaponCustomizationService`` is also served by
+  ``customization_router`` at ``/weapons/*``; these rows close the
+  mechanics-segment gap only (vehicles customization is likewise
+  already live on ``customization_router`` and is deliberately not
+  duplicated here).
 - A few service kwargs are not in their request models and therefore
   always take the service default over HTTP (e.g. traversal
   ``slip_per_s``/``grace_s``/``drain_per_s``/``speed_mps``/
@@ -148,6 +156,11 @@ from common_lib.modules.game_engine.mechanics.epidemic.service_api import (
     EstimateReffRequest,
     SeedAndCureRequest,
     SimulateRunRequest,
+)
+from common_lib.modules.game_engine.mechanics.equipment.service_api import (
+    ResolveWeaponBuildRequest,
+    ValidateWeaponBuildRequest,
+    WeaponCustomizationService,
 )
 from common_lib.modules.game_engine.mechanics.farming.service_api import (
     FarmingMechanicsService,
@@ -309,6 +322,18 @@ def _http_error(exc: GameEngineError) -> HTTPException:
 
 class _ListBuiltinTablesRequest(BaseModel):
     """Route-local empty-body model for ``loot.list_builtin_tables``.
+
+    The service method takes only ``tenant_id`` and the service_api
+    layer defines no request model for it (see module docstring).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    tenant_id: str | None = None
+
+
+class _ListEquipmentCatalogueRequest(BaseModel):
+    """Route-local empty-body model for ``equipment.list_catalogue``.
 
     The service method takes only ``tenant_id`` and the service_api
     layer defines no request model for it (see module docstring).
@@ -556,6 +581,25 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         ApplyAttributionRequest,
     ),
     ("dishonored", "detect_rampage", DishonoredMechanicsService, DetectRampageRequest),
+    # equipment (INT-3e; list_catalogue binds the route-local model)
+    (
+        "equipment",
+        "list_catalogue",
+        WeaponCustomizationService,
+        _ListEquipmentCatalogueRequest,
+    ),
+    (
+        "equipment",
+        "validate_only",
+        WeaponCustomizationService,
+        ValidateWeaponBuildRequest,
+    ),
+    (
+        "equipment",
+        "resolve_build",
+        WeaponCustomizationService,
+        ResolveWeaponBuildRequest,
+    ),
 )
 
 
