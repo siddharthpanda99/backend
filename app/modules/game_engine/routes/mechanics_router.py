@@ -6,20 +6,28 @@ at prefix ``/game-engine/mechanics`` by ``ROUTER_DEFINITIONS``
 (effective path ``/api/v1/game-engine/mechanics``), feature flag
 ``GAME_ENGINE_ENABLED``. INT-3g adds the INT-3f facade segments
 (``character`` / ``collaboration`` / ``minigames`` / ``multiplayer``,
-4 methods each, 133 -> 149 routes).
+4 methods each, 133 -> 149 routes). INT-3h closes the last L2 hole
+(``vehicles``, 149 -> 152 routes): the drivable-vehicle foundation
+(``FixedStepVehicle`` step + ``DamageModel``) gets its mechanics
+facade (``mechanics/vehicles/service_api.py``, 3 methods);
+vehicle *customization* stays solely on ``customization_router``.
 
-Service-instance lifetime (INT-3g): the INT-3c handlers below
-instantiate ``service_class`` per request — correct only for stateless
-facades. ``collaboration`` and ``minigames`` are instance-stateful by
-their ``service_api`` state contracts (one instance owns a
-``PresenceRegistry`` + ``LockManager`` + ``OpLogRegistry`` triple /
-one ``SessionManager``; the ``@node`` layers hold process singletons
-for exactly this reason), so a per-request instance would silently
-drop presence/locks/sessions between HTTP calls. ``_STATEFUL_SEGMENTS``
-therefore resolves those two segments through lazily-created
-module-level singletons (``_SERVICE_SINGLETONS``, one instance per
-service class, created on first request and reused thereafter —
-mirroring the ``@node`` singletons' lifetime within this router).
+Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
+handlers below instantiate ``service_class`` per request — correct
+only for stateless facades. ``collaboration`` and ``minigames`` are
+instance-stateful by their ``service_api`` state contracts (one
+instance owns a ``PresenceRegistry`` + ``LockManager`` +
+``OpLogRegistry`` triple / one ``SessionManager``; the ``@node``
+layers hold process singletons for exactly this reason), so a
+per-request instance would silently drop presence/locks/sessions
+between HTTP calls. ``vehicles`` (INT-3h) is stateful the same way:
+``FixedStepVehicle`` carries pose/velocity/gear between ``step``
+calls, so its facade owns a ``{vehicle_id: (vehicle, damage)}``
+registry. ``_STATEFUL_SEGMENTS`` therefore resolves those three
+segments through lazily-created module-level singletons
+(``_SERVICE_SINGLETONS``, one instance per service class, created on
+first request and reused thereafter — mirroring the ``@node``
+singletons' lifetime within this router).
 The remaining INT-3g segments stay per-request: ``character`` wraps
 ``CharacterCustomizationService``, whose ``__init__`` stores only
 optional def config (methods take wardrobe dicts in and work on
@@ -332,6 +340,12 @@ from common_lib.modules.game_engine.mechanics.ui.service_api import (
     LockpickAttemptRequest,
     StackOpsRequest,
     UiMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.vehicles.service_api import (
+    ApplyDamageRequest,
+    CreateVehicleRequest,
+    StepVehicleRequest,
+    VehiclesMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.vfx.service_api import (
     BlastCalcRequest,
@@ -704,13 +718,19 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         MultiplayerMechanicsService,
         TransferClaimRequest,
     ),
+    # vehicles (INT-3h, STATEFUL — module-level singleton, see docstring;
+    # customization stays on customization_router, not duplicated here)
+    ("vehicles", "create_vehicle", VehiclesMechanicsService, CreateVehicleRequest),
+    ("vehicles", "step_vehicle", VehiclesMechanicsService, StepVehicleRequest),
+    ("vehicles", "apply_damage", VehiclesMechanicsService, ApplyDamageRequest),
 )
 
 
-# Instance-stateful segments (INT-3g): their service owns the
-# presence/lock/oplog registries or the SessionManager, so the
-# instance must outlive a single HTTP request. See module docstring.
-_STATEFUL_SEGMENTS = frozenset({"collaboration", "minigames"})
+# Instance-stateful segments (INT-3g; vehicles added INT-3h): their
+# service owns the presence/lock/oplog registries, the SessionManager,
+# or the {vehicle_id: (FixedStepVehicle, DamageModel)} registry, so
+# the instance must outlive a single HTTP request. See module docstring.
+_STATEFUL_SEGMENTS = frozenset({"collaboration", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}
 
 
