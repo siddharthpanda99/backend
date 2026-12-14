@@ -127,6 +127,8 @@ from common_lib.modules.game_engine.terraforge.projects_versioning_store import 
 )
 from common_lib.modules.game_engine.terraforge.runtime.service_api import (
     BuildGraphRequest,
+    ExecutePartialRequest,
+    ExecutePlanRequest,
     GenerationGraphMechanicsService,
     PartialRegenerationPlanRequest,
     RequestPartialRegenerationRequest,
@@ -1549,6 +1551,65 @@ def three_way_project_versions(
             "theirs_id": request.theirs_id,
             **encode_missing(report),
         }
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-44c generation-graph executor (thin; handlers as DATA)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-44c, sole owner this
+# wave). Sibling-relative paths under the ``/generation-graph`` prefix
+# (the router is mounted at ``/api/v1/game-engine/terraforge``):
+#
+# - ``POST /generation-graph/execute-plan`` -> executor result
+#   ``{status, outputs, executed, skipped_locked, events}`` for an
+#   explicit rerun set / plan dict.
+# - ``POST /generation-graph/execute-partial`` -> same plus the
+#   foundation ``plan`` dump (downstream-only, locks honoured).
+#
+# Handlers are DATA here, never callables (the executor core's
+# ``{kind: callable}`` registry cannot cross HTTP): ``handler_kinds``
+# binds each stage kind to a builtin pure kind (``constant`` /
+# ``add`` (aliases ``add_dep``/``sum``) / ``concat``) defined in
+# ``runtime/service_api.py``; arbitrary Python handlers stay
+# in-process only via ``runtime/executor``. Request shapes are the
+# ``runtime.service_api`` models verbatim (rule 15); the
+# ``GAME_MECHANICS_GENERATION_GRAPH_ENABLED`` gate lives in the
+# service (off -> ``FeatureDisabledError`` -> 503 via
+# ``_http_error``; unknown handler kind / bad stage / unknown rerun
+# id -> typed ``InvalidArgumentError`` -> 400 via ``_http_error``).
+
+
+@router.post("/generation-graph/execute-plan")
+def generation_graph_execute_plan(request: ExecutePlanRequest) -> dict[str, Any]:
+    """Execute a rerun plan/set with builtin handlers-as-data."""
+    try:
+        return _generation_graph_service().execute_plan(
+            request.stages,
+            request.rerun_stage_ids,
+            initial_outputs=request.initial_outputs,
+            handler_kinds=request.handler_kinds,
+            plan=request.plan,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/generation-graph/execute-partial")
+def generation_graph_execute_partial(request: ExecutePartialRequest) -> dict[str, Any]:
+    """Plan (foundation) then execute a partial regeneration."""
+    try:
+        return _generation_graph_service().execute_partial(
+            request.stages,
+            request.changed_stage_ids,
+            locks=request.locks,
+            initial_outputs=request.initial_outputs,
+            handler_kinds=request.handler_kinds,
+            tenant_id=request.tenant_id,
+        )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
