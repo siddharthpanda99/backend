@@ -70,6 +70,9 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     GoodCatalogSpec,
     HealthResponse,
     LandmassType,
+    ProjectFile,
+    ProjectSaveResponse,
+    ProjectsListResponse,
     ProposeLandmarksRequest,
     ProposeLandmarksResult,
     SegmentLayoutRequest,
@@ -102,6 +105,9 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     ValidationReport,
     ValidationRequest,
     WORLD_POINTS_HTTP_MAX,
+)
+from common_lib.modules.game_engine.terraforge.projects_store import (
+    ProjectNotFoundError,
 )
 from common_lib.modules.game_engine.terraforge.service import TerraForgeService
 from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
@@ -145,6 +151,8 @@ def _http_error(exc: TerraForgeError) -> HTTPException:
         return HTTPException(status_code=503, detail=detail)
     if isinstance(exc, ProjectValidationError):
         return HTTPException(status_code=422, detail=detail)
+    if isinstance(exc, ProjectNotFoundError):
+        return HTTPException(status_code=404, detail=detail)
     if isinstance(exc, (InvalidArgumentError, DAGError)):
         return HTTPException(status_code=400, detail=detail)
     return HTTPException(status_code=500, detail=detail)
@@ -1026,6 +1034,68 @@ def ssot_package_manifest(request: SsotPackageRequest) -> SsotPackageResponse:
                 heightmap_res=request.heightmap_res, **_ssot_world_kwargs(request)
             )
         )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Projects persistence (file-backed .gengine store; thin CRUD over the
+# TerraForgeService project methods — request/response SSOT is
+# schemas.ProjectFile / ProjectSaveResponse / ProjectsListResponse)
+# ----------------------------------------------------------------------
+#
+# POST/PUT accept a bare ProjectFile JSON body (typed dict here so
+# document validation inside the store surfaces as typed 400, not
+# framework 422); the server assigns the id
+# (sanitised slug of the project name + short content hash) and
+# returns 201 {id, ..., project}. GET /projects/{id} returns the bare
+# ProjectFile. PUT/DELETE take the id from the path (DELETE -> 204).
+# Flag-off -> 503; invalid id/document -> 400 typed; missing -> 404
+# typed (ProjectNotFoundError) — all via ``_http_error``.
+
+
+@router.post("/projects", response_model=ProjectSaveResponse, status_code=201)
+def create_project(request: dict[str, Any]) -> ProjectSaveResponse:
+    """Create a project (server-assigned id); 201 + stored document."""
+    try:
+        return ProjectSaveResponse(**_service().save_project(None, request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/projects", response_model=ProjectsListResponse)
+def list_projects() -> ProjectsListResponse:
+    """List project summaries (id/name/seed/updated_at/size)."""
+    try:
+        return ProjectsListResponse(**_service().list_projects())
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/projects/{project_id}", response_model=ProjectFile)
+def get_project(project_id: str) -> ProjectFile:
+    """Return the full stored ProjectFile document (404 when absent)."""
+    try:
+        return ProjectFile(**_service().get_project(project_id)["project"])
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/projects/{project_id}", response_model=ProjectSaveResponse)
+def update_project(project_id: str, request: dict[str, Any]) -> ProjectSaveResponse:
+    """Atomically replace one stored project document."""
+    try:
+        return ProjectSaveResponse(**_service().save_project(project_id, request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.delete("/projects/{project_id}", status_code=204)
+def delete_project(project_id: str) -> Response:
+    """Delete one stored project (204; 404 when absent)."""
+    try:
+        _service().delete_project(project_id)
+        return Response(status_code=204)
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
