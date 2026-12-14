@@ -41,21 +41,25 @@ class CliInvokeRequest(BaseModel):
     approved: bool = Field(
         default=False, description="Explicit approval for approval-gated nodes."
     )
+    choice_id: str | None = Field(
+        default=None,
+        description="Picked choice id (Track L choice protocol); forwarded at payload level.",
+    )
 
 
 @router.post("/invoke")
 def invoke_cli(payload: CliInvokeRequest) -> dict[str, Any]:
     """Execute one CLI invocation via the common_lib dispatcher."""
-    result = run_cli_invoke(
-        {
-            "node": payload.node,
-            "module": payload.module,
-            "method": payload.method,
-            "args": payload.args,
-            "approved": payload.approved,
-        },
-        via_http=True,
-    )
+    _invoke_payload: dict[str, Any] = {
+        "node": payload.node,
+        "module": payload.module,
+        "method": payload.method,
+        "args": payload.args,
+        "approved": payload.approved,
+    }
+    if payload.choice_id is not None:
+        _invoke_payload["choice_id"] = payload.choice_id
+    result = run_cli_invoke(_invoke_payload, via_http=True)
     logger.info(
         "cli.http.invoke.completed",
         extra={
