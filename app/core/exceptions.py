@@ -144,7 +144,13 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         # Pass the exception's headers through (e.g. WWW-Authenticate,
         # Retry-After) instead of dropping them.
         detail = exc.detail
-        message = detail.get("error") or str(detail)
+        # TF-67g F2b: fallback chain error -> message -> str(detail).
+        # "message" covers dict details like audio's
+        # {"message": "lyrics rejected", ...} and LCA/ETRM
+        # {"code": ..., "message": ...}; {"errors": [...]} details
+        # (decision routes, agentic_os) have neither and keep the
+        # legacy str(detail) fallback. Detail itself is preserved.
+        message = detail.get("error") or detail.get("message") or str(detail)
         return _build_error_response(
             status_code=exc.status_code,
             code=f"HTTP_{exc.status_code}",
@@ -154,6 +160,10 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
             exc=exc,
             headers=exc.headers,
         )
+    # TF-67g F2b: non-dict path keeps the legacy body byte-identically
+    # (message=str(detail), detail=None) but must not drop exc.headers
+    # (e.g. WWW-Authenticate on a string-detail 401) — _build_error_response
+    # already accepts headers; wire them through on both paths.
     return _build_error_response(
         status_code=exc.status_code,
         code=f"HTTP_{exc.status_code}",
@@ -161,6 +171,7 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         module=module,
         detail=None,
         exc=exc,
+        headers=exc.headers,
     )
 
 
