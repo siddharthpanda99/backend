@@ -61,6 +61,98 @@ def _build_approved_action(decision: Dict[str, Any]) -> Dict[str, Any]:
     return approved
 
 
+def _token_counts_from_usage(raw: Any) -> tuple[int | None, int | None]:
+    """(input_tokens, output_tokens) from any usage shape, else (None, None).
+
+    Accepts LangChain ``usage_metadata`` (input/output spellings),
+    OpenAI-compat flat keys (prompt/completion spellings), a nested
+    ``token_usage`` dict, and SDK objects. ``None`` = provider
+    reported nothing — callers omit the fields instead of emitting
+    zeros that read as measured usage.
+    """
+    if raw is None:
+        return None, None
+    if hasattr(raw, "model_dump"):
+        try:
+            raw = raw.model_dump()
+        except Exception:  # noqa: BLE001 — fall through to attribute reads
+            pass
+    if not isinstance(raw, dict):
+        raw = {
+            "input_tokens": getattr(raw, "input_tokens", None),
+            "output_tokens": getattr(raw, "output_tokens", None),
+            "prompt_tokens": getattr(raw, "prompt_tokens", None),
+            "completion_tokens": getattr(raw, "completion_tokens", None),
+        }
+
+    def _coerce(value: Any) -> int | None:
+        return (
+            int(value)
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+            else None
+        )
+
+    input_tokens = _coerce(raw.get("input_tokens", raw.get("prompt_tokens")))
+    output_tokens = _coerce(raw.get("output_tokens", raw.get("completion_tokens")))
+    return input_tokens, output_tokens
+
+
+def _extract_token_usage(output: Any) -> tuple[int | None, int | None]:
+    """Token counts from an ``on_chat_model_end`` output payload.
+
+    LangGraph events carry an ``AIMessage`` object (not a dict), a
+    ``ChatResult``, or a ``{"messages": [...]}`` dict. Previously only
+    the dict shape was read, so real provider usage always surfaced
+    as zeros. Checks, in order: ``usage_metadata``, flat
+    ``response_metadata`` keys, nested ``response_metadata["token_usage"]``,
+    and a direct ``usage`` attribute/dict.
+    """
+    candidates: list[Any] = []
+    if isinstance(output, dict):
+        messages = output.get("messages") or []
+        if isinstance(messages, list) and messages:
+            candidates.append(messages[-1])
+        candidates.append(output)
+    else:
+        generations = getattr(output, "generations", None) or []
+        if generations:
+            first = generations[0]
+            candidates.append(getattr(first, "message", first))
+        candidates.append(output)
+    for candidate in candidates:
+        if candidate is None:
+            continue
+        usage_metadata = (
+            candidate.get("usage_metadata")
+            if isinstance(candidate, dict)
+            else getattr(candidate, "usage_metadata", None)
+        )
+        counts = _token_counts_from_usage(usage_metadata)
+        if counts != (None, None):
+            return counts
+        metadata = (
+            candidate.get("response_metadata")
+            if isinstance(candidate, dict)
+            else getattr(candidate, "response_metadata", None)
+        )
+        if isinstance(metadata, dict):
+            counts = _token_counts_from_usage(metadata)
+            if counts != (None, None):
+                return counts
+            counts = _token_counts_from_usage(metadata.get("token_usage"))
+            if counts != (None, None):
+                return counts
+        direct = (
+            candidate.get("usage")
+            if isinstance(candidate, dict)
+            else getattr(candidate, "usage", None)
+        )
+        counts = _token_counts_from_usage(direct)
+        if counts != (None, None):
+            return counts
+    return None, None
+
+
 def _resolve_hitl_choice_from_decision(
     decision: Dict[str, Any], session_id: str
 ) -> None:
@@ -842,45 +934,19 @@ async def stream_agent_generator(
                 if accum:
                     yield trace("think", "💭 Model reasoning", accum.strip())
                     accum = ""
-                # Extract token usage from LLM response
+                # Extract token usage from LLM response. LangGraph
+                # on_chat_model_end output is an AIMessage/ChatResult
+                # object (not a dict) — the shared extractor handles
+                # object, dict, usage_metadata and flat/nested metadata
+                # shapes. None = provider reported no usage.
                 result = ev.get("data", {}).get("output", {})
                 msg_list = (
                     result.get("messages", []) if isinstance(result, dict) else []
                 )
-                input_tokens = 0
-                output_tokens = 0
+                _in_tokens, _out_tokens = _extract_token_usage(result)
+                input_tokens = _in_tokens or 0
+                output_tokens = _out_tokens or 0
                 llm_duration = 0.0
-                if msg_list:
-                    last_msg = msg_list[-1] if isinstance(msg_list, list) else msg_list
-                    if hasattr(last_msg, "response_metadata"):
-                        usage = last_msg.response_metadata.get("token_usage", {}) or {}
-                        if isinstance(usage, dict):
-                            input_tokens = (
-                                usage.get("prompt_tokens", 0)
-                                or usage.get("input_tokens", 0)
-                                or 0
-                            )
-                            output_tokens = (
-                                usage.get("completion_tokens", 0)
-                                or usage.get("output_tokens", 0)
-                                or 0
-                            )
-                    elif isinstance(last_msg, dict):
-                        usage = (
-                            last_msg.get("response_metadata", {}).get("token_usage", {})
-                            or {}
-                        )
-                        if isinstance(usage, dict):
-                            input_tokens = (
-                                usage.get("prompt_tokens", 0)
-                                or usage.get("input_tokens", 0)
-                                or 0
-                            )
-                            output_tokens = (
-                                usage.get("completion_tokens", 0)
-                                or usage.get("output_tokens", 0)
-                                or 0
-                            )
 
                 if llm_call_count in llm_start_times:
                     llm_duration = (
@@ -939,19 +1005,22 @@ async def stream_agent_generator(
                         agent_id=agent_id,
                         correlation_id=correlation_id,
                     )
-                # Emit token usage SSE event for frontend
-                yield _enc(
-                    {
-                        "event_type": "token_usage",
-                        "provider": provider,
-                        "model": model_name,
-                        "input_tokens": input_tokens,
-                        "output_tokens": output_tokens,
-                        "cost_usd": cost_usd,
-                        "duration_ms": round(llm_duration, 2),
-                        "llm_call_number": llm_call_count,
-                    }
-                )
+                # Emit token usage SSE event for frontend. When the
+                # provider reported no usage, OMIT the token/cost
+                # fields honestly (consumers fall back to estimates)
+                # instead of emitting zeros that read as measured.
+                _usage_payload: dict[str, Any] = {
+                    "event_type": "token_usage",
+                    "provider": provider,
+                    "model": model_name,
+                    "duration_ms": round(llm_duration, 2),
+                    "llm_call_number": llm_call_count,
+                }
+                if _in_tokens is not None or _out_tokens is not None:
+                    _usage_payload["input_tokens"] = input_tokens
+                    _usage_payload["output_tokens"] = output_tokens
+                    _usage_payload["cost_usd"] = cost_usd
+                yield _enc(_usage_payload)
 
             elif kind == "on_tool_start":
                 inp = ev.get("data", {}).get("input", "")
