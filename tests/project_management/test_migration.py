@@ -19,23 +19,33 @@ class TestModelRegistration:
     def test_metadata_contains_pm_tables(self):
         """All PM tables should be prefixed with ``pm_``."""
         from common_lib.modules.project_management.init_db import get_pm_metadata
+
         metadata = get_pm_metadata()
         pm_tables = [t for t in metadata.tables.keys() if t.startswith("pm_")]
         assert len(pm_tables) > 20, (
-            f"Expected 20+ PM tables, got {len(pm_tables)}. "
-            f"Tables: {sorted(pm_tables)}"
+            f"Expected 20+ PM tables, got {len(pm_tables)}. Tables: {sorted(pm_tables)}"
         )
 
     def test_core_tables_exist(self):
         """Critical core tables must be present."""
         from common_lib.modules.project_management.init_db import get_pm_metadata
+
         metadata = get_pm_metadata()
         required = [
-            "pm_projects", "pm_issues", "pm_sprints", "pm_workflows",
-            "pm_releases", "pm_organizations", "pm_workspaces",
-            "pm_work_graph_nodes", "pm_work_graph_edges",
-            "pm_offline_mutations", "pm_offline_cache",
-            "pm_goals", "pm_objectives", "pm_key_results",
+            "pm_projects",
+            "pm_issues",
+            "pm_sprints",
+            "pm_workflows",
+            "pm_releases",
+            "pm_organizations",
+            "pm_workspaces",
+            "pm_work_graph_nodes",
+            "pm_work_graph_edges",
+            "pm_offline_mutations",
+            "pm_offline_cache",
+            "pm_goals",
+            "pm_objectives",
+            "pm_key_results",
         ]
         for name in required:
             assert name in metadata.tables, f"Missing required table: {name}"
@@ -43,6 +53,7 @@ class TestModelRegistration:
     def test_pm_tablename_convention(self):
         """Every PM table must use the ``pm_`` prefix convention."""
         from common_lib.modules.project_management.init_db import get_pm_metadata
+
         metadata = get_pm_metadata()
         pm_tables = [t for t in metadata.tables.keys() if t.startswith("pm_")]
         bad = [t for t in pm_tables if not t.startswith("pm_")]
@@ -55,6 +66,7 @@ class TestModelRegistration:
         ``pm_watchers``) use a composite primary key.
         """
         from common_lib.modules.project_management.init_db import get_pm_metadata
+
         metadata = get_pm_metadata()
         pm_tables = {k: v for k, v in metadata.tables.items() if k.startswith("pm_")}
         tables_without_pk = []
@@ -62,26 +74,42 @@ class TestModelRegistration:
             pk = [c for c in table.columns if c.primary_key]
             if not pk:
                 tables_without_pk.append(name)
-        assert not tables_without_pk, f"Tables without primary keys: {tables_without_pk}"
+        assert not tables_without_pk, (
+            f"Tables without primary keys: {tables_without_pk}"
+        )
 
 
 class TestCreateTables:
     """Verify ``create_pm_tables()`` works correctly."""
 
     def test_create_tables_calls_create_all(self):
-        """``create_pm_tables`` should call ``SQLModel.metadata.create_all``."""
+        """``create_pm_tables`` should call ``SQLModel.metadata.create_all``,
+        scoped to PM-owned tables only (an unscoped call emits DDL for every
+        module's models in the process-global metadata)."""
         from common_lib.modules.project_management.init_db import create_pm_tables
+
         mock_engine = MagicMock()
         with patch.object(SQLModel.metadata, "create_all") as mock_create:
             result = create_pm_tables(mock_engine)
             assert result is True
-            mock_create.assert_called_once_with(mock_engine)
+            mock_create.assert_called_once()
+            args, kwargs = mock_create.call_args
+            assert args == (mock_engine,)
+            tables = kwargs.get("tables") or []
+            assert tables, "create_all must be scoped with tables=[...]"
+            assert all(t.key.startswith("pm_") for t in tables), (
+                f"Scoped tables must all be PM-owned: "
+                f"{sorted(t.key for t in tables if not t.key.startswith('pm_'))}"
+            )
 
     def test_create_tables_returns_false_on_error(self):
         """``create_pm_tables`` should return ``False`` if creation fails."""
         from common_lib.modules.project_management.init_db import create_pm_tables
+
         mock_engine = MagicMock()
-        with patch.object(SQLModel.metadata, "create_all", side_effect=Exception("DB error")):
+        with patch.object(
+            SQLModel.metadata, "create_all", side_effect=Exception("DB error")
+        ):
             result = create_pm_tables(mock_engine)
             assert result is False
 
@@ -111,6 +139,7 @@ class TestDataRoundTrip:
     def test_issue_round_trip(self):
         """Create an ``Issue``, dump it, verify fields."""
         from common_lib.modules.project_management.models import Issue
+
         issue = Issue(
             project_id="proj-1",
             title="Test Issue",
@@ -126,6 +155,7 @@ class TestDataRoundTrip:
     def test_sprint_round_trip(self):
         """Create a ``Sprint``, dump it, verify fields."""
         from common_lib.modules.project_management.models import Sprint
+
         sprint = Sprint(
             project_id="proj-1",
             name="Sprint 1",
@@ -139,7 +169,10 @@ class TestDataRoundTrip:
 
     def test_work_graph_node_round_trip(self):
         """Create a ``WorkGraphNode``, dump it, verify fields."""
-        from common_lib.modules.project_management.universal_graph.models import WorkGraphNode
+        from common_lib.modules.project_management.universal_graph.models import (
+            WorkGraphNode,
+        )
+
         node = WorkGraphNode(
             workspace_id="ws-1",
             entity_type="issue",
@@ -155,7 +188,10 @@ class TestDataRoundTrip:
 
     def test_work_graph_edge_round_trip(self):
         """Create a ``WorkGraphEdge``, dump it, verify fields."""
-        from common_lib.modules.project_management.universal_graph.models import WorkGraphEdge
+        from common_lib.modules.project_management.universal_graph.models import (
+            WorkGraphEdge,
+        )
+
         edge = WorkGraphEdge(
             workspace_id="ws-1",
             source_type="issue",
@@ -176,13 +212,21 @@ class TestModelConstraints:
 
     def test_graph_node_unique_constraint(self):
         """WorkGraphNode must have a UNIQUE constraint on (workspace_id, entity_type, entity_id)."""
-        from common_lib.modules.project_management.universal_graph.models import WorkGraphNode
-        assert hasattr(WorkGraphNode, "__table_args__"), "Expected __table_args__ on WorkGraphNode"
+        from common_lib.modules.project_management.universal_graph.models import (
+            WorkGraphNode,
+        )
+
+        assert hasattr(WorkGraphNode, "__table_args__"), (
+            "Expected __table_args__ on WorkGraphNode"
+        )
         args = WorkGraphNode.__table_args__
         # Find UniqueConstraint among table args
         from sqlalchemy import UniqueConstraint
+
         uqs = [a for a in args if isinstance(a, UniqueConstraint)]
-        assert len(uqs) == 1, f"Expected 1 UniqueConstraint on WorkGraphNode, found {len(uqs)}"
+        assert len(uqs) == 1, (
+            f"Expected 1 UniqueConstraint on WorkGraphNode, found {len(uqs)}"
+        )
         col_names = [c.name for c in uqs[0].columns]
         assert "entity_type" in col_names
         assert "entity_id" in col_names
@@ -190,8 +234,16 @@ class TestModelConstraints:
 
     def test_graph_edge_unique_constraint(self):
         """WorkGraphEdge must have a UNIQUE constraint on (source, target, relationship)."""
-        from common_lib.modules.project_management.universal_graph.models import WorkGraphEdge
+        from common_lib.modules.project_management.universal_graph.models import (
+            WorkGraphEdge,
+        )
+
         assert hasattr(WorkGraphEdge, "__table_args__")
         from sqlalchemy import UniqueConstraint
-        uqs = [a for a in WorkGraphEdge.__table_args__ if isinstance(a, UniqueConstraint)]
-        assert len(uqs) == 1, f"Expected 1 UniqueConstraint on WorkGraphEdge, found {len(uqs)}"
+
+        uqs = [
+            a for a in WorkGraphEdge.__table_args__ if isinstance(a, UniqueConstraint)
+        ]
+        assert len(uqs) == 1, (
+            f"Expected 1 UniqueConstraint on WorkGraphEdge, found {len(uqs)}"
+        )

@@ -346,6 +346,9 @@ def _spawn_background_tasks(app: FastAPI):
             _seed_self_learning_configs,
             _seed_agent_factory_team_templates,
             _seed_agent_factory_swarm_compositions,
+            _create_nlp2sql_tables,
+            _create_evals_tables,
+            _create_hospital_tables,
             _sync_registry_from_files,
             _seed_ui_nodes,
             _resume_model_downloads,
@@ -1024,7 +1027,22 @@ def _spawn_background_tasks(app: FastAPI):
                     "generic_entities" in SQLModel.metadata.tables,
                 )
                 if _mem_engine is not None:
-                    SQLModel.metadata.create_all(_mem_engine)
+                    # Scoped to public-schema tables ONLY. SQLModel.metadata
+                    # is process-global: an unscoped create_all emits DDL for
+                    # every registered model, including schema-qualified
+                    # ones — central schemas (owned by data_storage init_db,
+                    # which creates the schemas and their tables) and
+                    # own-schema tables (nlp2sql/evals/hospital, owned by
+                    # their modules' flag-gated ensure APIs) — and fails on
+                    # the first schema that does not exist. The tables this
+                    # sync needs (command_definitions, generic_entities, the
+                    # entity-definition tables the memory store writes) are
+                    # public-schema, so the public filter preserves the
+                    # intent while making cross-schema DDL impossible here.
+                    _public_tables = [
+                        t for t in SQLModel.metadata.sorted_tables if not t.schema
+                    ]
+                    SQLModel.metadata.create_all(_mem_engine, tables=_public_tables)
                     print("Startup: SQLModel.metadata.create_all completed")
                 else:
                     print("Warning: SQLModel table auto-create skipped (no engine)")
@@ -1082,6 +1100,7 @@ def _spawn_background_tasks(app: FastAPI):
         if settings.SKIP_REGISTRY_SYNC:
             return
         try:
+            from app.core.common_lib_integration import common_memory
             from common_lib.templates.node_definitions.loader import seed_ui_nodes_to_db
 
             seeded = seed_ui_nodes_to_db(common_memory)
@@ -1285,6 +1304,62 @@ def _spawn_background_tasks(app: FastAPI):
             print("Startup: Scheduler loaded jobs and started active cron loops")
         except Exception as e:
             print(f"Warning: Could not start scheduler: {e}")
+
+    def _create_nlp2sql_tables():
+        # `nlp2sql` is an own-schema (see OWN_SCHEMAS in
+        # data_storage.database.connection): the central initializer never
+        # creates or drops it. `ensure_tables` is the owning module's sole
+        # creator — it creates the schema first (Postgres) or attaches a
+        # sidecar database (SQLite). Runs before `_sync_registry_from_files`
+        # so the registry sync starts from a complete own-schema state. (The
+        # sync's own create_all is scoped to public-schema tables, so this
+        # ordering is belt-and-braces, not load-bearing for DDL safety.)
+        try:
+            from common_lib.modules.nlp2sql.models import ensure_tables
+
+            ensure_tables(engine)
+            print("Startup: NLP2SQL tables created/verified")
+        except Exception as e:
+            print(f"Warning: NLP2SQL table creation failed: {e}")
+
+    def _create_evals_tables():
+        # `evals` is an own-schema (OWN_SCHEMAS in data_storage connection.py):
+        # central init_db must never create or drop it, and it is deliberately
+        # NOT in ALL_SCHEMAS (ADR-0012). The owning module's gated
+        # `apply_schema(apply=True)` is the only sanctioned creator. With
+        # `agent_evals.enabled` + `agent_evals.schema` OFF (the default) it
+        # raises before any DDL; that is reported honestly below as
+        # not-applied — never forced on, never reported as success.
+        try:
+            from common_lib.modules.agent_evals.service import AgentEvalsService
+
+            report = AgentEvalsService().apply_schema(engine=engine, apply=True)
+            print(f"Startup: agent_evals schema applied ({report.get('schema')})")
+        except Exception as e:
+            print(
+                "Startup: agent_evals schema not applied (flag-gated, expected "
+                f"when agent_evals.enabled/.schema are off): {type(e).__name__}: {e}"
+            )
+
+    def _create_hospital_tables():
+        # `hospital` is an own-schema (OWN_SCHEMAS in data_storage
+        # connection.py). `ensure_hm_schema(apply=True)` is the owning
+        # module's sole sanctioned creator and itself respects the
+        # `hospital_management.enabled` / `.schema` flags (OFF by default;
+        # P0 declares no tables), so with flags off this is a reported
+        # no-op — the report says applied=False with the reason.
+        try:
+            from common_lib.modules.hospital_management.core.schema import (
+                ensure_hm_schema,
+            )
+
+            report = ensure_hm_schema(engine, apply=True)
+            print(
+                "Startup: hospital schema ensure "
+                f"applied={report.get('applied')} reason={report.get('reason')}"
+            )
+        except Exception as e:
+            print(f"Warning: hospital schema ensure failed: {type(e).__name__}: {e}")
 
     def _create_pm_tables():
         try:
