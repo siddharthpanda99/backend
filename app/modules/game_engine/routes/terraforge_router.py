@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException
@@ -386,16 +386,546 @@ def get_catalogues() -> CataloguesResponse:
         raise _http_error(exc) from exc
 
 
+class _DagRunRequest(DagRunRequest):
+    """``DagRunRequest`` + TF-44o additive ``handler_mode`` (rule 13/G4).
+
+    Router-local additive subclass (schemas.py stays the contract SSOT;
+    the field defaults to ``"legacy"`` so every pre-TF-44o payload —
+    which has no ``handler_mode`` key — parses and behaves exactly as
+    before). ``"executor"`` opts this one request into the TF-44
+    generation-executor dispatch (see :func:`_run_dag_executor_mode`);
+    it is a per-request mode, not a server-side flag flip.
+    """
+
+    handler_mode: Literal["legacy", "executor"] = "legacy"
+
+
+def _run_dag_executor_mode(request: _DagRunRequest) -> DagRunResponse:
+    """TF-44o: ``POST /dag/run`` via the TF-44 generation executor.
+
+    Router-only adaptation layer (no ``three_d/dag.py`` edit): the
+    seam investigation found ``TerrainDAGExecutor(devices=...)`` is a
+    registry swap, but the TF-44 handlers speak the executor's
+    ``(stage_dict, inputs_by_dep)`` envelope contract, not the DAG
+    adapter ``(inputs, params, ctx) -> ports`` contract — bridging
+    that inside ``dag.py`` would need per-node edge/port translation
+    (``ctx["node_id"]`` + edge maps), i.e. internals beyond the swap.
+    The bake precedent (TF-44i, ``tiled_bake._execute_tile_executor``)
+    instead dispatches through ``runtime.executor.execute_plan`` +
+    ``default_handler_registry()`` at the call site; this helper does
+    the same for the single-raster preview route, translating the
+    legacy ``TerrainDAGExecutor.execute`` ctx (width/height, origin
+    0/0, ``semantic_world``, request ``device`` passthrough) into
+    stage params exactly as the bake translations do (generator
+    ``width``/``height``, ``origin_x/y`` via ``setdefault``, azgaar
+    ``params.world``, edge-derived blend ``port_map``, splat/poisson
+    dependency ordering, legacy Kahn order for final-node selection).
+    That translation is duplicated locally by design (the bake helper
+    lives in ``tiled_bake.py``, outside this slice's owned files);
+    if the bake translation changes, this copy must be re-synced —
+    pinned by ``test_dag_run_executor_mode.py`` equivalence tests.
+
+    Fail-loud typed semantics (never a silent legacy fallback):
+    unknown/unbound kinds get ``execute_plan``'s preflight
+    ``InvalidArgumentError`` (``field="handlers"``, stage kind/id in
+    details) before any handler runs; handler-raised typed errors are
+    unwrapped from ``ExecutorStageError`` preserving their class +
+    details (plus stage kind/id); ``bypass`` nodes and edges consuming
+    a non-primary ``source_port`` (other than ``output``) are refused
+    typed, mirroring TF-44i (the envelope exposes only the primary
+    port as ``grid``). Known divergences from legacy mode, all
+    executor-mode-only: TF-44c builtin kinds (``constant``/``add``/
+    ``concat``) are accepted; ``azgaar_bridge`` requires
+    ``semantic_world`` (no synthetic-world fallback); ``cache_hits``
+    is always 0 and ``cache_misses`` counts executed stages (the
+    legacy HTTP path also builds a fresh executor per request, so
+    its hits are 0 too). Flags/caps/output_node validation and the
+    preview shaping (raster/color/stats kinds) replicate
+    ``TerraForgeService.run_dag_preview`` so the response contract is
+    unchanged; grid values never enter logs (dims/kind/counts only).
+    """
+    import copy
+    import heapq
+
+    import numpy as np
+
+    from common_lib.modules.game_engine.exceptions import (
+        DAGCycleError,
+        DAGMissingInputError,
+        DagResolutionExceededError,
+    )
+    from common_lib.modules.game_engine.feature_flags import (
+        TERRAFORGE_DEVICES,
+        TERRAFORGE_ENABLED,
+    )
+    from common_lib.modules.game_engine.terraforge.runtime.executor import (
+        ExecutorStageError,
+        execute_plan,
+    )
+    from common_lib.modules.game_engine.terraforge.runtime.executor_handlers import (
+        default_handler_registry,
+    )
+    from common_lib.modules.game_engine.terraforge.schemas import (
+        DAG_MAX_RES,
+        PREVIEW_MAX_RES,
+        RasterStats,
+    )
+    from common_lib.modules.game_engine.terraforge.service import (
+        _color_preview_rgba,
+        _raster_stats,
+    )
+    from common_lib.modules.game_engine.terraforge.three_d import devices as devices_mod
+    from common_lib.modules.game_engine.terraforge.three_d.dag import (
+        PRIMARY_PORT,
+        REQUIRED_GROUPS,
+    )
+    from common_lib.modules.game_engine.terraforge.three_d.validation import (
+        downsample_flat,
+    )
+
+    for fname, value in (("width", request.width), ("height", request.height)):
+        if value < 1:
+            raise InvalidArgumentError(f"{fname} must be >= 1", field=fname)
+        if value > DAG_MAX_RES:
+            raise DagResolutionExceededError(fname, value)
+    if not TERRAFORGE_ENABLED.is_enabled(
+        request.tenant_id
+    ) or not TERRAFORGE_DEVICES.is_enabled(request.tenant_id):
+        raise FeatureDisabledError(TERRAFORGE_DEVICES.name)
+
+    dag_obj = request.dag.model_copy(deep=True)
+    if request.output_node is not None and request.output_node not in {
+        n.id for n in dag_obj.nodes
+    }:
+        raise InvalidArgumentError(
+            f"output_node {request.output_node!r} is not a node in this DAG",
+            field="output_node",
+            details={"node_id": request.output_node},
+        )
+    if request.device is not None:
+        devices_mod.resolve_device(request.device)
+        for node in dag_obj.nodes:
+            node.params = dict(node.params)
+            node.params.setdefault("device", request.device)
+
+    def _fail(message: str, *, field: str, details: dict[str, Any]) -> None:
+        raise InvalidArgumentError(message, field=field, details=details)
+
+    nodes_by_id: dict[str, Any] = {}
+    index_of: dict[str, int] = {}
+    for index, node in enumerate(dag_obj.nodes):
+        if node.id in nodes_by_id:
+            _fail(
+                f"duplicate DAG node id {node.id!r}",
+                field="nodes",
+                details={"stage_id": node.id, "kind": node.device_type},
+            )
+        if node.bypass:
+            _fail(
+                f"executor mode: node {node.id!r} (kind {node.device_type!r}) is "
+                "bypassed; executor handlers run their device unconditionally "
+                "and cannot honour bypass — refusing rather than silently "
+                "un-bypassing it (TF-44i bake parity)",
+                field="nodes",
+                details={
+                    "stage_id": node.id,
+                    "kind": node.device_type,
+                    "reason": "bypass_unsupported",
+                },
+            )
+        nodes_by_id[node.id] = node
+        index_of[node.id] = index
+
+    edges_by_target: dict[str, list[Any]] = {nid: [] for nid in nodes_by_id}
+    for edge in dag_obj.edges:
+        if edge.source_node not in nodes_by_id or edge.target_node not in nodes_by_id:
+            raise DAGMissingInputError(
+                edge.target_node,
+                edge.target_port,
+                source_node=edge.source_node,
+                source_port=edge.source_port,
+            )
+        src_kind = nodes_by_id[edge.source_node].device_type
+        primary = PRIMARY_PORT.get(src_kind)
+        if primary is not None and edge.source_port not in (primary, "output"):
+            _fail(
+                f"executor mode: edge {edge.id!r} consumes source_port "
+                f"{edge.source_port!r} of node {edge.source_node!r} "
+                f"(kind {src_kind!r}); executor handlers expose only the "
+                f"primary port {primary!r} as their grid payload, so this "
+                "edge would silently feed the wrong grid — refusing",
+                field="source_port",
+                details={
+                    "stage_id": edge.target_node,
+                    "kind": src_kind,
+                    "edge_id": edge.id,
+                    "source_node": edge.source_node,
+                    "source_port": edge.source_port,
+                    "target_port": edge.target_port,
+                    "primary_port": primary,
+                    "reason": "non_primary_source_port",
+                },
+            )
+        edges_by_target[edge.target_node].append(edge)
+
+    # Legacy-order Kahn (node-list index tie-break, as in
+    # TerrainDAGExecutor.execute + the TF-44i bake) for the echoed
+    # `order` and final-node selection; execute_plan's own
+    # lexicographic order only affects execution scheduling.
+    indegree = {nid: 0 for nid in nodes_by_id}
+    successors: dict[str, list[str]] = {nid: [] for nid in nodes_by_id}
+    for edge in dag_obj.edges:
+        successors[edge.source_node].append(edge.target_node)
+        indegree[edge.target_node] += 1
+    heap: list[tuple[int, str]] = [
+        (index_of[nid], nid) for nid, deg in indegree.items() if deg == 0
+    ]
+    heapq.heapify(heap)
+    remaining = dict(indegree)
+    legacy_order: list[str] = []
+    while heap:
+        _idx, nid = heapq.heappop(heap)
+        legacy_order.append(nid)
+        for succ in successors[nid]:
+            remaining[succ] -= 1
+            if remaining[succ] == 0:
+                heapq.heappush(heap, (index_of[succ], succ))
+    if len(legacy_order) != len(nodes_by_id):
+        cyclic = [n.id for n in dag_obj.nodes if n.id not in set(legacy_order)]
+        raise DAGCycleError(cyclic)
+
+    blend_aliases = {
+        "a": "a",
+        "height": "a",
+        "input": "a",
+        "b": "b",
+        "other": "b",
+        "second": "b",
+        "mask": "mask",
+        "m": "mask",
+    }
+    poisson_priority = {
+        "mask": 0,
+        "density": 1,
+        "density_mask": 2,
+        "input": 3,
+        "height": 4,
+    }
+
+    def _splat_index(target_port: str) -> int | None:
+        if target_port in ("mask", "height", "input", "a"):
+            return 0
+        digits = target_port[4:] if target_port.startswith("mask") else ""
+        if not digits and target_port.startswith("m"):
+            digits = target_port[1:]
+        return int(digits) if digits.isdigit() else None
+
+    stages: list[dict[str, Any]] = []
+    for node in dag_obj.nodes:
+        kind = node.device_type
+        node_edges = edges_by_target[node.id]
+        port_map: dict[str, str] = {}
+        if kind == "blend":
+            for edge in node_edges:
+                canon = blend_aliases.get(edge.target_port)
+                if canon is None:
+                    _fail(
+                        f"executor mode: blend node {node.id!r} edge {edge.id!r} "
+                        f"targets unknown port {edge.target_port!r} (a/b/mask)",
+                        field="target_port",
+                        details={
+                            "stage_id": node.id,
+                            "kind": kind,
+                            "edge_id": edge.id,
+                            "target_port": edge.target_port,
+                        },
+                    )
+                if canon in port_map and port_map[canon] != edge.source_node:
+                    _fail(
+                        f"executor mode: blend node {node.id!r} port {canon!r} is "
+                        f"fed by both {port_map[canon]!r} and {edge.source_node!r}",
+                        field="target_port",
+                        details={"stage_id": node.id, "kind": kind, "port": canon},
+                    )
+                port_map[canon] = edge.source_node
+            ordered_edges = list(node_edges)
+        elif kind == "splatmap_packer":
+            seen_channels: dict[int, str] = {}
+            keyed: list[tuple[int, int, Any]] = []
+            for position, edge in enumerate(node_edges):
+                channel = _splat_index(edge.target_port)
+                if channel is None:
+                    _fail(
+                        f"executor mode: splatmap node {node.id!r} edge {edge.id!r} "
+                        f"targets unparseable channel port {edge.target_port!r}",
+                        field="target_port",
+                        details={
+                            "stage_id": node.id,
+                            "kind": kind,
+                            "edge_id": edge.id,
+                            "target_port": edge.target_port,
+                        },
+                    )
+                if (
+                    channel in seen_channels
+                    and seen_channels[channel] != edge.source_node
+                ):
+                    _fail(
+                        f"executor mode: splatmap node {node.id!r} channel "
+                        f"mask{channel} is fed by both {seen_channels[channel]!r} "
+                        f"and {edge.source_node!r}",
+                        field="target_port",
+                        details={
+                            "stage_id": node.id,
+                            "kind": kind,
+                            "channel": channel,
+                        },
+                    )
+                seen_channels[channel] = edge.source_node
+                keyed.append((channel, position, edge))
+            ordered_edges = [edge for _ch, _pos, edge in sorted(keyed)]
+        elif kind == "poisson_scatter":
+            ordered_edges = [
+                edge
+                for _prio, _pos, edge in sorted(
+                    (
+                        poisson_priority.get(edge.target_port, 99),
+                        position,
+                        edge,
+                    )
+                    for position, edge in enumerate(node_edges)
+                )
+            ]
+        else:
+            ordered_edges = list(node_edges)
+        depends_on: list[str] = []
+        for edge in ordered_edges:
+            if edge.source_node not in depends_on:
+                depends_on.append(edge.source_node)
+
+        params = copy.deepcopy(node.params or {})
+        # Handler ctx origin comes from params; setdefault keeps an
+        # explicit node origin winning, exactly as the legacy
+        # adapters' params.get("origin_x", ctx) does (ctx origin here
+        # is the single-raster 0.0 the legacy execute call passes).
+        params.setdefault("origin_x", 0.0)
+        params.setdefault("origin_y", 0.0)
+        if not REQUIRED_GROUPS.get(kind):
+            # Generator/world-source kinds: handler takes dims from
+            # params (else a dep grid); legacy ctx dims are the raster.
+            params["width"] = int(request.width)
+            params["height"] = int(request.height)
+        if kind == "azgaar_bridge":
+            params["world"] = request.semantic_world
+        if kind == "blend":
+            params["port_map"] = dict(port_map)
+        stages.append(
+            {"id": node.id, "kind": kind, "params": params, "depends_on": depends_on}
+        )
+
+    logger.info(
+        "terraforge.dag_run.executor.started stages=%s width=%s height=%s",
+        len(stages),
+        int(request.width),
+        int(request.height),
+    )
+    try:
+        result = execute_plan(
+            stages,
+            [stage["id"] for stage in stages],
+            default_handler_registry(),
+            {},
+        )
+    except ExecutorStageError as exc:
+        cause = exc.__cause__ or exc
+        stage_details = {
+            "stage_id": exc.stage_id,
+            "kind": exc.kind,
+            "error_class": type(cause).__name__,
+        }
+        if isinstance(cause, InvalidArgumentError):
+            raise InvalidArgumentError(
+                str(cause),
+                field=cause.details.get("field"),
+                details={**cause.details, **stage_details},
+            ) from exc
+        if isinstance(cause, TerraForgeError):
+            raise cause from exc
+        raise InvalidArgumentError(
+            f"executor stage {exc.stage_id!r} (kind {exc.kind!r}) failed: {cause}",
+            field="executor",
+            details=stage_details,
+        ) from exc
+
+    executed: list[str] = list(result["executed"])
+    raw_outputs: dict[str, Any] = result["outputs"]
+    outputs: dict[str, dict[str, Any]] = {}
+    for nid in legacy_order:
+        kind = nodes_by_id[nid].device_type
+        primary = PRIMARY_PORT.get(kind)
+        envelope = raw_outputs.get(nid)
+        if (
+            kind == "poisson_scatter"
+            and isinstance(envelope, dict)
+            and "points" in envelope
+        ):
+            points = np.asarray(envelope["points"])
+            outputs[nid] = {"positions": points, "output": points}
+        elif isinstance(envelope, dict) and "grid" in envelope:
+            grid = np.asarray(envelope["grid"])
+            converted: dict[str, Any] = {}
+            if primary is not None:
+                converted[primary] = grid
+            converted["output"] = grid
+            for port_name, port_value in (envelope.get("ports") or {}).items():
+                converted[str(port_name)] = np.asarray(port_value)
+            outputs[nid] = converted
+        elif envelope is None:
+            outputs[nid] = {}
+        else:
+            # TF-44c builtin raw-value output (executor mode only).
+            outputs[nid] = {"output": np.asarray(envelope)}
+
+    def _safe_stats(arr: Any) -> dict[str, Any]:
+        """Legacy ``_stats`` shape, safe for scalar builtin outputs."""
+        a = np.asarray(arr)
+        if a.ndim >= 2:
+            shape = [int(a.shape[0]), int(a.shape[1])]
+        elif a.ndim == 1:
+            shape = [int(a.shape[0])]
+        else:
+            shape = []
+        if a.dtype.kind in "fiu" and a.size:
+            return {
+                "shape": shape,
+                "min": float(a.min()),
+                "max": float(a.max()),
+                "mean": float(a.mean()),
+                "finite": bool(np.isfinite(a).all()),
+            }
+        return {
+            "shape": shape,
+            "min": 0.0,
+            "max": 0.0,
+            "mean": 0.0,
+            "finite": bool(a.size == 0),
+        }
+
+    nodes_summary: dict[str, Any] = {}
+    for nid in legacy_order:
+        nodes_summary[nid] = {
+            "device_type": nodes_by_id[nid].device_type,
+            "status": "computed" if nid in executed else "",
+            "outputs": {port: _safe_stats(arr) for port, arr in outputs[nid].items()},
+        }
+
+    # Preview selection replicates run_dag_preview over the converted
+    # legacy-shaped outputs (primary port, "output" fallback,
+    # output_node echo only when requested).
+    final_id = legacy_order[-1] if legacy_order else None
+    preview: list[float] = []
+    preview_rgba: list[int] = []
+    preview_w = preview_h = 0
+    stats: dict[str, Any] | None = None
+    preview_kind = "none"
+    output_port: str | None = None
+    node_stats: dict[str, Any] | None = None
+    target_id = request.output_node if request.output_node is not None else final_id
+    if target_id is not None:
+        device_type = nodes_by_id[target_id].device_type
+        primary = PRIMARY_PORT.get(device_type, "output")
+        node_out = outputs.get(target_id, {})
+        arr = node_out.get(primary)
+        if arr is None and "output" in node_out:
+            arr = node_out["output"]
+            output_port = "output"
+        elif arr is not None:
+            output_port = primary
+        if request.output_node is not None:
+            node_stats = {
+                "node_id": target_id,
+                "device_type": device_type,
+                "cache_hit": False,
+            }
+            if arr is None:
+                raise DAGMissingInputError(target_id, primary)
+        if arr is not None:
+            arr_np = np.asarray(arr)
+            if output_port == "positions" or primary == "positions":
+                preview_kind = "stats"
+                stats = _raster_stats(arr_np)
+            elif arr_np.ndim == 3 and arr_np.shape[2] in (3, 4):
+                preview_rgba, preview_w, preview_h = _color_preview_rgba(
+                    arr_np, max_res=PREVIEW_MAX_RES
+                )
+                stats = _raster_stats(arr_np)
+                preview_kind = "color"
+            else:
+                arr2d = arr_np
+                if arr2d.ndim == 3:
+                    arr2d = arr2d[:, :, 0]
+                if arr2d.ndim != 2:
+                    raise InvalidArgumentError(
+                        f"executor mode: final node {target_id!r}:{output_port!r} "
+                        f"output has shape {tuple(arr_np.shape)}, expected a "
+                        "2-D raster (or HxWx3/HxWx4 color / Nx2 positions)",
+                        field="output_port",
+                        details={
+                            "node_id": target_id,
+                            "output_port": output_port,
+                            "shape": [int(s) for s in arr_np.shape],
+                        },
+                    )
+                preview, preview_w, preview_h = downsample_flat(
+                    arr2d, max_res=PREVIEW_MAX_RES
+                )
+                stats = _raster_stats(arr2d)
+                preview_kind = "raster"
+
+    logger.info(
+        "terraforge.dag_run.executor.completed executed=%s preview_kind=%s",
+        len(executed),
+        preview_kind,
+    )
+    return DagRunResponse(
+        status="ok",
+        width=int(request.width),
+        height=int(request.height),
+        order=legacy_order,
+        cache_hits=0,
+        cache_misses=len(executed),
+        nodes=nodes_summary,
+        preview=preview,
+        preview_rgba=preview_rgba,
+        preview_width=preview_w,
+        preview_height=preview_h,
+        stats=RasterStats(**stats) if stats is not None else None,
+        preview_kind=preview_kind,
+        output_node=request.output_node,
+        output_port=output_port if request.output_node is not None else None,
+        node_stats=node_stats,
+    )
+
+
 @router.post("/dag/run", response_model=DagRunResponse)
-def run_dag(request: DagRunRequest) -> DagRunResponse:
+def run_dag(request: _DagRunRequest) -> DagRunResponse:
     """Run a terrain DAG (<=1024px); downsampled preview.
 
     DAG-1: ``output_node`` previews that node's primary output instead
     of the final node's (``preview_kind``/``node_stats`` echo the
     resolution; non-raster outputs are stats-only). Unknown node -> 400
     typed (``field=output_node``).
+
+    TF-44o additive: ``handler_mode`` (``"legacy"`` default — the
+    pre-existing ``TerrainDAGExecutor`` dispatch, byte-identical — or
+    ``"executor"`` — the TF-44 generation-executor dispatch via
+    ``execute_plan`` + ``default_handler_registry()``, fail-loud typed
+    on unbound kinds/shapes with no silent legacy fallback; see
+    :func:`_run_dag_executor_mode` for the translation + divergences).
     """
     try:
+        if request.handler_mode == "executor":
+            return _run_dag_executor_mode(request)
         return DagRunResponse(**_service().run_dag_preview(request))
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
