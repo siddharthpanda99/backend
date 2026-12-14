@@ -202,7 +202,7 @@ def test_tile_routes_registered_exactly_once(app):
         for route in app.routes
         if isinstance(route, APIRoute)
         for method in sorted((route.methods or set()) - {"HEAD", "OPTIONS"})
-        if "/tiles/" in route.path
+        if "/tiles/{bake_id}/" in route.path
     ]
     assert sorted(found) == [
         ("GET", "/api/v1/game-engine/terraforge/tiles/{bake_id}/manifest"),

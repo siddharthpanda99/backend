@@ -181,6 +181,12 @@ from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixe
 from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
     TileManifestIndex,
 )
+from common_lib.modules.game_engine.terraforge.runtime.tile_stream_service import (
+    TileCoverageRequest,
+    TileListRequest,
+    TileSampleHeightRequest,
+    TileStreamMechanicsService,
+)
 from common_lib.modules.game_engine.terraforge.tiled_bake import TiledBakeService
 from common_lib.modules.game_engine.terraforge.two_d.civilization_service import (
     CampaignTickRequest,
@@ -2850,6 +2856,118 @@ def snowpack_simulate_season(request: SnowSimulateSeasonRequest) -> dict[str, An
             request.precip_series,
             request.temp_series,
             request.params,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-21p tile-stream facade methods (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-21p, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# this file's segment/action convention exactly (cf.
+# ``/generation-graph/build``, ``/snowpack/accumulate``,
+# ``/tiles/{bake_id}/manifest``):
+#
+# - ``POST /tiles/coverage`` -> ``{status, tiles_needed,
+#   tiles_present, missing, viewport, tile_px, extent}`` coverage of a
+#   half-open world-metre viewport rect against a tiled-bake manifest.
+# - ``POST /tiles/sample-height`` -> ``{status, height_m, tile,
+#   reason}`` height at one world point, decoded from the owning
+#   tile's R16 payload read under the request's ``base_dir``.
+# - ``POST /tiles/list`` -> ``{status, tiles, tile_px, extent}``
+#   manifest tile entries (state + presence) in row-major order.
+#
+# ROUTE-RESOLUTION DECISION (verified, TF-21p): these literal POST
+# routes stay under ``/tiles/*`` -- they are NOT nested under a
+# ``/tile-stream/*`` segment -- because they cannot collide with the
+# TF-21g param routes. ``GET /tiles/{bake_id}/manifest`` and ``GET
+# /tiles/{bake_id}/{filename}`` are THREE segments after the terraforge
+# prefix (``tiles`` + bake_id + leaf) and GET-only; the routes above
+# are TWO segments (``tiles`` + literal action) and POST-only. Arity
+# and method both differ, so Starlette never captures ``coverage`` /
+# ``list`` / ``sample-height`` as a ``bake_id`` regardless of
+# registration order (this section at END therefore does not shadow
+# TF-21g, and TF-21g does not shadow it). Pinned by
+# ``test_tile_stream_routes.py::test_tiles_action_routes_not_captured_as_bake_id``
+# (POST actions return facade dicts, while the 3-segment GET form
+# still resolves ``bake_id`` via the TF-21g handler).
+#
+# Stateless like the TF-44/TF-19h sections: every handler calls ONE
+# ``TileStreamMechanicsService`` method (TF-21d facade), instantiated
+# per call through ``_tile_stream_service`` (the
+# ``_generation_graph_service`` / ``_voxel_mesh_service`` precedent).
+# Request shapes are the ``runtime.tile_stream_service`` ``*_Req``
+# models verbatim (rule 15); responses are the service dicts
+# unchanged. The manifest is a plain dict in (the
+# ``terraforge.tiled-bake/v1`` global manifest shape) -- persist the
+# dict returned by ``GET /tiles/{bake_id}/manifest`` and pass it back
+# in; nothing is retained between calls.
+#
+# ``base_dir`` (sample-height only) is carried on
+# ``TileSampleHeightRequest`` and passed through verbatim: tile
+# payloads resolve under it service-side, where the traversal guard
+# lives (``runtime.tile_stream_service._resolve_tile_path`` -- a tile
+# path escaping ``base_dir`` raises typed ``InvalidArgumentError``
+# BEFORE any byte is read). This router adds no path handling of its
+# own for these routes, so the TF-21g ``GENERATED_CONTENT`` bakes-root
+# seam does not apply here; callers pass the bake's ``tiles/``
+# directory (real manifest paths are basenames) as ``base_dir``.
+#
+# Flag gate (``GAME_MECHANICS_TILE_STREAM_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid manifest/viewport/point/height_params/base_dir
+# (incl. the traversal escape above) -> typed ``InvalidArgumentError``
+# -> 400 via ``_http_error`` (``details.field`` names the offender).
+
+
+def _tile_stream_service() -> TileStreamMechanicsService:
+    return TileStreamMechanicsService()
+
+
+@router.post("/tiles/coverage")
+def tile_coverage(request: TileCoverageRequest) -> dict[str, Any]:
+    """Viewport coverage of a tiled-bake manifest (needed vs present tiles)."""
+    try:
+        return _tile_stream_service().tile_coverage(
+            request.manifest,
+            request.viewport,
+            world_extent_m=request.world_extent_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/tiles/sample-height")
+def tile_sample_height(request: TileSampleHeightRequest) -> dict[str, Any]:
+    """Height in metres at one world point from the owning R16 tile."""
+    try:
+        return _tile_stream_service().tile_sample_height(
+            request.manifest,
+            request.base_dir,
+            request.x_m,
+            request.y_m,
+            request.height_params,
+            world_extent_m=request.world_extent_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/tiles/list")
+def tile_list(request: TileListRequest) -> dict[str, Any]:
+    """List a tiled-bake manifest's tiles with state and presence."""
+    try:
+        return _tile_stream_service().tile_list(
+            request.manifest,
+            world_extent_m=request.world_extent_m,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
