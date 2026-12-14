@@ -37,12 +37,12 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     from app.modules.game_engine.routes.mechanics_router import router
 
     post_routes = [r for r in router.routes if "POST" in (r.methods or set())]
-    # 133 = 130 (INT-3c 109 + INT-3d 21) + 3 INT-3e equipment rows:
-    # list_catalogue / validate_only / resolve_build (time ephemeris
-    # alias still omitted; vehicles customization stays on
-    # customization_router, not duplicated here).
-    assert len(post_routes) == 133
-    assert len(router.routes) == 133
+    # 149 = 133 (INT-3c 109 + INT-3d 21 + INT-3e 3) + 16 INT-3g rows:
+    # character / collaboration / minigames / multiplayer facades, 4
+    # methods each (time ephemeris alias still omitted; vehicles
+    # customization stays on customization_router, not duplicated here).
+    assert len(post_routes) == 149
+    assert len(router.routes) == 149
 
 
 def test_rpg_compute_stats_200_shape(client):

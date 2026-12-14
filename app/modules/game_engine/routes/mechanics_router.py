@@ -4,7 +4,28 @@ INT-3c: one ``POST`` endpoint per public ``service_api`` method of the
 mechanics modules (plus the terraforge ``networks`` service), mounted
 at prefix ``/game-engine/mechanics`` by ``ROUTER_DEFINITIONS``
 (effective path ``/api/v1/game-engine/mechanics``), feature flag
-``GAME_ENGINE_ENABLED``.
+``GAME_ENGINE_ENABLED``. INT-3g adds the INT-3f facade segments
+(``character`` / ``collaboration`` / ``minigames`` / ``multiplayer``,
+4 methods each, 133 -> 149 routes).
+
+Service-instance lifetime (INT-3g): the INT-3c handlers below
+instantiate ``service_class`` per request — correct only for stateless
+facades. ``collaboration`` and ``minigames`` are instance-stateful by
+their ``service_api`` state contracts (one instance owns a
+``PresenceRegistry`` + ``LockManager`` + ``OpLogRegistry`` triple /
+one ``SessionManager``; the ``@node`` layers hold process singletons
+for exactly this reason), so a per-request instance would silently
+drop presence/locks/sessions between HTTP calls. ``_STATEFUL_SEGMENTS``
+therefore resolves those two segments through lazily-created
+module-level singletons (``_SERVICE_SINGLETONS``, one instance per
+service class, created on first request and reused thereafter —
+mirroring the ``@node`` singletons' lifetime within this router).
+The remaining INT-3g segments stay per-request: ``character`` wraps
+``CharacterCustomizationService``, whose ``__init__`` stores only
+optional def config (methods take wardrobe dicts in and work on
+copies out; no mutable registry state) and ``multiplayer`` is pure
+dict-in/dict-out. The data-driven table supports both lifetimes via
+``_service_for`` — no hand-written handlers needed.
 
 Registration is data-driven: ``_ROUTE_TABLE`` rows are
 ``(segment, method_name, service_class, request_model)`` and the loop
@@ -94,6 +115,20 @@ from common_lib.modules.game_engine.mechanics.camera.service_api import (
     CameraMechanicsService,
     ComputeRigPoseRequest,
     SmoothStepRequest,
+)
+from common_lib.modules.game_engine.mechanics.character.service_api import (
+    ApplyEquipRequest,
+    CharacterMechanicsService,
+    DyeResolveRequest,
+    ListOutfitCatalogueRequest,
+    ValidateWardrobeRequest,
+)
+from common_lib.modules.game_engine.mechanics.collaboration.service_api import (
+    AcquireLockRequest,
+    AppendOpRequest,
+    CollaborationMechanicsService,
+    HeartbeatPresenceRequest,
+    JoinPresenceRequest,
 )
 from common_lib.modules.game_engine.mechanics.combat.service_api import (
     ApplyGoreDamageRequest,
@@ -189,12 +224,26 @@ from common_lib.modules.game_engine.mechanics.magic.service_api import (
     ShieldApplyDamageRequest,
     ValidateTeleportRequest,
 )
+from common_lib.modules.game_engine.mechanics.minigames.service_api import (
+    ApplyMoveRequest,
+    CreateSessionRequest,
+    EscrowStakesRequest,
+    MinigamesMechanicsService,
+    SettleSessionRequest,
+)
 from common_lib.modules.game_engine.mechanics.mods.service_api import (
     ModsMechanicsService,
     ProfileRoundtripRequest,
     ResolveLoadOrderRequest,
     SandboxDispatchRequest,
     ValidateManifestRequest,
+)
+from common_lib.modules.game_engine.mechanics.multiplayer.service_api import (
+    ArbitrateRequest,
+    MakeEnvelopeRequest,
+    MultiplayerMechanicsService,
+    TransferClaimRequest,
+    ValidateEnvelopeRequest,
 )
 from common_lib.modules.game_engine.mechanics.nemesis.service_api import (
     ApplyMemoryEventRequest,
@@ -600,10 +649,89 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         WeaponCustomizationService,
         ResolveWeaponBuildRequest,
     ),
+    # character (INT-3g, stateless facade over CharacterCustomizationService)
+    (
+        "character",
+        "list_outfit_catalogue",
+        CharacterMechanicsService,
+        ListOutfitCatalogueRequest,
+    ),
+    (
+        "character",
+        "validate_wardrobe",
+        CharacterMechanicsService,
+        ValidateWardrobeRequest,
+    ),
+    ("character", "apply_equip", CharacterMechanicsService, ApplyEquipRequest),
+    ("character", "dye_resolve", CharacterMechanicsService, DyeResolveRequest),
+    # collaboration (INT-3g, STATEFUL — module-level singleton, see docstring)
+    (
+        "collaboration",
+        "join_presence",
+        CollaborationMechanicsService,
+        JoinPresenceRequest,
+    ),
+    (
+        "collaboration",
+        "heartbeat",
+        CollaborationMechanicsService,
+        HeartbeatPresenceRequest,
+    ),
+    (
+        "collaboration",
+        "acquire_lock",
+        CollaborationMechanicsService,
+        AcquireLockRequest,
+    ),
+    ("collaboration", "append_op", CollaborationMechanicsService, AppendOpRequest),
+    # minigames (INT-3g, STATEFUL — module-level singleton, see docstring)
+    ("minigames", "escrow_stakes", MinigamesMechanicsService, EscrowStakesRequest),
+    ("minigames", "create_session", MinigamesMechanicsService, CreateSessionRequest),
+    ("minigames", "apply_move", MinigamesMechanicsService, ApplyMoveRequest),
+    ("minigames", "settle_session", MinigamesMechanicsService, SettleSessionRequest),
+    # multiplayer (INT-3g, stateless pure dicts)
+    ("multiplayer", "make_envelope", MultiplayerMechanicsService, MakeEnvelopeRequest),
+    (
+        "multiplayer",
+        "validate_envelope",
+        MultiplayerMechanicsService,
+        ValidateEnvelopeRequest,
+    ),
+    ("multiplayer", "arbitrate", MultiplayerMechanicsService, ArbitrateRequest),
+    (
+        "multiplayer",
+        "transfer_claim",
+        MultiplayerMechanicsService,
+        TransferClaimRequest,
+    ),
 )
 
 
+# Instance-stateful segments (INT-3g): their service owns the
+# presence/lock/oplog registries or the SessionManager, so the
+# instance must outlive a single HTTP request. See module docstring.
+_STATEFUL_SEGMENTS = frozenset({"collaboration", "minigames"})
+_SERVICE_SINGLETONS: dict[type, Any] = {}
+
+
+def _service_for(segment: str, service_class: type) -> Any:
+    """Resolve the service instance for one row.
+
+    Stateful segments get the lazily-created per-class module
+    singleton (created on first request, reused thereafter);
+    every other segment keeps the INT-3c per-request instantiation.
+    """
+    if segment not in _STATEFUL_SEGMENTS:
+        return service_class()
+    service = _SERVICE_SINGLETONS.get(service_class)
+    if service is None:
+        service = service_class()
+        _SERVICE_SINGLETONS[service_class] = service
+    return service
+
+
 def _make_handler(
+    segment: str,
     service_class: type,
     method_name: str,
     request_model: type[BaseModel],
@@ -613,7 +741,9 @@ def _make_handler(
 
     def handler(request: Any) -> dict[str, Any]:
         try:
-            return getattr(service_class(), method_name)(**request.model_dump())
+            return getattr(_service_for(segment, service_class), method_name)(
+                **request.model_dump()
+            )
         except GameEngineError as exc:
             raise _http_error(exc) from exc
 
@@ -628,7 +758,9 @@ def _make_handler(
 for _segment, _method_name, _service_class, _request_model in _ROUTE_TABLE:
     _endpoint_name = f"{_segment}_{_method_name}"
     router.post(f"/{_segment}/{_method_name.replace('_', '-')}")(
-        _make_handler(_service_class, _method_name, _request_model, _endpoint_name)
+        _make_handler(
+            _segment, _service_class, _method_name, _request_model, _endpoint_name
+        )
     )
 
 __all__ = ["router"]
