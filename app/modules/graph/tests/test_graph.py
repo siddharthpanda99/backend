@@ -642,6 +642,92 @@ class TestDeleteEdge:
 
 
 # ═══════════════════════════════════════════════════════════════════
+# GET /api/v1/graph/neighbourhood and /subgraph — typed reads
+# ═══════════════════════════════════════════════════════════════════
+
+
+class TestTypedGraphReads:
+    """Typed neighbourhood and subgraph endpoints delegate their filters."""
+
+    def test_neighbourhood_delegates_type_and_relation_filters(self, client: TestClient) -> None:
+        from app.modules.graph.routes.index import _svc
+
+        original = _svc.neighbourhood
+        mock_call = AsyncMock(
+            return_value={
+                "node_id": "HCP-1",
+                "depth": 2,
+                "direction": "out",
+                "nodes": [{"id": "HCP-1"}],
+                "edges": [],
+                "truncated": False,
+            }
+        )
+        _svc.neighbourhood = mock_call  # type: ignore[method-assign]
+        try:
+            response = client.get(
+                "/api/v1/graph/neighbourhood/HCP-1"
+                "?depth=2&direction=out&relation=affiliated_with"
+                "&entity_type=hcp&entity_type=organisation&limit=50"
+            )
+            assert response.status_code == 200, response.text
+            mock_call.assert_called_once_with(
+                "HCP-1",
+                depth=2,
+                direction="out",
+                relation="affiliated_with",
+                entity_types=["hcp", "organisation"],
+                properties={},
+                limit=50,
+            )
+        finally:
+            _svc.neighbourhood = original  # type: ignore[method-assign]
+
+    def test_neighbourhood_rejects_bad_direction(self, client: TestClient) -> None:
+        response = client.get(
+            "/api/v1/graph/neighbourhood/HCP-1?direction=sideways"
+        )
+
+        assert response.status_code == 422
+
+    def test_neighbourhood_rejects_depth_above_three(self, client: TestClient) -> None:
+        response = client.get("/api/v1/graph/neighbourhood/HCP-1?depth=4")
+
+        assert response.status_code == 422
+
+    def test_subgraph_delegates_all_filters(self, client: TestClient) -> None:
+        from app.modules.graph.routes.index import _svc
+
+        original = _svc.subgraph
+        mock_call = AsyncMock(
+            return_value={
+                "nodes": [],
+                "edges": [],
+                "node_count": 0,
+                "edge_count": 0,
+                "truncated": False,
+            }
+        )
+        _svc.subgraph = mock_call  # type: ignore[method-assign]
+        try:
+            response = client.get(
+                "/api/v1/graph/subgraph"
+                "?entity_type=hcp&entity_type=organisation"
+                "&relation=affiliated_with&node_id=HCP-1&limit=25"
+            )
+            assert response.status_code == 200, response.text
+            mock_call.assert_called_once_with(
+                entity_types=["hcp", "organisation"],
+                relations=["affiliated_with"],
+                node_ids=["HCP-1"],
+                properties={},
+                limit=25,
+            )
+        finally:
+            _svc.subgraph = original  # type: ignore[method-assign]
+
+
+# ═══════════════════════════════════════════════════════════════════
 # GET /api/v1/graph/shortest-path  — Shortest path
 # ═══════════════════════════════════════════════════════════════════
 
@@ -858,3 +944,52 @@ class TestGraphRoutingIntegrity:
         assert "get" in paths["/api/v1/graph/shortest-path"]
         assert "get" in paths["/api/v1/graph/communities"]
         assert "get" in paths["/api/v1/graph/export"]
+
+
+# ── Domain properties round-trip ─────────────────────────────────────
+
+
+def test_parse_properties_unwraps_nested_agtype_string() -> None:
+    """AGE returns the stored JSON string wrapped twice; both layers unwind."""
+    import json
+
+    from common_lib.modules.knowledge_engine.graph.service import _parse_properties
+
+    stored = json.dumps({"meta": "valid: 2024..present | conf: 0.99"})
+    assert _parse_properties(json.dumps(stored)) == {
+        "meta": "valid: 2024..present | conf: 0.99"
+    }
+    assert _parse_properties(stored) == {"meta": "valid: 2024..present | conf: 0.99"}
+    assert _parse_properties(None) == {}
+    assert _parse_properties("") == {}
+
+
+def test_schemas_carry_properties() -> None:
+    node = GraphNode(
+        id="n1", label="Node", category="demo", properties={"market": "US"}
+    )
+    edge = GraphEdge(
+        from_id="n1", to_id="n2", label="targets", properties={"meta": "conf: 0.9"}
+    )
+
+    assert node.model_dump()["properties"] == {"market": "US"}
+    assert edge.model_dump()["properties"] == {"meta": "conf: 0.9"}
+
+
+def test_create_edge_forwards_properties(client: TestClient) -> None:
+    from app.modules.graph.routes.index import _svc as graph_svc
+
+    original = graph_svc.create_edge
+    mock_create = AsyncMock(return_value=SAMPLE_EDGE)
+    graph_svc.create_edge = mock_create  # type: ignore[method-assign]
+    try:
+        response = client.post(
+            "/api/v1/graph/edges?from_id=n1&to_id=n2&label=targets",
+            json={"properties": {"meta": "conf: 0.9"}},
+        )
+        assert response.status_code == 201, response.text
+        mock_create.assert_awaited_once_with(
+            "n1", "n2", "targets", properties={"meta": "conf: 0.9"}
+        )
+    finally:
+        graph_svc.create_edge = original  # type: ignore[method-assign]

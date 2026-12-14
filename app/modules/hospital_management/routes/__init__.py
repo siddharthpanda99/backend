@@ -11,7 +11,8 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from app.modules.hospital_management.routes._errors import http_error
+from app.modules.hospital_management.routes import graph, workflows
+from app.modules.hospital_management.routes._errors import error_response
 from app.modules.hospital_management.routes._flags import (
     flag_state,
     require_intake,
@@ -63,20 +64,20 @@ def flags() -> dict[str, bool]:
 
 @router.post("/patients", response_model=RecordOut, summary="Create a patient")
 def create_patient(payload: PatientIn) -> dict[str, Any]:
-    require_persistence()
     try:
+        require_persistence()
         return _intake_service.create_patient(payload.model_dump(exclude_none=True))
     except Exception as exc:
-        raise http_error(exc)
+        return error_response(exc)
 
 
 @router.get("/patients/{patient_id}", response_model=RecordOut, summary="Read a patient")
 def get_patient(patient_id: str) -> dict[str, Any]:
-    require_persistence()
     try:
+        require_persistence()
         return _intake_service.get_patient(patient_id)
     except Exception as exc:
-        raise http_error(exc)
+        return error_response(exc)
 
 
 # ── intake ───────────────────────────────────────────────────────────
@@ -84,11 +85,11 @@ def get_patient(patient_id: str) -> dict[str, Any]:
 
 @router.post("/intake", response_model=IntakeOut, summary="Run one patient intake")
 def intake(payload: IntakeIn) -> dict[str, Any]:
-    require_intake()
     try:
+        require_intake()
         return _intake_service.intake(payload.model_dump(exclude_none=True))
     except Exception as exc:
-        raise http_error(exc)
+        return error_response(exc)
 
 
 # ── orders ───────────────────────────────────────────────────────────
@@ -97,17 +98,34 @@ def intake(payload: IntakeIn) -> dict[str, Any]:
 @router.post("/orders", response_model=OrderOut, summary="Create a medication order")
 def create_order(payload: OrderIn) -> dict[str, Any]:
     """A blocked order is 200, not an error: it was stored, as blocked."""
-    require_orders()
     try:
+        require_orders()
         return _ordering_service.create_order(payload.model_dump(exclude_none=True))
     except Exception as exc:
-        raise http_error(exc)
+        return error_response(exc)
+
+
+@router.get("/orders", summary="List orders, optionally for one patient")
+def list_orders(patient_id: str | None = None, limit: int = 200) -> dict[str, Any]:
+    """Newest first. ``count`` always matches the returned ``orders`` length."""
+    try:
+        require_orders()
+        orders = _ordering_service.list_orders(patient_id=patient_id, limit=limit)
+        return {"orders": orders, "count": len(orders)}
+    except Exception as exc:
+        return error_response(exc)
 
 
 @router.get("/orders/{order_id}", response_model=RecordOut, summary="Read an order")
 def get_order(order_id: str) -> dict[str, Any]:
-    require_orders()
     try:
+        require_orders()
         return _ordering_service.get_order(order_id)
     except Exception as exc:
-        raise http_error(exc)
+        return error_response(exc)
+
+
+# ── workflow ─────────────────────────────────────────────────────────
+
+router.include_router(workflows.router)
+router.include_router(graph.router)

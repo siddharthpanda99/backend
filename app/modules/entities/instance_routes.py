@@ -13,7 +13,10 @@ from sqlmodel import Session
 from common_lib.modules.data_storage.database.connection import get_session
 from common_lib.modules.orchestration.entities.instance_service import get_instance_service
 
-router = APIRouter(prefix="/instances", tags=["entity-instances"])
+# The mount in ``app/core/routers.py`` owns the ``/instances`` prefix. Declaring
+# it here as well produced ``/api/v1/instances/instances`` and left the path the
+# UI calls (``/api/v1/instances``) returning 404.
+router = APIRouter(tags=["entity-instances"])
 logger = logging.getLogger(__name__)
 
 
@@ -93,6 +96,23 @@ async def create_instance(
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Failed to create instance: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/seed-defaults")
+async def seed_defaults(
+    session: Session = Depends(get_session),
+):
+    """Seed default 'full-access' instances for all entity types.
+
+    Declared before ``/{instance_id}`` so the literal path is not read as an id.
+    """
+    try:
+        service = get_instance_service()
+        result = service.seed_defaults(session)
+        return {"status": "ok", **result}
+    except Exception as e:
+        logger.error(f"Failed to seed defaults: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -246,15 +266,3 @@ async def search_instance(
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/seed-defaults")
-async def seed_defaults(
-    session: Session = Depends(get_session),
-):
-    """Seed default 'full-access' instances for all entity types."""
-    try:
-        service = get_instance_service()
-        result = service.seed_defaults(session)
-        return {"status": "ok", **result}
-    except Exception as e:
-        logger.error(f"Failed to seed defaults: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))

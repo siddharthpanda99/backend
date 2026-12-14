@@ -148,7 +148,7 @@ def test_post_intake_refuses_expired_consent_with_403(client, wired) -> None:
         },
     )
     assert resp.status_code == 403, resp.text
-    assert resp.json()["detail"]["error"] == "hospital_consent_missing"
+    assert resp.json()["error"] == "hospital_consent_missing"
 
 
 def test_duplicate_mrn_returns_409(client, wired) -> None:

@@ -8,21 +8,18 @@ Call a guard first. A guard placed after the work is not a gate.
 
 from __future__ import annotations
 
-from fastapi import HTTPException
-
 from common_lib.modules.hospital_management.core import flags
+from common_lib.modules.hospital_management.core.errors import HMFeatureDisabled
 
 MASTER_FLAG = flags.FLAG_ENABLED
 
 
 def _require(condition: bool, flag: str) -> None:
     if not condition:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                f"Hospital management capability '{flag}' is disabled "
-                f"(set {flag}=true to enable)"
-            ),
+        raise HMFeatureDisabled(
+            f"Hospital management capability '{flag}' is disabled "
+            f"(set {flag}=true to enable)",
+            capability=flag,
         )
 
 
