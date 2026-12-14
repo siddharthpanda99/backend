@@ -1149,12 +1149,64 @@ def update_project(project_id: str, request: dict[str, Any]) -> ProjectSaveRespo
 
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(project_id: str) -> Response:
-    """Delete one stored project (204; 404 when absent)."""
+    """Delete one stored project and its version history (204).
+
+    TF-67h (TF-67g F3): previously only the ``.gengine`` document
+    was removed and ``<id>.versions.jsonl`` was orphaned on disk
+    forever. Pinned order/semantics: the project document is
+    deleted first via the service (typed 404/400/503 unchanged --
+    on those the history is untouched), then the history file is
+    removed via ``_versions_store().delete_history`` (idempotent:
+    no history file -> clean 204). If history removal FAILS after
+    the document is already gone, the partial state is surfaced
+    honestly as a typed 500 (``TerraForgeError`` fallthrough in
+    ``_http_error``) whose details carry ``project_deleted: true``
+    and ``history_removed: false`` -- never a clean 204 over an
+    orphan. A repeat DELETE after that is 404 (the document is
+    gone), so a leftover orphan is then only removable directly
+    from the store root.
+    """
     try:
         _service().delete_project(project_id)
-        return Response(status_code=204)
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
+    try:
+        _versions_store().delete_history(project_id)
+    except TerraForgeError as exc:
+        logger.error(
+            "terraforge projects: deleted %s but history removal failed: %s",
+            project_id,
+            exc.message,
+        )
+        partial = TerraForgeError(
+            f"terraforge project {project_id!r} was deleted but its version "
+            f"history could not be removed: {exc.message}",
+            details={
+                **exc.details,
+                "project_id": project_id,
+                "project_deleted": True,
+                "history_removed": False,
+            },
+        )
+        raise _http_error(partial) from exc
+    except Exception as exc:  # noqa: BLE001 -- boundary translation (rule 10)
+        logger.error(
+            "terraforge projects: deleted %s but history removal failed: %s",
+            project_id,
+            exc,
+        )
+        partial = TerraForgeError(
+            f"terraforge project {project_id!r} was deleted but its version "
+            f"history could not be removed: {exc}",
+            details={
+                "project_id": project_id,
+                "project_deleted": True,
+                "history_removed": False,
+                "error": str(exc),
+            },
+        )
+        raise _http_error(partial) from exc
+    return Response(status_code=204)
 
 
 # ----------------------------------------------------------------------
