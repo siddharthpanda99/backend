@@ -1946,4 +1946,52 @@ def tectonics_classify_boundary(request: ClassifyBoundaryRequest) -> dict[str, A
         raise _http_error(exc) from exc
 
 
+# ----------------------------------------------------------------------
+# TF-67e project version restore (thin; versioning store does the work)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-67e, sole owner this
+# wave). Sibling-relative path under the ``/projects`` prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``):
+#
+# - ``POST /projects/{project_id}/versions/{version_id}/restore``
+#   -> 200 ``{project_id, restored_from_version_id, new_version}``.
+#   Semantics (authoritative in ``projects_versioning_store``):
+#   restoring overwrites the current project document with the
+#   snapshot's project (existing ``ProjectStore.save`` via the
+#   versioning store's shared-root projects store) AND appends a
+#   NEW version record labelled ``restore:<version_id[:8]>`` with
+#   ``parent_id`` = the restored-from id -- history is preserved and
+#   the restore is itself versioned (no history destruction; a
+#   repeat restore is idempotent on append). This is the backend
+#   route the TF-67d ``ProjectVersionsPanel.onRestored`` prop was
+#   documented against as never-called; the panel wiring itself is
+#   the next UI slice (not faked here).
+#
+# Gates verbatim from TF-67b: the project is loaded first via
+# ``_stored_project`` (``TerraForgeService.get_project``), so the
+# ``TERRAFORGE_ENABLED`` flag -> typed 503 and the missing-project
+# typed 404 (``details.project_id``) fire before any version lookup;
+# an unknown version id -> typed ``InvalidArgumentError`` 400 with
+# ``details.field == "version_id"`` (raised by the store helper).
+# All errors translate via ``_http_error``; the handler itself only
+# loads, delegates to ``ProjectVersioningStore.restore_version``,
+# and shapes the three documented response keys.
+
+
+@router.post("/projects/{project_id}/versions/{version_id}/restore")
+def restore_project_version(project_id: str, version_id: str) -> dict[str, Any]:
+    """Restore a stored version as the current project (200, versioned)."""
+    try:
+        _stored_project(project_id)
+        result = _versions_store().restore_version(project_id, version_id)
+        return {
+            "project_id": result["project_id"],
+            "restored_from_version_id": result["restored_from_version_id"],
+            "new_version": result["new_version"],
+        }
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
 __all__ = ["router"]
