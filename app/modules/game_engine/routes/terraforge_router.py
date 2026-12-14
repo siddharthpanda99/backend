@@ -158,6 +158,12 @@ from common_lib.modules.game_engine.terraforge.tectonics_service import (
     ClassifyBoundaryRequest,
     TectonicsMechanicsService,
 )
+from common_lib.modules.game_engine.terraforge.voxel.mesh_service import (
+    VoxelExtractMeshRequest,
+    VoxelMeshObjRequest,
+    VoxelMeshService,
+    VoxelMeshStlRequest,
+)
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
     TileManifestIndex,
@@ -2258,6 +2264,96 @@ def get_bake_tile_file(bake_id: str, filename: str) -> FileResponse:
             path,
             media_type="application/octet-stream",
             filename=path.name,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-19h voxel mesh facade (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-19h, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# this file's segment/action convention exactly (cf.
+# ``/generation-graph/build``, ``/civilization/emblem/randomize``,
+# ``/navmesh/build``):
+#
+# - ``POST /voxel/extract-mesh`` -> ``{status, vertices, triangles,
+#   stats}`` meshing a nested-list SDF (shape ``(ny, nx, nz)``)
+# - ``POST /voxel/mesh-obj`` -> ``{status, obj, counts}`` OBJ text
+#   export (``counts`` = ``{v, vn, f}`` parsed from the emitted text;
+#   ``include_normals`` adds smooth ``vn`` lines)
+# - ``POST /voxel/mesh-stl`` -> ``{status, stl_base64, size_bytes,
+#   triangles, triangle_count}``: binary STL cannot cross JSON as raw
+#   bytes, so the bytes travel base64-encoded (the documented
+#   transport in ``voxel.mesh_service``); decoding yields exactly
+#   ``84 + 50 * triangles`` bytes. JSON passthrough is intentional --
+#   no ``FileResponse`` (the service returns no file).
+#
+# Stateless like the generation-graph/civilization sections: every
+# handler calls ONE ``VoxelMeshService`` method (TF-19d facade),
+# instantiated per call through ``_voxel_mesh_service`` (the
+# ``_generation_graph_service`` / ``_civilization_service`` precedent).
+# Request shapes are the ``voxel.mesh_service`` ``*_Req`` models
+# verbatim (rule 15); responses are the service dicts unchanged. Flag
+# gate (``GAME_MECHANICS_VOXEL_MESH_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid sdf/dims/cell_size/origin -> typed
+# ``InvalidArgumentError`` -> 400 via ``_http_error``. Nothing is
+# persisted between calls.
+
+
+def _voxel_mesh_service() -> VoxelMeshService:
+    return VoxelMeshService()
+
+
+@router.post("/voxel/extract-mesh")
+def voxel_extract_mesh(request: VoxelExtractMeshRequest) -> dict[str, Any]:
+    """Extract a triangle mesh from a nested-list SDF grid."""
+    try:
+        return _voxel_mesh_service().voxel_extract_mesh(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.origin,
+            z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/mesh-obj")
+def voxel_mesh_obj(request: VoxelMeshObjRequest) -> dict[str, Any]:
+    """Extract a mesh from a nested-list SDF and export it as OBJ text."""
+    try:
+        return _voxel_mesh_service().voxel_mesh_obj(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.origin,
+            include_normals=request.include_normals,
+            z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/mesh-stl")
+def voxel_mesh_stl(request: VoxelMeshStlRequest) -> dict[str, Any]:
+    """Extract a mesh from a nested-list SDF and export binary STL as base64."""
+    try:
+        return _voxel_mesh_service().voxel_mesh_stl(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.origin,
+            z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
