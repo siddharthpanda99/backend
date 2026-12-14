@@ -168,6 +168,8 @@ from common_lib.modules.game_engine.terraforge.voxel.mesh_service import (
     VoxelMeshObjRequest,
     VoxelMeshService,
     VoxelMeshStlRequest,
+    VoxelOctreeMeshRequest,
+    VoxelOctreeStatsRequest,
 )
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
@@ -2682,6 +2684,77 @@ def navmesh_route_journey(request: NavmeshRouteJourneyRequest) -> dict[str, Any]
             cell_size_m=request.cell_size_m,
             base_speed_mps=request.base_speed_mps,
             elev_grid=request.elev_grid,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-19i voxel octree facade (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-19i, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# the TF-19h voxel section's segment/action convention exactly
+# (``/voxel/extract-mesh``, ``/voxel/mesh-obj``, ``/voxel/mesh-stl``):
+#
+# - ``POST /voxel/octree-mesh`` -> ``{status, vertices, triangles,
+#   stats}`` extracting a mesh over octree surface leaves only from a
+#   nested-list SDF (shape ``(ny, nx, nz)``); ``max_depth`` (required)
+#   and ``epsilon_m`` shape the tree the service builds internally,
+#   ``halo`` is forwarded to ``octree_meshing.extract_mesh_octree``.
+# - ``POST /voxel/octree-stats`` -> ``{status, stats,
+#   compression_stats, surface_leaf_count, surface_leaf_bounds_count,
+#   surface_leaf_bounds, dense_voxels}`` compression stats for
+#   an octree built over the same SDF contract.
+#
+# Stateless like the TF-19h voxel section: every handler calls ONE
+# ``VoxelMeshService`` method (TF-19g facade — ``octree_extract_mesh``
+# / ``octree_stats``), instantiated per call through the existing
+# ``_voxel_mesh_service`` factory (no new factory). Request shapes are
+# the ``voxel.mesh_service`` ``VoxelOctreeMeshRequest`` /
+# ``VoxelOctreeStatsRequest`` models verbatim (rule 15); responses are
+# the service dicts unchanged. There is no ``origin`` parameter (only
+# ``z_min_m`` placement). Flag gate
+# (``GAME_MECHANICS_VOXEL_MESH_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid sdf/dims/cell_size/max_depth/epsilon_m/halo ->
+# typed ``InvalidArgumentError`` -> 400 via ``_http_error``. Nothing is
+# persisted between calls.
+
+
+@router.post("/voxel/octree-mesh")
+def voxel_octree_mesh(request: VoxelOctreeMeshRequest) -> dict[str, Any]:
+    """Extract a mesh over octree surface leaves from a nested-list SDF grid."""
+    try:
+        return _voxel_mesh_service().octree_extract_mesh(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.max_depth,
+            request.epsilon_m,
+            request.halo,
+            z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/octree-stats")
+def voxel_octree_stats(request: VoxelOctreeStatsRequest) -> dict[str, Any]:
+    """Compression stats for an octree built over a nested-list SDF grid."""
+    try:
+        return _voxel_mesh_service().octree_stats(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.max_depth,
+            request.epsilon_m,
+            z_min_m=request.z_min_m,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
