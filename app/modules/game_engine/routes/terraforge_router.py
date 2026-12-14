@@ -147,6 +147,11 @@ from common_lib.modules.game_engine.terraforge.navmesh_service import (
     FindPathRequest,
     NavmeshMechanicsService,
 )
+from common_lib.modules.game_engine.terraforge.networks.navmesh_journeys_service import (
+    NavmeshJourneyFromPathRequest,
+    NavmeshJourneysMechanicsService,
+    NavmeshRouteJourneyRequest,
+)
 from common_lib.modules.game_engine.terraforge.service import TerraForgeService
 from common_lib.modules.game_engine.terraforge.spatial_service import (
     BuildAndSearchRequest,
@@ -2600,6 +2605,83 @@ def civilization_store_delete(request: CivDeleteRequest) -> dict[str, Any]:
         return _civilization_service().civ_delete(
             request.world_id,
             request.root_dir,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-80f navmesh journeys facade (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-80f, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# this file's multiword-segment convention exactly (cf.
+# ``/hydrology-fill/fill-depressions``, ``/generation-graph/build``):
+#
+# - ``POST /navmesh-journeys/from-path`` -> ``journey_from_path``
+#   result ``{status: "ok", legs, totals, total_distance_m,
+#   total_duration_h, total_elevation_gain_m}`` (legs grouped by
+#   maximal straight direction runs over ``path_cells``).
+# - ``POST /navmesh-journeys/route`` -> ``route_journey`` result
+#   verbatim ``{journey, raw_path_length, status, reason,
+#   smoothed_waypoints, start, goal, grouping}``. As-read service
+#   semantics: an unreachable route is a NORMAL 200 result with
+#   ``status="unreachable"``, ``journey: null`` and the foundation
+#   ``reason`` (e.g. ``"region_mismatch"``) preserved -- never an
+#   exception / HTTP error code.
+#
+# Stateless like the TF-80b sections: every handler calls ONE
+# ``NavmeshJourneysMechanicsService`` method (TF-80e facade),
+# instantiated per call through ``_navmesh_journeys_service`` (the
+# ``_navmesh_service`` / ``_generation_graph_service`` precedent).
+# Request shapes are the ``networks.navmesh_journeys_service``
+# ``*_Req`` models verbatim (rule 15); responses are the service
+# dicts unchanged. The ``navmesh`` input is a ``build_navmesh``
+# service dict as returned by ``POST /navmesh/build`` (persist it and
+# pass it back in -- nothing is retained between calls). Flag gate
+# (``GAME_MECHANICS_NAVMESH_JOURNEYS_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); malformed navmesh/path/start/goal/params -> typed
+# ``InvalidArgumentError`` -> 400 via ``_http_error``.
+
+
+def _navmesh_journeys_service() -> NavmeshJourneysMechanicsService:
+    return NavmeshJourneysMechanicsService()
+
+
+@router.post("/navmesh-journeys/from-path")
+def navmesh_journey_from_path(
+    request: NavmeshJourneyFromPathRequest,
+) -> dict[str, Any]:
+    """Build journey legs from a grid cell path by direction runs."""
+    try:
+        return _navmesh_journeys_service().journey_from_path(
+            request.navmesh,
+            request.path_cells,
+            cell_size_m=request.cell_size_m,
+            base_speed_mps=request.base_speed_mps,
+            elev_grid=request.elev_grid,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/navmesh-journeys/route")
+def navmesh_route_journey(request: NavmeshRouteJourneyRequest) -> dict[str, Any]:
+    """Route start to goal over a navmesh and build journey legs (unreachable is 200 with journey null)."""
+    try:
+        return _navmesh_journeys_service().route_journey(
+            request.navmesh,
+            request.start,
+            request.goal,
+            cell_size_m=request.cell_size_m,
+            base_speed_mps=request.base_speed_mps,
+            elev_grid=request.elev_grid,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
