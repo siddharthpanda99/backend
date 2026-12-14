@@ -113,6 +113,18 @@ from common_lib.modules.game_engine.terraforge.schemas import (
 from common_lib.modules.game_engine.terraforge.projects_store import (
     ProjectNotFoundError,
 )
+from common_lib.modules.game_engine.terraforge.projects_versioning import (
+    branch as _core_branch,
+    diff_projects as _core_diff_projects,
+    list_versions as _core_list_versions,
+    snapshot as _core_snapshot,
+    three_way_check as _core_three_way_check,
+)
+from common_lib.modules.game_engine.terraforge.projects_versioning_store import (
+    ProjectVersioningStore,
+    encode_missing,
+    get_project_versioning_store,
+)
 from common_lib.modules.game_engine.terraforge.runtime.service_api import (
     BuildGraphRequest,
     GenerationGraphMechanicsService,
@@ -1330,6 +1342,213 @@ def generation_graph_set_lock(request: SetStageLockRequest) -> dict[str, Any]:
             locks=request.locks,
             tenant_id=request.tenant_id,
         )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-67b project versioning (thin; pure core + JSONL history store)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-67b, sole owner this
+# wave). Sibling-relative paths under the ``/projects`` prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``):
+#
+# - ``POST /projects/{project_id}/versions`` {label} -> 201 snapshot
+#   of the *currently stored* project, loaded via the existing
+#   projects read API (``TerraForgeService.get_project`` -- the same
+#   call ``GET /projects/{id}`` makes, so the ``TERRAFORGE_ENABLED``
+#   projects gate and the typed 404 for a missing project are
+#   inherited unchanged; flag-off -> 503 via ``_http_error`` before
+#   any history is read or written). The snapshot is a core
+#   ``snapshot(project, label, tick)`` root record (``parent_id``
+#   None; tick = previous max + 1, first tick 1) persisted by the
+#   JSONL ``ProjectVersioningStore`` beside the ``.gengine`` file.
+# - ``GET /projects/{project_id}/versions`` -> ``{project_id,
+#   versions, count}`` with records ordered by the core
+#   ``list_versions`` ((tick, version_id)); an existing project with
+#   no history yet lists ``[]``/0 (the store's tolerant-missing-file
+#   behaviour -- project existence was still checked first, so a
+#   missing project is a typed 404, not an empty list).
+# - ``POST /projects/{project_id}/versions/diff`` {from_id, to_id}
+#   -> 200 core ``diff_projects`` over the two stored projects, as
+#   ``{project_id, from_id, to_id, added, removed, changed,
+#   length_changes}``. POST-with-body (not ``GET .../{vid}/diff?
+#   against=...``) follows this router's dominant POST-dict style
+#   and keeps both ids in one validated body (documented choice).
+# - ``POST /projects/{project_id}/versions/branch``
+#   {from_version_id, label} -> 201: the core ``branch`` record
+#   (deep copy of the branched-from project, ``parent_id`` =
+#   from_version_id) persisted; only the new record is appended.
+# - ``POST /projects/{project_id}/versions/three-way``
+#   {base_id, ours_id, theirs_id} -> 200 *preview* (core
+#   ``three_way_check``; no merged document is produced or claimed).
+#   The core ``MISSING`` sentinel is wire-encoded as exactly
+#   ``{"__missing__": true}`` (``encode_missing`` in
+#   ``projects_versioning_store`` -- the documented wire encoding).
+#
+# Unknown version ids (diff/branch/three-way) -> typed
+# ``InvalidArgumentError`` 400 (the core's convention, e.g.
+# ``branch`` on an absent source: ``field=from_version_id``; the
+# route helpers name ``from_id``/``to_id``/``base_id``/``ours_id``/
+# ``theirs_id``), distinct from the typed project 404 above. All
+# errors translate via ``_http_error``. Request shapes are
+# route-local models (the ``DagBakeRequest`` precedent in this file);
+# responses are plain dicts (the SSOT-section precedent) -- no new
+# schema/@node surface this slice (routes-only, like the projects
+# CRUD section above).
+
+
+class ProjectVersionSnapshotRequest(BaseModel):
+    """Route-local request for ``POST /projects/{id}/versions`` (TF-67b)."""
+
+    label: str
+
+
+class ProjectVersionDiffRequest(BaseModel):
+    """Route-local request for ``POST /projects/{id}/versions/diff``."""
+
+    from_id: str
+    to_id: str
+
+
+class ProjectVersionBranchRequest(BaseModel):
+    """Route-local request for ``POST /projects/{id}/versions/branch``."""
+
+    from_version_id: str
+    label: str
+
+
+class ProjectVersionThreeWayRequest(BaseModel):
+    """Route-local request for ``POST /projects/{id}/versions/three-way``."""
+
+    base_id: str
+    ours_id: str
+    theirs_id: str
+
+
+def _versions_store() -> ProjectVersioningStore:
+    # Process-wide singleton in common_lib (JSONL store beside the
+    # .gengine projects); tests reset/repoint it via
+    # ``reset_project_versioning_store`` — the _prefab_service seam.
+    return get_project_versioning_store()
+
+
+def _stored_project(project_id: str) -> dict[str, Any]:
+    """Load the stored project via the projects read API (as-read).
+
+    Goes through ``TerraForgeService.get_project`` so the projects
+    flag gate (``TERRAFORGE_ENABLED`` -> typed 503) and the typed
+    project 404 (``ProjectNotFoundError`` -> 404 via ``_http_error``)
+    are inherited unchanged by every versioning route.
+    """
+    return _service().get_project(project_id)["project"]
+
+
+def _find_version_record(
+    project_id: str, records: list[Any], version_id: str, field: str
+) -> Any:
+    """One history record by id, or a typed 400 naming ``field``."""
+    for record in records:
+        if record.version_id == version_id:
+            return record
+    raise InvalidArgumentError(
+        f"project {project_id!r} has no version {version_id!r}",
+        field=field,
+        details={"project_id": project_id, "version_id": version_id},
+    )
+
+
+@router.post("/projects/{project_id}/versions", status_code=201)
+def create_project_version(
+    project_id: str, request: ProjectVersionSnapshotRequest
+) -> dict[str, Any]:
+    """Snapshot the currently stored project as a new version (201)."""
+    try:
+        project = _stored_project(project_id)
+        store = _versions_store()
+        record = _core_snapshot(project, request.label, store.next_tick(project_id))
+        return {"project_id": project_id, **store.append(project_id, record)}
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/projects/{project_id}/versions")
+def list_project_versions(project_id: str) -> dict[str, Any]:
+    """List one project's version records (core tick order)."""
+    try:
+        _stored_project(project_id)
+        records = _core_list_versions(_versions_store().load_records(project_id))
+        versions = [record.to_dict() for record in records]
+        return {"project_id": project_id, "versions": versions, "count": len(versions)}
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/versions/diff")
+def diff_project_versions(
+    project_id: str, request: ProjectVersionDiffRequest
+) -> dict[str, Any]:
+    """Structural diff between two stored versions (POST body ids)."""
+    try:
+        _stored_project(project_id)
+        records = _versions_store().load_records(project_id)
+        from_record = _find_version_record(
+            project_id, records, request.from_id, "from_id"
+        )
+        to_record = _find_version_record(project_id, records, request.to_id, "to_id")
+        diff = _core_diff_projects(from_record.project, to_record.project)
+        return {
+            "project_id": project_id,
+            "from_id": request.from_id,
+            "to_id": request.to_id,
+            **diff,
+        }
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/versions/branch", status_code=201)
+def branch_project_version(
+    project_id: str, request: ProjectVersionBranchRequest
+) -> dict[str, Any]:
+    """Branch from an existing version (201; parent_id = source id)."""
+    try:
+        _stored_project(project_id)
+        store = _versions_store()
+        history = _core_branch(
+            store.load_records(project_id), request.from_version_id, request.label
+        )
+        return {"project_id": project_id, **store.append(project_id, history[-1])}
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/versions/three-way")
+def three_way_project_versions(
+    project_id: str, request: ProjectVersionThreeWayRequest
+) -> dict[str, Any]:
+    """Three-way merge *preview* over three stored versions (no merge).
+
+    Absent-side values are the core ``MISSING`` sentinel, wire-encoded
+    as exactly ``{"__missing__": true}`` (see the section header).
+    """
+    try:
+        _stored_project(project_id)
+        records = _versions_store().load_records(project_id)
+        base = _find_version_record(project_id, records, request.base_id, "base_id")
+        ours = _find_version_record(project_id, records, request.ours_id, "ours_id")
+        theirs = _find_version_record(
+            project_id, records, request.theirs_id, "theirs_id"
+        )
+        report = _core_three_way_check(base.project, ours.project, theirs.project)
+        return {
+            "project_id": project_id,
+            "base_id": request.base_id,
+            "ours_id": request.ours_id,
+            "theirs_id": request.theirs_id,
+            **encode_missing(report),
+        }
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
