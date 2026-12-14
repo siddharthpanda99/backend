@@ -6,7 +6,7 @@ equality of ``(method, path)`` pairs against live FastAPI introspection of
 the terraforge router mounted on a minimal app — the same mounting the
 sibling route tests use via ``conftest.py`` (``/api/v1/game-engine/terraforge``).
 
-Scope is ONLY ``terraforge_router`` (incl. its 4 generation-graph routes);
+Scope is ONLY ``terraforge_router`` (incl. its 6 generation-graph routes);
 the customization/mechanics routers are out of scope. ``HEAD``/``OPTIONS``
 auto-methods are excluded from both sides (the doc lists declared methods).
 
@@ -93,7 +93,7 @@ def test_terraforge_section_includes_generation_graph_routes():
     generation_graph = {
         (method, path) for method, path in documented if "/generation-graph/" in path
     }
-    assert len(generation_graph) == 4, (
-        f"expected the 4 generation-graph routes inside terraforge_router, "
+    assert len(generation_graph) == 6, (
+        f"expected the 6 generation-graph routes inside terraforge_router, "
         f"documented: {sorted(generation_graph)}"
     )

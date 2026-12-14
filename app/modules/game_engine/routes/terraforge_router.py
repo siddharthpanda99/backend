@@ -134,7 +134,27 @@ from common_lib.modules.game_engine.terraforge.runtime.service_api import (
     RequestPartialRegenerationRequest,
     SetStageLockRequest,
 )
+from common_lib.modules.game_engine.terraforge.hydrology_fill_service import (
+    FillDepressionsRequest,
+    HydrologyFillMechanicsService,
+    LakeVolumeAtLevelRequest,
+)
+from common_lib.modules.game_engine.terraforge.navmesh_service import (
+    BuildNavmeshRequest,
+    FindPathRequest,
+    NavmeshMechanicsService,
+)
 from common_lib.modules.game_engine.terraforge.service import TerraForgeService
+from common_lib.modules.game_engine.terraforge.spatial_service import (
+    BuildAndSearchRequest,
+    BuildIndexRequest,
+    SpatialMechanicsService,
+)
+from common_lib.modules.game_engine.terraforge.tectonics_service import (
+    AssignPlatesGridRequest,
+    ClassifyBoundaryRequest,
+    TectonicsMechanicsService,
+)
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.tiled_bake import TiledBakeService
 from common_lib.modules.game_engine.terraforge.two_d.civilization_service import (
@@ -1750,6 +1770,176 @@ def civilization_diplomacy_resolve(request: DiplomacyResolveRequest) -> dict[str
             tick=request.tick,
             war_grievance_threshold=request.war_grievance_threshold,
             cooldown_ticks=request.cooldown_ticks,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-80b pure-core facades (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-80b, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# this file's segment/action convention exactly (cf.
+# ``/generation-graph/build``, ``/civilization/emblem/randomize``):
+#
+# - ``POST /navmesh/build`` / ``POST /navmesh/find-path``
+# - ``POST /spatial/build-index`` / ``POST /spatial/build-and-search``
+# - ``POST /hydrology-fill/fill-depressions`` /
+#   ``POST /hydrology-fill/lake-volume``
+# - ``POST /tectonics/assign-plates`` /
+#   ``POST /tectonics/classify-boundary``
+#
+# Stateless like the generation-graph/civilization sections: every
+# handler calls ONE facade service method, instantiated per call
+# through its ``_..._service`` factory (the
+# ``_generation_graph_service`` / ``_civilization_service`` precedent).
+# Request shapes are the ``*_service`` models verbatim (rule 15);
+# responses are the service dicts unchanged. Per-module flag gates
+# (``GAME_MECHANICS_NAVMESH_ENABLED`` /
+# ``GAME_MECHANICS_SPATIAL_ENABLED`` /
+# ``GAME_MECHANICS_HYDROLOGY_FILL_ENABLED`` /
+# ``GAME_MECHANICS_TECTONICS_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) live in the services: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid inputs -> typed ``InvalidArgumentError`` -> 400
+# via ``_http_error``. Nothing is persisted between calls -- persist
+# returned grids/items/plates and pass them back in.
+
+
+def _navmesh_service() -> NavmeshMechanicsService:
+    return NavmeshMechanicsService()
+
+
+@router.post("/navmesh/build")
+def navmesh_build(request: BuildNavmeshRequest) -> dict[str, Any]:
+    """Build a grid navmesh-lite from an elevation grid."""
+    try:
+        return _navmesh_service().build_navmesh(
+            request.elevation,
+            request.obstacles,
+            slope_max_deg=request.slope_max_deg,
+            water_level=request.water_level,
+            slope_cost_k=request.slope_cost_k,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/navmesh/find-path")
+def navmesh_find_path(request: FindPathRequest) -> dict[str, Any]:
+    """Find an A* path on a freshly rebuilt grid navmesh from start to goal."""
+    try:
+        return _navmesh_service().find_path(
+            request.elevation,
+            request.start,
+            request.goal,
+            request.obstacles,
+            slope_max_deg=request.slope_max_deg,
+            water_level=request.water_level,
+            slope_cost_k=request.slope_cost_k,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+def _spatial_service() -> SpatialMechanicsService:
+    return SpatialMechanicsService()
+
+
+@router.post("/spatial/build-index")
+def spatial_build_index(request: BuildIndexRequest) -> dict[str, Any]:
+    """Build a spatial hash index from item dicts (stateless)."""
+    try:
+        return _spatial_service().build_index(
+            request.items,
+            request.cell_size_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/spatial/build-and-search")
+def spatial_build_and_search(request: BuildAndSearchRequest) -> dict[str, Any]:
+    """Build a spatial hash index from items and run one query."""
+    try:
+        return _spatial_service().build_and_search(
+            request.items,
+            request.query,
+            request.cell_size_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+def _hydrology_fill_service() -> HydrologyFillMechanicsService:
+    return HydrologyFillMechanicsService()
+
+
+@router.post("/hydrology-fill/fill-depressions")
+def hydrology_fill_depressions(request: FillDepressionsRequest) -> dict[str, Any]:
+    """Priority-flood fill of an elevation grid's depressions."""
+    try:
+        return _hydrology_fill_service().fill_depressions(
+            request.elev,
+            request.epsilon,
+            request.cell_size_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/hydrology-fill/lake-volume")
+def hydrology_fill_lake_volume(request: LakeVolumeAtLevelRequest) -> dict[str, Any]:
+    """Compute lake volume (m^3) under a level over given cells."""
+    try:
+        return _hydrology_fill_service().lake_volume_at_level(
+            request.cells,
+            request.elev,
+            request.level,
+            request.cell_size_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+def _tectonics_service() -> TectonicsMechanicsService:
+    return TectonicsMechanicsService()
+
+
+@router.post("/tectonics/assign-plates")
+def tectonics_assign_plates(request: AssignPlatesGridRequest) -> dict[str, Any]:
+    """Assign a Voronoi plate-id grid for a width x height cell grid."""
+    try:
+        return _tectonics_service().assign_plates_grid(
+            request.plates,
+            request.width,
+            request.height,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/tectonics/classify-boundary")
+def tectonics_classify_boundary(request: ClassifyBoundaryRequest) -> dict[str, Any]:
+    """Classify the boundary between two plates (lite projection)."""
+    try:
+        return _tectonics_service().classify_boundary(
+            request.plate_a,
+            request.plate_b,
+            request.boundary_point,
+            divergent_threshold=request.divergent_threshold,
+            dt_myr=request.dt_myr,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
