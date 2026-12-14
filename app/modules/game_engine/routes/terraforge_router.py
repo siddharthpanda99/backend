@@ -159,8 +159,10 @@ from common_lib.modules.game_engine.terraforge.spatial_service import (
     SpatialMechanicsService,
 )
 from common_lib.modules.game_engine.terraforge.tectonics_service import (
+    AdvanceTectonicsRequest,
     AssignPlatesGridRequest,
     ClassifyBoundaryRequest,
+    ElevationAfterRequest,
     TectonicsMechanicsService,
 )
 from common_lib.modules.game_engine.terraforge.two_d.snowpack_service import (
@@ -2968,6 +2970,70 @@ def tile_list(request: TileListRequest) -> dict[str, Any]:
         return _tile_stream_service().tile_list(
             request.manifest,
             world_extent_m=request.world_extent_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-68j tectonics drift facade methods (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-68j, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# the TF-80b tectonics segment convention exactly
+# (``/tectonics/assign-plates``, ``/tectonics/classify-boundary``):
+#
+# - ``POST /tectonics/advance`` -> ``{status, plates_after, history,
+#   final_grid, cumulative_uplift_grid}`` advancing lite planar plates
+#   ``ticks`` drift ticks (TF-68g pure core via the TF-68i facade).
+# - ``POST /tectonics/elevation-after`` -> ``{status, elevation}``
+#   raw elementwise ``base_elev + cumulative_uplift`` (no clamp).
+#
+# Stateless like the TF-80b tectonics section: every handler calls ONE
+# ``TectonicsMechanicsService`` method (TF-68i facade), instantiated
+# per call through the EXISTING ``_tectonics_service`` factory defined
+# in the TF-80b section above (no new factory). Request shapes are
+# the ``tectonics_service`` ``AdvanceTectonicsRequest`` /
+# ``ElevationAfterRequest`` models verbatim (rule 15); responses are
+# the service dicts unchanged. Flag gate
+# (``GAME_MECHANICS_TECTONICS_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid plates/ticks/dt/grid/shapes -> typed
+# ``InvalidArgumentError`` -> 400 via ``_http_error``
+# (``details.field`` names the offender, e.g. ``ticks``). Nothing is
+# persisted between calls -- persist a returned
+# ``cumulative_uplift_grid`` and pass it back in as
+# ``cumulative_uplift`` to ``/tectonics/elevation-after``.
+
+
+@router.post("/tectonics/advance")
+def tectonics_advance(request: AdvanceTectonicsRequest) -> dict[str, Any]:
+    """Advance lite planar plates by drift ticks, accumulating uplift."""
+    try:
+        return _tectonics_service().advance_tectonics(
+            request.plates,
+            request.ticks,
+            request.dt_myr_per_tick,
+            request.grid_w,
+            request.grid_h,
+            uplift_scale=request.uplift_scale,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/tectonics/elevation-after")
+def tectonics_elevation_after(request: ElevationAfterRequest) -> dict[str, Any]:
+    """Apply cumulative uplift to a base elevation grid (raw elementwise sum)."""
+    try:
+        return _tectonics_service().elevation_after(
+            request.base_elev,
+            request.cumulative_uplift,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
