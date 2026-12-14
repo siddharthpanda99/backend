@@ -95,6 +95,35 @@ class WorkflowExecuteRequest(BaseModel):
     timeout: int = 600
 
 
+# ── Wave 8: canvas validation (POST /workflows/validate) ─────────────────────
+# FE minimal canvas shape (id/type/toolId/properties + from/to/fromPort/toPort).
+# Additive request models; unknown FE fields (position, label, ...) are ignored
+# by Pydantic's default extra handling.
+
+
+class CanvasValidateNode(BaseModel):
+    id: str
+    type: Optional[str] = None
+    toolId: Optional[str] = None
+    properties: Dict[str, Any] = {}
+    inputs: Optional[Dict[str, Any]] = None
+
+
+class CanvasValidateRequest(BaseModel):
+    """Body for POST /workflows/validate (Wave 8, additive).
+
+    Edges stay raw dicts (this module's existing graph-payload style):
+    the FE edge shape carries ``from`` (a Python keyword), ``source``/
+    ``target`` aliases and four port-name spellings, all of which the
+    common_lib helper normalises tolerantly.
+    """
+
+    nodes: List[CanvasValidateNode] = []
+    edges: List[Dict[str, Any]] = []
+    strict: bool = False
+    name: Optional[str] = None
+
+
 @router.get("/")
 def list_workflows(
     search: Optional[str] = None,
@@ -296,13 +325,42 @@ def submit_graph_run(
     nodes: List[Dict[str, Any]] = [],
     edges: List[Dict[str, Any]] = [],
     inputs: Dict[str, Any] = {},
+    validate_first: bool = False,
 ) -> Dict[str, Any]:
-    """Submit a node/edge graph run as a background job; 202 {job_id}."""
+    """Submit a node/edge graph run as a background job; 202 {job_id}.
+
+    Wave 8 (additive): ``validate_first=true`` + flag
+    ``WORKFLOW_STRICT_VALIDATION_GATE`` on → strict canvas validation
+    runs before submission; errors reject with 422 (no job submitted).
+    Absent/false field or flag OFF → legacy submission exactly.
+    """
     _pep_enforce_or_403("workflow.start", "*")
+    if validate_first:
+        _enforce_strict_validation_gate({"nodes": nodes or [], "edges": edges or []})
     record: JobRecord = _submit_graph_run(
         nodes=nodes, edges=edges or [], inputs=inputs or {}
     )
     return {"job_id": record.id, "status": record.status}
+
+
+@router.post("/validate")
+def validate_canvas(req: CanvasValidateRequest) -> Dict[str, Any]:
+    """Validate an ad-hoc canvas graph without executing (Wave 8).
+
+    Additive endpoint (no legacy route shadowed). Returns
+    ``{"data": {valid, issues, cycles_found, execution_order,
+    node_count, edge_count, summary}}`` mirroring the W2 dry-run
+    summariser fields. Per-edge port-pair issues
+    (``code: type_mismatch_port``) appear when
+    ``WORKFLOW_PER_PORT_VALIDATION`` is on; ``strict=true`` promotes
+    orphan/missing-node/per-port warnings to errors.
+    """
+    graph: Dict[str, Any] = {
+        "name": req.name,
+        "nodes": [n.model_dump(exclude_none=True) for n in req.nodes],
+        "edges": req.edges,
+    }
+    return {"data": _validate_canvas_graph(graph, strict=req.strict)}
 
 
 @router.get("/job/{job_id}")
@@ -413,6 +471,49 @@ def get_execution(execution_id: str) -> Dict[str, Any]:
         "error": record.error,
         "result": result,
     }
+
+
+def _strict_validation_gate_enabled() -> bool:
+    """Wave 8 gate (default OFF): honour ``validate_first`` on run submits."""
+    from common_lib.modules.workflows.feature_flags import (
+        is_workflow_strict_validation_gate_enabled,
+    )
+
+    return is_workflow_strict_validation_gate_enabled()
+
+
+def _validate_canvas_graph(
+    graph: Dict[str, Any], strict: bool = False
+) -> Dict[str, Any]:
+    """Thin delegate to the common_lib canvas-validation helper (Wave 8)."""
+    from common_lib.modules.workflows.canvas_validation import validate_canvas_graph
+
+    return validate_canvas_graph(graph, strict=strict)
+
+
+def _enforce_strict_validation_gate(graph: Dict[str, Any]) -> None:
+    """Reject (422) when the Wave 8 gate is on and strict validation fails.
+
+    No-op unless ``WORKFLOW_STRICT_VALIDATION_GATE`` is enabled — the
+    caller decides invocation via its additive ``validate_first`` field.
+    A ``validation_unavailable`` result also rejects: the caller
+    explicitly asked for validation, so silently submitting would be a
+    false pass (fail-closed for an opt-in request).
+    """
+    if not _strict_validation_gate_enabled():
+        return
+    result = _validate_canvas_graph(graph, strict=True)
+    if not result.get("valid"):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "validation_failed",
+                "valid": False,
+                "issues": result.get("issues", []),
+                "cycles_found": result.get("cycles_found", []),
+                "validation_unavailable": bool(result.get("validation_unavailable")),
+            },
+        )
 
 
 def _submit_graph_run(
@@ -535,9 +636,17 @@ async def run_workflow_stream(
     nodes: List[Dict[str, Any]] = [],
     edges: List[Dict[str, Any]] = None,
     inputs: Dict[str, Any] = {},
+    validate_first: bool = False,
 ):
-    """Submit an ad-hoc graph run as a background job; stream job-backed SSE."""
+    """Submit an ad-hoc graph run as a background job; stream job-backed SSE.
+
+    Wave 8 (additive): ``validate_first=true`` + flag
+    ``WORKFLOW_STRICT_VALIDATION_GATE`` on → strict validation before
+    submission, 422 on errors (no job submitted).
+    """
     _pep_enforce_or_403("workflow.resume", "*")
+    if validate_first:
+        _enforce_strict_validation_gate({"nodes": nodes or [], "edges": edges or []})
     record: JobRecord = _submit_graph_run(
         nodes=nodes, edges=edges or [], inputs=inputs or {}
     )

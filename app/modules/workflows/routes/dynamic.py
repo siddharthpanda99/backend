@@ -71,6 +71,10 @@ class DynamicRunRequest(BaseModel):
         False,
         description="When running in static mode, persist trace events to observability DB",
     )
+    validate_first: bool = Field(
+        False,
+        description="Wave 8 (additive): when true AND the WORKFLOW_STRICT_VALIDATION_GATE flag is on, strictly validate the merged workflow before submitting; validation errors reject with 422 and no job is submitted. Absent/false or flag OFF = legacy submission exactly.",
+    )
 
 
 class DynamicValidateRequest(BaseModel):
@@ -104,6 +108,65 @@ def _dry_run_validation_enabled() -> bool:
     )
 
     return is_workflow_dry_run_validation_enabled()
+
+
+def _strict_validation_gate_enabled() -> bool:
+    """Wave 8 gate (default OFF): honour ``validate_first`` on run submits."""
+    from common_lib.modules.workflows.feature_flags import (
+        is_workflow_strict_validation_gate_enabled,
+    )
+
+    return is_workflow_strict_validation_gate_enabled()
+
+
+def _enforce_dynamic_validation_gate(req: DynamicRunRequest) -> None:
+    """Wave 8 strict pre-run gate for dynamic submits (opt-in, flag-gated).
+
+    Loads + merges the workflow exactly like ``POST /validate`` and runs
+    the common_lib canvas validator in strict mode. Load/merge failures
+    degrade to the legacy path (log + proceed) — the gate is an opt-in
+    extra check, not a new failure mode for unresolvable workflows,
+    whose existing error surfaces at job execution as before. The WS
+    run-stream submit path is deliberately not gated (no Pydantic seam;
+    documented limitation).
+    """
+    if not getattr(req, "validate_first", False):
+        return
+    if not _strict_validation_gate_enabled():
+        return
+    try:
+        runner = _get_runner()
+        wf = runner.load_workflow(req.workflow or req.workflow_id, req.workflow_id)
+        if not wf:
+            logger.warning(
+                "strict validation gate: workflow %s could not be loaded; "
+                "proceeding with legacy submission",
+                req.workflow or req.workflow_id,
+            )
+            return
+        cfg = runner.load_config(req.config)
+        merged = runner.merge(wf, cfg, req.overrides)
+    except Exception as exc:  # noqa: BLE001 — degrade to legacy path (see docstring)
+        logger.warning(
+            "strict validation gate: load/merge failed (%s); proceeding "
+            "with legacy submission",
+            exc,
+        )
+        return
+    from common_lib.modules.workflows.canvas_validation import validate_canvas_graph
+
+    result = validate_canvas_graph(merged, strict=True)
+    if not result.get("valid"):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": "validation_failed",
+                "valid": False,
+                "issues": result.get("issues", []),
+                "cycles_found": result.get("cycles_found", []),
+                "validation_unavailable": bool(result.get("validation_unavailable")),
+            },
+        )
 
 
 def _node_events_since(result: Any, cursor: int):
@@ -216,7 +279,11 @@ def dynamic_run(req: DynamicRunRequest):
     Returns 202 ``{job_id}`` immediately — the run executes on a jobs worker
     thread, never on the event loop. Poll ``GET /job/{job_id}`` for status
     and the result artifact ref.
+
+    Wave 8 (additive): ``validate_first=true`` + flag on → strict
+    validation first; errors → 422, no job submitted.
     """
+    _enforce_dynamic_validation_gate(req)
     record: JobRecord = _submit_dynamic_run(
         workflow=req.workflow or req.workflow_id,
         config=req.config,
@@ -243,7 +310,11 @@ async def dynamic_run_stream(req: DynamicRunRequest):
     """
     Submit the run as a background job and stream SSE progress events backed
     by job progress, finishing with ``workflow.completed``/``workflow.failed``.
+
+    Wave 8 (additive): ``validate_first=true`` + flag on → strict
+    validation first; errors → 422, no job submitted.
     """
+    _enforce_dynamic_validation_gate(req)
     record: JobRecord = _submit_dynamic_run(
         workflow=req.workflow or req.workflow_id,
         config=req.config,

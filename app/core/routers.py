@@ -796,6 +796,11 @@ def register_routers(
 
         return router
 
+    def _workflow_ai_authoring_router():
+        from app.modules.workflows.routes.ai_authoring_routes import router
+
+        return router
+
     def _tools_router():
         from app.modules.tools.routes.index import router
 
@@ -2138,6 +2143,17 @@ def register_routers(
             "router": _workflow_stepper_router,
             "prefix": "/workflows/stepper",
             "tags": ["Workflow Stepper"],
+            "auth": True,
+            "module": "workflows",
+        },
+        {
+            # Wave 10 (XYFlow-gap plan): deterministic i2w-plan /
+            # entity-studio-organism → canvas graph conversion.
+            # Always mounted; the handler 404s while
+            # WORKFLOW_AI_AUTHORING is OFF (ai_authoring_flags).
+            "router": _workflow_ai_authoring_router,
+            "prefix": "/workflows/ai-authoring",
+            "tags": ["Workflow AI Authoring"],
             "auth": True,
             "module": "workflows",
         },
