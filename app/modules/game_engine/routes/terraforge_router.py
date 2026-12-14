@@ -142,6 +142,11 @@ from common_lib.modules.game_engine.terraforge.hydrology_fill_service import (
     HydrologyFillMechanicsService,
     LakeVolumeAtLevelRequest,
 )
+from common_lib.modules.game_engine.terraforge.networks.journeys_service import (
+    BuildJourneyRequest,
+    JourneysMechanicsService,
+    SummarizeJourneyRequest,
+)
 from common_lib.modules.game_engine.terraforge.navmesh_service import (
     BuildNavmeshRequest,
     FindPathRequest,
@@ -3034,6 +3039,80 @@ def tectonics_elevation_after(request: ElevationAfterRequest) -> dict[str, Any]:
         return _tectonics_service().elevation_after(
             request.base_elev,
             request.cumulative_uplift,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-12g journeys mechanics facade (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-12g, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# the TF-80f navmesh-journeys segment convention exactly (plural
+# segment ``journeys`` per the service/module naming as-read:
+# ``JourneysMechanicsService`` / ``networks/journeys_service.py``):
+#
+# - ``POST /journeys/build`` -> ``build_journey`` result
+#   ``{status: "ok" | "unreachable", journey, summary}``. As-read
+#   service semantics: an unreachable goal is a NORMAL 200 result
+#   with ``status="unreachable"`` and ``journey``/``summary`` null
+#   (mirrors the pure foundation's ``None`` return) -- never an
+#   exception / HTTP error code.
+# - ``POST /journeys/summarize`` -> ``summarize_journey`` result
+#   ``{status: "ok", leg_count, mode_switches, longest_leg_mode,
+#   total_duration_h}`` over a ``Journey.to_dict()``-shaped dict.
+#
+# Stateless like the TF-80b/TF-80f sections: every handler calls ONE
+# ``JourneysMechanicsService`` method (TF-12f facade), instantiated
+# per call through ``_journeys_service`` (the ``_navmesh_service`` /
+# ``_navmesh_journeys_service`` precedent). Request shapes are the
+# ``networks.journeys_service`` ``BuildJourneyRequest`` /
+# ``SummarizeJourneyRequest`` models verbatim (rule 15); responses are
+# the service dicts unchanged. Flag gate
+# (``GAME_MECHANICS_JOURNEYS_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); unknown node ids / malformed graph or journey -> typed
+# ``InvalidArgumentError`` -> 400 via ``_http_error``
+# (``details.field`` names the offender, e.g. ``start_id``,
+# ``graph_nodes``, ``journey``). Nothing is persisted between
+# calls -- persist a returned ``journey`` dict and pass it back in
+# to ``/journeys/summarize``.
+
+
+def _journeys_service() -> JourneysMechanicsService:
+    return JourneysMechanicsService()
+
+
+@router.post("/journeys/build")
+def journeys_build(request: BuildJourneyRequest) -> dict[str, Any]:
+    """Build a typed modal journey (grouped same-mode legs) from start to goal over a travel graph (unreachable is 200 with journey null)."""
+    try:
+        return _journeys_service().build_journey(
+            request.graph_nodes,
+            request.edges,
+            request.start_id,
+            request.goal_id,
+            mode_weights=request.mode_weights,
+            hours_per_cost=request.hours_per_cost,
+            world_size_m=request.world_size_m,
+            interchanges=request.interchanges,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/journeys/summarize")
+def journeys_summarize(request: SummarizeJourneyRequest) -> dict[str, Any]:
+    """Summarize a journey dict in Journey.to_dict() shape (leg count, mode switches, longest leg)."""
+    try:
+        return _journeys_service().summarize_journey(
+            request.journey,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
