@@ -15,7 +15,7 @@ prefix ``/game-engine/terraforge`` by
 ``ROUTER_DEFINITIONS`` (effective path ``/api/v1/game-engine/terraforge``).
 
 Wave 5a adds ``POST /generate/world`` (full ``SemanticWorld``; HTTP-only
-``points`` cap 2500 via ``ResolutionCapError``, service stays uncapped)
+``points`` cap 10000 via ``ResolutionCapError``, service stays uncapped)
 and ``GET /catalogues`` (static tables assembled from the pure
 ``two_d`` catalogue functions — no new service method, no new ``@node``).
 """
@@ -70,6 +70,7 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     EXPORT_HTTP_POINTS_MAX,
     GenAILayoutRequest,
     GenAILayoutResult,
+    GENERATE_WORLD_HTTP_POINTS_MAX,
     GenerateWorldFullRequest,
     GenerateWorldRequest,
     GenerateWorldResponse,
@@ -111,7 +112,6 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     TerrainDAG,
     ValidationReport,
     ValidationRequest,
-    WORLD_POINTS_HTTP_MAX,
 )
 from common_lib.modules.game_engine.terraforge.projects_store import (
     ProjectNotFoundError,
@@ -329,18 +329,18 @@ def generate_world(request: GenerateWorldRequest) -> GenerateWorldResponse:
 def generate_world_full(request: GenerateWorldFullRequest) -> SemanticWorld:
     """Generate the full SemanticWorld (cells -> annotations).
 
-    HTTP-only cap: ``points`` <= 2500 (typed ``ResolutionCapError`` ->
+    HTTP-only cap: ``points`` <= 10000 (typed ``ResolutionCapError`` ->
     400, checked before the service call like the preview cap; direct
     ``TerraForgeService.generate_semantic_world`` calls stay uncapped).
     Flag gate / count validation live in the service + pipeline and
     surface via ``_http_error`` (503 disabled, 400 invalid counts).
     """
     try:
-        if request.points > WORLD_POINTS_HTTP_MAX:
+        if request.points > GENERATE_WORLD_HTTP_POINTS_MAX:
             raise ResolutionCapError(
                 field="points",
                 requested=request.points,
-                maximum=WORLD_POINTS_HTTP_MAX,
+                maximum=GENERATE_WORLD_HTTP_POINTS_MAX,
                 what="semantic-world points",
             )
         return _service().generate_semantic_world(

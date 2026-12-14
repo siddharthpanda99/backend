@@ -1,7 +1,7 @@
 """Wave-5a full-world + catalogues route tests: real service paths.
 
 Covers ``POST /generate/world`` (full ``SemanticWorld``, HTTP points
-cap 2500, flag gate, downstream count validation) and
+cap 10000, flag gate, downstream count validation) and
 ``GET /catalogues`` (static Wave-4 catalogue tables). Minimal app +
 flag fixtures come from the sibling ``conftest.py``.
 """
@@ -73,12 +73,12 @@ def test_world_200_shape_small_fixture(client):
 
 
 def test_world_points_cap_400_typed_body(client):
-    resp = client.post(f"{BASE}/generate/world", json={"seed": 1, "points": 2501})
+    resp = client.post(f"{BASE}/generate/world", json={"seed": 1, "points": 10001})
     assert resp.status_code == 400
     detail = resp.json()["detail"]
     assert detail["details"]["field"] == "points"
-    assert detail["details"]["requested"] == 2501
-    assert detail["details"]["maximum"] == 2500
+    assert detail["details"]["requested"] == 10001
+    assert detail["details"]["maximum"] == 10000
 
 
 def test_world_flag_off_503(client, monkeypatch):
