@@ -60,7 +60,11 @@ class LazyMountMiddleware:
         self._tried: set[int] = set()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
+        # Websocket scopes carry "path" exactly like http ones, so a
+        # first-ever WS handshake must trigger the same mount — otherwise
+        # it is rejected (403) before the handler is ever reached
+        # (TF-NET-03b). Lifespan scopes have no path and stay untouched.
+        if scope["type"] in ("http", "websocket"):
             try:
                 self._mount_matching(scope.get("path", ""))
             except Exception:  # noqa: BLE001 — mounting must never 500 a request
