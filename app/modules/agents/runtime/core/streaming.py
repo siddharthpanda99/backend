@@ -61,6 +61,46 @@ def _build_approved_action(decision: Dict[str, Any]) -> Dict[str, Any]:
     return approved
 
 
+def _resolve_hitl_choice_from_decision(
+    decision: Dict[str, Any], session_id: str
+) -> None:
+    """Forward a UI choice resolution to the execution-side registry.
+
+    U's ReAct ladder L4 emits ``waiting_for_approval`` (pending_action.choice,
+    run_id derived session/execution-side) and polls
+    ``react_master_agent.pop_hitl_resolution(run_id)``. The resolver seam is
+    ``resolve_hitl_choice(run_id, choice_id)`` (react_master_agent.py:248).
+    run_id resolution mirrors U's ``_breaker_run_id``: explicit
+    ``run_id``/``execution_id`` in the decision payload wins, else the
+    streaming ``session_id`` (thread key). Failure/missing registry entry
+    logs a warning and never blocks the stream — the approved action above
+    already governs resumption.
+    """
+    choice_id = decision.get("choice_id")
+    if not choice_id:
+        return
+    run_id = str(
+        decision.get("run_id") or decision.get("execution_id") or session_id or ""
+    )
+    if not run_id:
+        logger.warning(
+            "[Streaming] HITL choice_id present but no run_id/session to resolve against; skipping"
+        )
+        return
+    try:
+        from common_lib.modules.orchestration.agents.agent.execution.react_master_agent import (
+            resolve_hitl_choice,
+        )
+
+        resolve_hitl_choice(run_id, str(choice_id))
+    except Exception as exc:  # noqa: BLE001 — resolver errors never block the stream
+        logger.warning(
+            "[Streaming] HITL choice resolution failed (run_id=%s): %s; approving as before",
+            run_id,
+            exc,
+        )
+
+
 async def stream_agent_generator(
     message: str,
     session_id: str,
@@ -137,6 +177,30 @@ async def stream_agent_generator(
     agent_id = active_session.get("agent_id", "unknown")
     provider = active_session.get("provider", "unknown")
     model_name = active_session.get("model", "unknown")
+
+    # Loop breaker (shared sensor, rules-driven policy via integration.core).
+    # Replaces the former hard-kill-8 logic: max_steps=8 preserves the
+    # LLM-turn guard (observe_step per llm_start) and max_same_tool_total=8
+    # (config default) preserves the per-tool guard. Trip semantics are
+    # >= (trips on the 8th observation where the legacy >8 tripped on the
+    # 9th) — one step tighter, deliberately. None -> legacy counters below.
+    _loop_breaker = None
+    try:
+        from dataclasses import replace as _dc_replace
+
+        from common_lib.modules.integration.core.loop_breaker import (
+            LoopBreaker,
+            LoopBreakerConfig,
+        )
+
+        _lb_cfg = _dc_replace(LoopBreakerConfig.from_settings(None), max_steps=8)
+        _loop_breaker = LoopBreaker(
+            _lb_cfg, session_id=session_id, agent_id=str(agent_id)
+        )
+    except Exception as _lb_err:  # noqa: BLE001 — breaker absence must not break streaming
+        logger.warning(
+            "[Streaming] loop breaker unavailable (%s); legacy guards active", _lb_err
+        )
 
     # Track timing for instrumentation
     llm_start_times: dict[int, float] = {}
@@ -228,6 +292,10 @@ async def stream_agent_generator(
                 logger.info(
                     "[Streaming] Injected approval for tool: %s", approved["tool"]
                 )
+                # HITL ladder resolution forward (after the approved action
+                # is stored): a choice_id decision resolves U's pending
+                # waiting_for_approval poll. Never blocks/errors the stream.
+                _resolve_hitl_choice_from_decision(decision, session_id)
             elif action == "reject":
                 from common_lib.modules.governance.hitl.approval_service import (
                     get_hitl_service,
@@ -680,8 +748,29 @@ async def stream_agent_generator(
                 llm_call_count += 1
                 llm_start_times[llm_call_count] = time.time()
                 logger.info("[Streaming] LLM call #%d started", llm_call_count)
-                # Hard kill: abort if the agent has reasoned too many times without an answer
-                if llm_call_count > 8:
+                # Loop breaker: step budget (max_steps=8) replaces the former
+                # hard kill at 8+ LLM turns. Nudge cannot inject into a
+                # running LangGraph stream, so only abort terminates here.
+                _step_tripped = False
+                if _loop_breaker is not None:
+                    _sv = _loop_breaker.observe_step()
+                    if _sv.action == "abort":
+                        _step_tripped = True
+                        yield _enc(
+                            {
+                                "event_type": "loop_detected",
+                                "reason": _sv.reason,
+                                "fingerprint": _sv.fingerprint,
+                                "count": _sv.count,
+                                "tool_name": _sv.tool_name,
+                                "step": _sv.step,
+                                "content": (
+                                    "Loop breaker: agent exceeded its reasoning-turn "
+                                    f"budget ({_sv.count} steps); terminating."
+                                ),
+                            }
+                        )
+                if _step_tripped or (_loop_breaker is None and llm_call_count > 8):
                     yield trace(
                         "error",
                         "🛑 Loop detected: LLM called 8+ times without final answer",
@@ -948,8 +1037,74 @@ async def stream_agent_generator(
                             "[Streaming] Doom loop check failed: %s", _dl_err
                         )
 
-                # Hard kill: if any single tool is called 8+ times, abort
-                if tool_call_counts[name] > 8:
+                # Loop breaker: same-tool/consecutive/cycle/search signals
+                # replace the former hard kill at 8+ calls of one tool
+                # (max_same_tool_total default 8 preserved). Nudge emits a
+                # loop_detected warning and lets the graph self-correct;
+                # abort terminates with the legacy error shape retained.
+                _tool_tripped = None
+                if _loop_breaker is not None:
+                    try:
+                        _targs = (
+                            json.loads(inp)
+                            if isinstance(inp, str)
+                            and inp.strip().startswith(("{", "["))
+                            else inp
+                        )
+                    except Exception:
+                        _targs = inp
+                    _tv = _loop_breaker.observe_tool(
+                        name, _targs, is_search=("search" in str(name).lower())
+                    )
+                    if _tv.action == "abort" or str(_tv.action) == "extractive_finish":
+                        # Ladder exhausted within a running LangGraph stream:
+                        # terminate like the legacy hard kill (the graph
+                        # cannot be steered mid-stream; extractive summary
+                        # is the CLI/tool_loop fulfilment of this rung).
+                        _tool_tripped = _tv
+                    elif _tv.action == "nudge" or str(_tv.action) in {
+                        "compact_restrict",
+                        "escalate_hitl",
+                    }:
+                        yield _enc(
+                            {
+                                "event_type": "loop_detected",
+                                "reason": _tv.reason,
+                                "fingerprint": _tv.fingerprint,
+                                "count": _tv.count,
+                                "tool_name": _tv.tool_name,
+                                "step": _tv.step,
+                                "content": (
+                                    f"Loop breaker warning: repeated '{name}' "
+                                    f"({_tv.reason} x{_tv.count}); continue with a fresh approach."
+                                ),
+                            }
+                        )
+                if _tool_tripped is not None:
+                    yield trace(
+                        "error",
+                        f"🛑 Loop detected: '{name}' ({_tool_tripped.reason} x{_tool_tripped.count})",
+                        "Terminating to prevent infinite recursion.",
+                    )
+                    yield _enc(
+                        {
+                            "event_type": "loop_detected",
+                            "reason": _tool_tripped.reason,
+                            "fingerprint": _tool_tripped.fingerprint,
+                            "count": _tool_tripped.count,
+                            "tool_name": _tool_tripped.tool_name,
+                            "step": _tool_tripped.step,
+                            "content": f"Agent entered a loop calling '{name}'. Terminated.",
+                        }
+                    )
+                    yield _enc(
+                        {
+                            "event_type": "error",
+                            "content": f"Agent entered a loop calling '{name}'. Terminated.",
+                        }
+                    )
+                    return
+                if _loop_breaker is None and tool_call_counts[name] > 8:
                     yield trace(
                         "error",
                         f"🛑 Loop detected: '{name}' called {tool_call_counts[name]} times",
