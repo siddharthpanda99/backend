@@ -163,6 +163,12 @@ from common_lib.modules.game_engine.terraforge.tectonics_service import (
     ClassifyBoundaryRequest,
     TectonicsMechanicsService,
 )
+from common_lib.modules.game_engine.terraforge.two_d.snowpack_service import (
+    SnowAccumulateRequest,
+    SnowMeltStepRequest,
+    SnowSimulateSeasonRequest,
+    SnowpackMechanicsService,
+)
 from common_lib.modules.game_engine.terraforge.voxel.mesh_service import (
     VoxelExtractMeshRequest,
     VoxelMeshObjRequest,
@@ -2755,6 +2761,95 @@ def voxel_octree_stats(request: VoxelOctreeStatsRequest) -> dict[str, Any]:
             request.max_depth,
             request.epsilon_m,
             z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-02k snowpack facade (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-02k, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# this file's segment/action convention exactly (cf.
+# ``/hydrology-fill/fill-depressions``,
+# ``/hydrology-fill/lake-volume``, ``/tectonics/assign-plates``,
+# ``/voxel/octree-mesh`` — multiword actions are kebab-cased):
+#
+# - ``POST /snowpack/accumulate`` -> ``{status, snow_mm, rainfall_mm,
+#   snowfall_mm}`` partitioning one step's 0..100 precip-index grid
+#   into snowfall/rainfall SWE mm by temperature (plus any existing
+#   pack).
+# - ``POST /snowpack/melt-step`` -> ``{status, snow_after, melt_mm,
+#   runoff_mm}`` degree-day melt of a snowpack grid for one step
+#   (``runoff_mm == melt_mm``, same-step release).
+# - ``POST /snowpack/simulate-season`` -> ``{status, final_snow,
+#   peak_snow, total_melt, total_runoff, monthly_peak}`` a whole
+#   season of accumulate-then-melt steps over paired per-step grids.
+#
+# Stateless like the TF-19h/TF-19i voxel sections: every handler calls
+# ONE ``SnowpackMechanicsService`` method (TF-02h facade —
+# ``snow_accumulate`` / ``snow_melt_step`` / ``snow_simulate_season``),
+# instantiated per call through ``_snowpack_service`` (the
+# ``_voxel_mesh_service`` / ``_tectonics_service`` precedent). Request
+# shapes are the ``two_d.snowpack_service`` ``*_Req`` models verbatim
+# (rule 15); responses are the service dicts unchanged. Flag gate
+# (``GAME_MECHANICS_SNOWPACK_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid grids/shapes/params -> typed
+# ``InvalidArgumentError`` -> 400 via ``_http_error``. Nothing is
+# persisted between calls — persist a returned ``snow_mm`` /
+# ``final_snow`` grid and pass it back in to continue a pack.
+
+
+def _snowpack_service() -> SnowpackMechanicsService:
+    return SnowpackMechanicsService()
+
+
+@router.post("/snowpack/accumulate")
+def snowpack_accumulate(request: SnowAccumulateRequest) -> dict[str, Any]:
+    """Partition one step's precip-index grid into snowfall/rainfall SWE mm."""
+    try:
+        return _snowpack_service().snow_accumulate(
+            request.precip_idx,
+            request.temp_c,
+            precip_index_to_mm=request.precip_index_to_mm,
+            snow_temp_threshold_c=request.snow_temp_threshold_c,
+            rain_temp_threshold_c=request.rain_temp_threshold_c,
+            existing_snow_mm=request.existing_snow_mm,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/snowpack/melt-step")
+def snowpack_melt_step(request: SnowMeltStepRequest) -> dict[str, Any]:
+    """Degree-day melt of a snowpack grid for one step."""
+    try:
+        return _snowpack_service().snow_melt_step(
+            request.snow_mm,
+            request.temp_c,
+            degree_day_factor_mm_per_deg_day=request.degree_day_factor_mm_per_deg_day,
+            dt_days=request.dt_days,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/snowpack/simulate-season")
+def snowpack_simulate_season(request: SnowSimulateSeasonRequest) -> dict[str, Any]:
+    """Run a whole season of accumulate-then-melt steps."""
+    try:
+        return _snowpack_service().snow_simulate_season(
+            request.precip_series,
+            request.temp_series,
+            request.params,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
