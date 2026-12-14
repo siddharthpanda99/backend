@@ -171,11 +171,17 @@ from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
 from common_lib.modules.game_engine.terraforge.tiled_bake import TiledBakeService
 from common_lib.modules.game_engine.terraforge.two_d.civilization_service import (
     CampaignTickRequest,
+    CivDeleteRequest,
+    CivSnapshotRequest,
     CivilizationMechanicsService,
     ComposeEmblemSvgRequest,
     DiplomacyRelationRequest,
     DiplomacyResolveRequest,
+    LoadCampaignRequest,
+    LoadDiplomacyRequest,
     RandomizeEmblemRequest,
+    SaveCampaignRequest,
+    SaveDiplomacyRequest,
     ValidateEmblemRequest,
 )
 from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
@@ -2353,6 +2359,136 @@ def voxel_mesh_stl(request: VoxelMeshStlRequest) -> dict[str, Any]:
             request.cell_size_m,
             request.origin,
             z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-14f civilization store (thin; file-backed campaign/diplomacy)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-14f, sole owner this
+# wave). Sibling-relative kebab paths under the ``/civilization/store``
+# prefix (the router is mounted at ``/api/v1/game-engine/terraforge``),
+# matching the TF-14c civilization section's segment/action convention
+# exactly (cf. ``/civilization/campaign/tick``,
+# ``/civilization/diplomacy/resolve``):
+#
+# - ``POST /civilization/store/save-campaign`` -> ``{status, state}``
+# - ``POST /civilization/store/load-campaign`` -> ``{status, state}``
+# - ``POST /civilization/store/save-diplomacy`` -> ``{status, state}``
+# - ``POST /civilization/store/load-diplomacy`` -> ``{status, state}``
+# - ``POST /civilization/store/snapshot`` -> ``{status, campaign,
+#   diplomacy}``
+# - ``POST /civilization/store/delete`` -> ``{status,
+#   campaign_removed, diplomacy_removed}``
+#
+# Unlike TF-14c these handlers are NOT stateless round-trip-only: the
+# TF-14e ``CivilizationMechanicsService`` store methods delegate to
+# ``civilization_store.CivilizationStore`` (atomic temp-file + rename
+# writes under ``root_dir``). Thin like TF-14c: every handler calls ONE
+# service method, instantiated per call through
+# ``_civilization_service`` (the TF-14c precedent, reused here — no new
+# factory). Request shapes are the ``two_d.civilization_service``
+# ``*_Req`` models verbatim (rule 15), including the ``root_dir``
+# pass-through: omitted, the store default
+# (``GENERATED_CONTENT/terraforge_civ``) applies; callers/tests pass a
+# tmp root. Responses are the service dicts unchanged.
+#
+# Load semantics (as-read in the TF-14e service, preserved here):
+# ``load-campaign`` / ``load-diplomacy`` on a world that was never saved
+# return 200 with ``state: null`` (missing is not corrupt — no 404);
+# likewise ``snapshot`` reports a never-saved side as ``null``. A stored
+# file that exists but is corrupt raises typed in the service.
+#
+# Flag gate (``GAME_MECHANICS_CIVILIZATION_ENABLED``, parent-chained to
+# ``GAME_ENGINE_ENABLED``) lives in the service: off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (the F2-fixed
+# envelope preserves ``detail`` live, so ``details.flag`` naming
+# ``GAME_MECHANICS_CIVILIZATION_ENABLED`` reaches the caller); invalid
+# inputs — including a traversal ``world_id`` rejected by the store's
+# grammar — -> typed ``InvalidArgumentError`` -> 400 via
+# ``_http_error`` (``details.field == "world_id"``). ``delete`` is
+# idempotent in the service: a missing world is success-noop with
+# per-file ``*_removed: false`` booleans, never an error.
+
+
+@router.post("/civilization/store/save-campaign")
+def civilization_store_save_campaign(request: SaveCampaignRequest) -> dict[str, Any]:
+    """Persist a campaign (ArmyState) dict for ``world_id`` via the store."""
+    try:
+        return _civilization_service().save_campaign(
+            request.world_id,
+            request.state,
+            request.root_dir,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/store/load-campaign")
+def civilization_store_load_campaign(request: LoadCampaignRequest) -> dict[str, Any]:
+    """Load the stored campaign dict (200 ``state: null`` when never saved)."""
+    try:
+        return _civilization_service().load_campaign(
+            request.world_id,
+            request.root_dir,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/store/save-diplomacy")
+def civilization_store_save_diplomacy(request: SaveDiplomacyRequest) -> dict[str, Any]:
+    """Persist a diplomacy state dict for ``world_id`` via the store."""
+    try:
+        return _civilization_service().save_diplomacy(
+            request.world_id,
+            request.state,
+            request.root_dir,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/store/load-diplomacy")
+def civilization_store_load_diplomacy(request: LoadDiplomacyRequest) -> dict[str, Any]:
+    """Load the stored diplomacy dict (200 ``state: null`` when never saved)."""
+    try:
+        return _civilization_service().load_diplomacy(
+            request.world_id,
+            request.root_dir,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/store/snapshot")
+def civilization_store_snapshot(request: CivSnapshotRequest) -> dict[str, Any]:
+    """Combined store read for ``world_id``: campaign + diplomacy sides."""
+    try:
+        return _civilization_service().civ_snapshot(
+            request.world_id,
+            request.root_dir,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/civilization/store/delete")
+def civilization_store_delete(request: CivDeleteRequest) -> dict[str, Any]:
+    """Remove stored campaign + diplomacy files for ``world_id`` (idempotent)."""
+    try:
+        return _civilization_service().civ_delete(
+            request.world_id,
+            request.root_dir,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
