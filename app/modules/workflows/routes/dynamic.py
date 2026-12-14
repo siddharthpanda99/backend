@@ -119,54 +119,118 @@ def _strict_validation_gate_enabled() -> bool:
     return is_workflow_strict_validation_gate_enabled()
 
 
-def _enforce_dynamic_validation_gate(req: DynamicRunRequest) -> None:
-    """Wave 8 strict pre-run gate for dynamic submits (opt-in, flag-gated).
+def _load_merged_dynamic_graph(
+    workflow: Any | None,
+    config: Any | None,
+    workflow_id: Optional[str],
+    overrides: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    """Load + merge a dynamic workflow exactly like ``POST /validate``.
 
-    Loads + merges the workflow exactly like ``POST /validate`` and runs
-    the common_lib canvas validator in strict mode. Load/merge failures
-    degrade to the legacy path (log + proceed) — the gate is an opt-in
-    extra check, not a new failure mode for unresolvable workflows,
-    whose existing error surfaces at job execution as before. The WS
-    run-stream submit path is deliberately not gated (no Pydantic seam;
-    documented limitation).
+    Returns the merged graph, or ``None`` when the graph cannot be built
+    (workflow unresolved, or load/merge raised) — callers then degrade to
+    the legacy submission path with a warning, mirroring the Wave 8 HTTP
+    gate precedent: the gate is an opt-in extra check, not a new failure
+    mode for unresolvable workflows, whose existing error surfaces at job
+    execution as before. A ``None`` here is NOT a validation failure; an
+    unavailable validator is signalled separately by
+    :func:`validate_canvas_graph` (``valid=False``).
     """
-    if not getattr(req, "validate_first", False):
-        return
-    if not _strict_validation_gate_enabled():
-        return
     try:
         runner = _get_runner()
-        wf = runner.load_workflow(req.workflow or req.workflow_id, req.workflow_id)
+        wf = runner.load_workflow(workflow or workflow_id, workflow_id)
         if not wf:
             logger.warning(
                 "strict validation gate: workflow %s could not be loaded; "
                 "proceeding with legacy submission",
-                req.workflow or req.workflow_id,
+                workflow or workflow_id,
             )
-            return
-        cfg = runner.load_config(req.config)
-        merged = runner.merge(wf, cfg, req.overrides)
+            return None
+        cfg = runner.load_config(config)
+        merged = runner.merge(wf, cfg, overrides)
     except Exception as exc:  # noqa: BLE001 — degrade to legacy path (see docstring)
         logger.warning(
             "strict validation gate: load/merge failed (%s); proceeding "
             "with legacy submission",
             exc,
         )
-        return
+        return None
+    return merged
+
+
+def _strict_validation_failure_detail(
+    merged: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """Strict-validate ``merged``; return the 422-shaped detail or ``None``.
+
+    ``validation_unavailable`` results (``valid`` is False) are failures
+    here: the caller explicitly asked for validation, so silently
+    submitting would be a false pass (fail-closed, per the W8 HTTP gate).
+    """
     from common_lib.modules.workflows.canvas_validation import validate_canvas_graph
 
     result = validate_canvas_graph(merged, strict=True)
-    if not result.get("valid"):
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "error": "validation_failed",
-                "valid": False,
-                "issues": result.get("issues", []),
-                "cycles_found": result.get("cycles_found", []),
-                "validation_unavailable": bool(result.get("validation_unavailable")),
-            },
-        )
+    if result.get("valid"):
+        return None
+    return {
+        "error": "validation_failed",
+        "valid": False,
+        "issues": result.get("issues", []),
+        "cycles_found": result.get("cycles_found", []),
+        "validation_unavailable": bool(result.get("validation_unavailable")),
+    }
+
+
+def _enforce_dynamic_validation_gate(req: DynamicRunRequest) -> None:
+    """Wave 8 strict pre-run gate for dynamic HTTP submits (opt-in).
+
+    Loads + merges the workflow exactly like ``POST /validate`` and runs
+    the common_lib canvas validator in strict mode. Load/merge failures
+    degrade to the legacy path (log + proceed) — see
+    :func:`_load_merged_dynamic_graph`. The WS run-stream submit path
+    uses the same shared helpers via :func:`_ws_strict_validation_failure`.
+    """
+    if not getattr(req, "validate_first", False):
+        return
+    if not _strict_validation_gate_enabled():
+        return
+    merged = _load_merged_dynamic_graph(
+        req.workflow or req.workflow_id, req.config, req.workflow_id, req.overrides
+    )
+    if merged is None:
+        return
+    failure = _strict_validation_failure_detail(merged)
+    if failure is not None:
+        raise HTTPException(status_code=422, detail=failure)
+
+
+def _ws_strict_validation_failure(
+    *,
+    workflow: Any | None,
+    config: Any | None,
+    workflow_id: Optional[str],
+    overrides: Optional[Dict[str, Any]],
+    validate_first: bool,
+) -> Optional[Dict[str, Any]]:
+    """Wave 8 tail: WS run-stream variant of the dynamic HTTP gate.
+
+    Returns the failure detail dict (same fields as the HTTP 422 body)
+    when ``validate_first`` is true AND ``WORKFLOW_STRICT_VALIDATION_GATE``
+    is on AND strict validation fails (including
+    ``validation_unavailable`` — fail-closed). Returns ``None`` to
+    proceed with the legacy submission exactly: no ``validate_first``,
+    flag OFF, a valid graph, or a graph that cannot be loaded/merged
+    (load/merge failures degrade to legacy with a warning, exactly as
+    the HTTP gate does — see :func:`_load_merged_dynamic_graph`).
+    """
+    if not validate_first:
+        return None
+    if not _strict_validation_gate_enabled():
+        return None
+    merged = _load_merged_dynamic_graph(workflow, config, workflow_id, overrides)
+    if merged is None:
+        return None
+    return _strict_validation_failure_detail(merged)
 
 
 def _node_events_since(result: Any, cursor: int):
@@ -377,6 +441,17 @@ async def dynamic_ws_run_stream(websocket: WebSocket):
         { "type": "progress", "percent": 50, "message": "...", "phase": "..." } — progress
         { "type": "result", "status": "success", "data": {...} }               — final result
         { "type": "error", "message": "..." }                 — error
+
+    Wave 8 tail (additive): a ``run`` message may carry
+    ``"validate_first": true``. When true AND
+    ``WORKFLOW_STRICT_VALIDATION_GATE`` is on, the merged graph is
+    strictly validated before submission (same shared helpers as the
+    HTTP dynamic gate; load/merge failures degrade to legacy with a
+    warning). Validation errors (including an unavailable validator)
+    send ``{type: "error", error: "validation_failed", valid: false,
+    issues, cycles_found, validation_unavailable}`` — the HTTP 422 body
+    fields plus ``type`` — and close the socket with code 1008
+    (policy violation) without submitting any job.
     """
     await websocket.accept()
     logger.info("[WS] Client connected to /ws/run-stream")
@@ -504,6 +579,24 @@ async def dynamic_ws_run_stream(websocket: WebSocket):
                         {"type": "error", "message": "Missing 'workflow' field"}
                     )
                     continue
+
+                # Wave 8 tail: strict pre-run gate (additive, opt-in).
+                # Runs after the legacy missing-workflow check and BEFORE
+                # any previous run is cancelled or a job is submitted, so
+                # a rejected run leaves prior state untouched. No
+                # ``validate_first`` / flag OFF / load-merge failure ⇒
+                # legacy exactly (see _ws_strict_validation_failure).
+                failure = _ws_strict_validation_failure(
+                    workflow=workflow,
+                    config=config,
+                    workflow_id=msg.get("workflow_id"),
+                    overrides=params if isinstance(params, dict) else None,
+                    validate_first=bool(msg.get("validate_first", False)),
+                )
+                if failure is not None:
+                    await websocket.send_json({"type": "error", **failure})
+                    await websocket.close(code=1008, reason="validation_failed")
+                    return
 
                 # Cancel any previous run
                 if current_job_id:
