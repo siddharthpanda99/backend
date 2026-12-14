@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from app.modules.game_engine.routes.arena_ws_router import (
+    router as arena_router,
+)
 from app.modules.game_engine.routes.customization_router import (
     router as customization_router,
 )
@@ -10,4 +13,4 @@ from app.modules.game_engine.routes.mechanics_router import (
 )
 from app.modules.game_engine.routes.terraforge_router import router
 
-__all__ = ["customization_router", "mechanics_router", "router"]
+__all__ = ["arena_router", "customization_router", "mechanics_router", "router"]

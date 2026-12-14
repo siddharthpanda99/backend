@@ -1095,6 +1095,11 @@ def register_routers(
 
         return router
 
+    def _game_engine_arena_router():
+        from app.modules.game_engine.routes.arena_ws_router import router
+
+        return router
+
     def _video_processing_router():
         from app.modules.video_processing.routes import router
 
@@ -2350,6 +2355,16 @@ def register_routers(
             "prefix": "/game-engine/mechanics",
             "tags": ["GameEngine", "Mechanics"],
             "auth": True,
+            "module": "game_engine",
+            "feature_flag": "GAME_ENGINE_ENABLED",
+        },
+        {
+            # TF-NET-01 arena WS; auth=False: POC slice has NO auth
+            # (documented limitation in arena_ws_router module docstring).
+            "router": _game_engine_arena_router,
+            "prefix": "/game-engine/arena",
+            "tags": ["GameEngine", "Arena"],
+            "auth": False,
             "module": "game_engine",
             "feature_flag": "GAME_ENGINE_ENABLED",
         },
