@@ -184,6 +184,13 @@ from common_lib.modules.game_engine.terraforge.voxel.mesh_service import (
     VoxelOctreeMeshRequest,
     VoxelOctreeStatsRequest,
 )
+from common_lib.modules.game_engine.terraforge.voxel.sculpt_service import (
+    VoxelSculptFlattenRequest,
+    VoxelSculptLowerRequest,
+    VoxelSculptRaiseRequest,
+    VoxelSculptService,
+    VoxelSculptSmoothRequest,
+)
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
     TileManifestIndex,
@@ -3643,6 +3650,124 @@ def journeys_summarize(request: SummarizeJourneyRequest) -> dict[str, Any]:
     try:
         return _journeys_service().summarize_journey(
             request.journey,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-19n voxel sculpt facade (thin; stateless dict-in/dict-out)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-19n, sole owner this
+# wave). Sibling-relative kebab paths under the terraforge prefix (the
+# router is mounted at ``/api/v1/game-engine/terraforge``), matching
+# the TF-19h voxel section's segment/action convention exactly
+# (``/voxel/extract-mesh``, ``/voxel/mesh-obj``, ``/voxel/mesh-stl``;
+# cf. TF-19i ``/voxel/octree-mesh``):
+#
+# - ``POST /voxel/sculpt-raise`` -> ``{status, sdf, dims,
+#   cell_size_m, z_min_m}`` grow-solid brush (``sdf -= strength_m *
+#   falloff``; centre voxel decreases by exactly ``strength_m``).
+# - ``POST /voxel/sculpt-lower`` -> same transport dict, the exact
+#   inverse carve brush (``sdf += strength_m * falloff``).
+# - ``POST /voxel/sculpt-smooth`` -> same transport dict, brushed
+#   voxels replaced by their falloff-weighted neighbourhood mean
+#   (``iterations`` Jacobi passes; 0 is a no-op copy).
+# - ``POST /voxel/sculpt-flatten`` -> same transport dict, brushed
+#   voxels lerped toward ``target_sdf`` (centre becomes exactly
+#   ``target_sdf``).
+#
+# Stateless like the TF-19h voxel section: every handler calls ONE
+# ``VoxelSculptService`` method (TF-19m facade over the TF-19l pure
+# brushes in ``voxel/sculpt.py``), instantiated per call through
+# ``_voxel_sculpt_service`` (the ``_voxel_mesh_service`` precedent).
+# Request shapes are the ``voxel.sculpt_service`` ``*_Request`` models
+# verbatim (rule 15); responses are the service dicts unchanged
+# (``sdf`` travels as the nested-list ``grid.sdf.tolist()`` transport,
+# ready to feed straight back in). There is no ``origin`` parameter
+# (only ``z_min_m`` placement; centres are absolute world points).
+# Flag gate reuses ``GAME_MECHANICS_VOXEL_MESH_ENABLED``
+# (parent-chained to ``GAME_ENGINE_ENABLED``; the sculpt facade mints
+# no flag of its own -- TF-19g/TF-19m precedent): off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid sdf/dims/cell_size/center/radius_m/strength_m/
+# target_sdf/iterations -> typed ``InvalidArgumentError`` -> 400 via
+# ``_http_error`` (``details.field`` names the offender). Nothing is
+# persisted between calls.
+
+
+def _voxel_sculpt_service() -> VoxelSculptService:
+    return VoxelSculptService()
+
+
+@router.post("/voxel/sculpt-raise")
+def voxel_sculpt_raise(request: VoxelSculptRaiseRequest) -> dict[str, Any]:
+    """Grow solid outward with a voxel sculpt-raise brush over a nested-list SDF."""
+    try:
+        return _voxel_sculpt_service().sculpt_raise(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.center,
+            request.radius_m,
+            request.strength_m,
+            z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/sculpt-lower")
+def voxel_sculpt_lower(request: VoxelSculptLowerRequest) -> dict[str, Any]:
+    """Carve solid inward with a voxel sculpt-lower brush over a nested-list SDF."""
+    try:
+        return _voxel_sculpt_service().sculpt_lower(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.center,
+            request.radius_m,
+            request.strength_m,
+            z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/sculpt-smooth")
+def voxel_sculpt_smooth(request: VoxelSculptSmoothRequest) -> dict[str, Any]:
+    """Smooth a nested-list SDF with a voxel sculpt-smooth brush (neighbourhood mean)."""
+    try:
+        return _voxel_sculpt_service().sculpt_smooth(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.center,
+            request.radius_m,
+            request.iterations,
+            z_min_m=request.z_min_m,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/sculpt-flatten")
+def voxel_sculpt_flatten(request: VoxelSculptFlattenRequest) -> dict[str, Any]:
+    """Flatten a nested-list SDF toward target_sdf with a voxel sculpt-flatten brush."""
+    try:
+        return _voxel_sculpt_service().sculpt_flatten(
+            request.sdf,
+            request.dims,
+            request.cell_size_m,
+            request.center,
+            request.radius_m,
+            request.target_sdf,
+            z_min_m=request.z_min_m,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
