@@ -10,8 +10,9 @@ Payload shapes (frontend stub contract first):
 * ``{"node": "cli.tasks.list", "args": {...}, "approved": false}``
 * ``{"module": "ai_models", "method": "list", "args": {...}}``
 
-The bridge is gated by the ``cli.http.invoke`` feature flag (default OFF,
-G9) inside ``run_cli_invoke(via_http=True)``; approval-gated nodes also
+The bridge is gated by the ``cli.http.invoke`` feature flag (default ON,
+graduated; kill switch ``NEXUS_FF_CLI_HTTP_INVOKE=0`` on the server)
+inside ``run_cli_invoke(via_http=True)``; approval-gated nodes also
 require ``approved=true``. Mounted via ``ROUTER_DEFINITIONS`` in
 ``app/core/routers.py`` with prefix ``/cli`` (ADR-0008) and global auth.
 """
