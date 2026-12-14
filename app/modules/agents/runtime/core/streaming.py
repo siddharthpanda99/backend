@@ -210,12 +210,21 @@ async def stream_agent_generator(
                     )
                 # Inject approval into high-level state so execute_tool_node sees it
                 approved = _build_approved_action(decision)
-                # We need to update the state BEFORE streaming
-                agent.graph.update_state(
-                    {"configurable": {"thread_id": session_id}},
-                    {"approved_actions": [approved]},
-                    as_node="agent_thinking",  # conditional edge resumes at tool execution
-                )
+                # We need to update the state BEFORE streaming. Without a
+                # checkpointer the injection is impossible — log honestly
+                # and continue rather than failing the whole turn.
+                try:
+                    agent.graph.update_state(
+                        {"configurable": {"thread_id": session_id}},
+                        {"approved_actions": [approved]},
+                        as_node="agent_thinking",  # conditional edge resumes at tool execution
+                    )
+                except Exception as exc:  # noqa: BLE001 — no checkpointer set
+                    logger.warning(
+                        "[Streaming] approval injection unavailable (%s); "
+                        "continuing without checkpointed state",
+                        exc,
+                    )
                 logger.info(
                     "[Streaming] Injected approval for tool: %s", approved["tool"]
                 )
@@ -332,8 +341,18 @@ async def stream_agent_generator(
                         )
                     return
 
-        # Inject operational metadata on the very first turn of this thread
-        current = agent.graph.get_state({"configurable": {"thread_id": session_id}})
+        # Inject operational metadata on the very first turn of this thread.
+        # Graphs compiled without a checkpointer (e.g. cloud-provider agents
+        # when the Postgres checkpointer is unavailable) raise ValueError
+        # from get_state — treat that as "no prior state" instead of dying.
+        try:
+            current = agent.graph.get_state({"configurable": {"thread_id": session_id}})
+        except Exception as exc:  # noqa: BLE001 — no checkpointer set
+            logger.warning(
+                "[Streaming] get_state unavailable (%s); treating as fresh thread",
+                exc,
+            )
+            current = None
         existing = current.values if current and current.values else {}
         logger.info(
             "[Streaming] Checkpointed state keys=%s steps=%d outcome_type=%s",
@@ -345,14 +364,21 @@ async def stream_agent_generator(
         # Reset stale execution state so the graph runs fresh on each new message.
         # Without this, a previous AgentFinish/intermediate_steps in the checkpointer
         # causes the graph to immediately route to END with zero events.
-        if not decision and existing:
-            agent.graph.update_state(
-                {"configurable": {"thread_id": session_id}},
-                {"agent_outcome": None, "intermediate_steps": []},
-            )
-            logger.info("[Streaming] Reset stale agent_outcome and intermediate_steps.")
+        if not decision and existing and current is not None:
+            try:
+                agent.graph.update_state(
+                    {"configurable": {"thread_id": session_id}},
+                    {"agent_outcome": None, "intermediate_steps": []},
+                )
+                logger.info(
+                    "[Streaming] Reset stale agent_outcome and intermediate_steps."
+                )
+            except Exception as exc:  # noqa: BLE001 — no checkpointer set
+                logger.warning(
+                    "[Streaming] update_state unavailable (%s); skipping reset", exc
+                )
 
-        if not current.values.get("operational_metadata"):
+        if current is None or not current.values.get("operational_metadata"):
             vram = {}
             try:
                 from common_lib.modules.ai_models.llm.vllm_fleet_manager import (
@@ -526,12 +552,15 @@ async def stream_agent_generator(
                         trace_id=trace_id,
                         payload_type="reasoning_step",
                         payload_name=f"reasoning_{phase}_{step}",
-                        payload={
-                            "phase": phase,
-                            "text": text,
-                            "level": reasoning_level,
-                            "plan_step_id": plan_step_id,
-                        },
+                        payload_json=json.dumps(
+                            {
+                                "phase": phase,
+                                "text": text,
+                                "level": reasoning_level,
+                                "plan_step_id": plan_step_id,
+                            },
+                            default=str,
+                        ),
                         step_number=step,
                         agent_id=agent_id,
                         correlation_id=correlation_id,
@@ -607,14 +636,17 @@ async def stream_agent_generator(
                                 trace_id=trace_id,
                                 payload_type="reasoning_context",
                                 payload_name="reasoning_plan_context",
-                                payload={
-                                    "plan_id": _plan.get("id"),
-                                    "summary": _plan.get("summary", ""),
-                                    "level": reasoning_level,
-                                    "instructions": _plan.get("instructions") or [],
-                                    "requirements": (_reqs or [])[:10],
-                                    "plan": (_plan.get("plan") or [])[:10],
-                                },
+                                payload_json=json.dumps(
+                                    {
+                                        "plan_id": _plan.get("id"),
+                                        "summary": _plan.get("summary", ""),
+                                        "level": reasoning_level,
+                                        "instructions": _plan.get("instructions") or [],
+                                        "requirements": (_reqs or [])[:10],
+                                        "plan": (_plan.get("plan") or [])[:10],
+                                    },
+                                    default=str,
+                                ),
                                 step_number=step,
                                 agent_id=agent_id,
                                 correlation_id=correlation_id,
@@ -704,7 +736,7 @@ async def stream_agent_generator(
                         trace_id=trace_id,
                         payload_type="llm_prompt",
                         payload_name=f"llm_{llm_call_count}_prompt",
-                        payload=full_prompt,
+                        payload_json=json.dumps(full_prompt, default=str),
                         step_number=step,
                         agent_id=agent_id,
                         correlation_id=correlation_id,
@@ -813,7 +845,7 @@ async def stream_agent_generator(
                         trace_id=trace_id,
                         payload_type="llm_response",
                         payload_name=f"llm_{llm_call_count}_response",
-                        payload=response_content,
+                        payload_json=json.dumps(response_content, default=str),
                         step_number=step,
                         agent_id=agent_id,
                         correlation_id=correlation_id,
@@ -865,7 +897,9 @@ async def stream_agent_generator(
                         trace_id=trace_id,
                         payload_type="tool_call",
                         payload_name=f"tool_{name}_input",
-                        payload={"tool_name": name, "input": inp},
+                        payload_json=json.dumps(
+                            {"tool_name": name, "input": inp}, default=str
+                        ),
                         step_number=step,
                         agent_id=agent_id,
                         tool_name=name,
@@ -1035,7 +1069,7 @@ async def stream_agent_generator(
                 trace_recorder.record_chain_start(
                     session_id=session_id,
                     trace_id=trace_id,
-                    node_name=name,
+                    chain_name=name,
                     step_number=step,
                     agent_id=agent_id,
                     correlation_id=correlation_id,
@@ -1076,10 +1110,13 @@ async def stream_agent_generator(
                         chain_end_duration = (
                             time.time() - chain_start_times[name]
                         ) * 1000
-                    trace_recorder.record_chain_end(
+                    # record_chain_end has no duration param; go through
+                    # record_event so the measured duration is preserved.
+                    trace_recorder.record_event(
                         session_id=session_id,
                         trace_id=trace_id,
-                        node_name=name,
+                        event_type="chain_end",
+                        event_name=name,
                         duration_ms=chain_end_duration,
                         step_number=step,
                         agent_id=agent_id,
@@ -1175,7 +1212,7 @@ async def stream_agent_generator(
                     trace_id=trace_id,
                     payload_type="conversation_history",
                     payload_name="request_context",
-                    payload=history_payload,
+                    payload_json=json.dumps(history_payload, default=str),
                     step_number=step,
                     agent_id=agent_id,
                     correlation_id=correlation_id,
@@ -1186,7 +1223,7 @@ async def stream_agent_generator(
                     trace_id=trace_id,
                     payload_type="context_sections",
                     payload_name="context_metrics",
-                    payload=context_sections,
+                    payload_json=json.dumps(context_sections, default=str),
                     step_number=step,
                     agent_id=agent_id,
                     correlation_id=correlation_id,
@@ -1220,8 +1257,8 @@ async def stream_agent_generator(
             trace_recorder.record_agent_complete(
                 session_id=session_id,
                 trace_id=trace_id,
-                step_number=step,
                 agent_id=agent_id,
+                output=str(final_answer),
                 correlation_id=correlation_id,
             )
         else:
