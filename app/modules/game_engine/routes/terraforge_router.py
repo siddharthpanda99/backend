@@ -22,12 +22,14 @@ and ``GET /catalogues`` (static tables assembled from the pure
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException
-from fastapi.responses import PlainTextResponse, Response
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
 from common_lib.modules.game_engine.exceptions import (
@@ -40,6 +42,7 @@ from common_lib.modules.game_engine.exceptions import (
     ResolutionCapError,
     TerraForgeError,
 )
+from common_lib.modules.game_engine.feature_flags import TERRAFORGE_TILED_BAKE
 from common_lib.modules.game_engine.terraforge.assets.job_schemas import (
     CompoundRecipe,
     PrefabJobSpec,
@@ -156,6 +159,9 @@ from common_lib.modules.game_engine.terraforge.tectonics_service import (
     TectonicsMechanicsService,
 )
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
+from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
+    TileManifestIndex,
+)
 from common_lib.modules.game_engine.terraforge.tiled_bake import TiledBakeService
 from common_lib.modules.game_engine.terraforge.two_d.civilization_service import (
     CampaignTickRequest,
@@ -2042,6 +2048,217 @@ def restore_project_version(project_id: str, version_id: str) -> dict[str, Any]:
             "restored_from_version_id": result["restored_from_version_id"],
             "new_version": result["new_version"],
         }
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-21g tile serving (thin; bake artifacts read-only)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-21g, sole owner this
+# wave). Sibling-relative paths under the terraforge prefix (the router
+# is mounted at ``/api/v1/game-engine/terraforge``); contract consumed
+# by WALK-INTEG-8:
+#
+# - ``GET /tiles/{bake_id}/manifest`` -> 200 parsed manifest JSON.
+# - ``GET /tiles/{bake_id}/{filename}`` -> 200 file bytes,
+#   ``application/octet-stream`` (``.r16`` has no registered MIME type
+#   and ``.npy`` is likewise served raw -- documented; manifests carry
+#   no content-type field).
+#
+# Bake layout AS-READ (``terraforge.tiled_bake``): bakes live under
+# ``GENERATED_CONTENT/terraforge_bakes/<bake_id>/`` -- the
+# ``_resolve_bake_out_dir`` default ``seed<seed>_points<points>`` or a
+# caller ``out_dir`` strictly under that root (tests monkeypatch this
+# module's ``GENERATED_CONTENT`` global to a tmp root, the
+# ``/dag/bake`` seam). ``manifest.json`` sits at the bake root
+# (``tiled_bake._MANIFEST_FILENAME``); tile payloads sit at
+# ``tiles/<basename>`` (``tiled_bake._TILES_DIRNAME``) while manifest
+# ``tiles[].path`` / ``tiles[].r16.path`` are bare basenames (e.g.
+# ``tile_000_000.r16``). No shared bakes-root helper exists in
+# ``tiled_bake``/service code (checked) -- this section reuses this
+# module's ``_BAKE_OUT_SUBDIR`` + ``GENERATED_CONTENT`` global exactly
+# as ``_resolve_bake_out_dir`` does; the layout literals below mirror
+# the tiled_bake privates named above (private, not imported).
+#
+# Guards (mirror ``runtime.tile_stream_service._resolve_tile_path``
+# semantics: ``resolve()`` first -- collapsing ``..`` and symlink hops
+# -- then the resolved path must stay under its base):
+# - ``bake_id`` / ``filename`` are basenames only: after ``unquote``
+#   (so ``%2F``/``%5C``-encoded traversal is caught whether or not the
+#   transport decoded the segment), ``Path(name).name == name`` with
+#   no ``/``, ``\``, ``""``, ``"."`` or ``".."`` -- else typed
+#   ``InvalidArgumentError`` -> 400 (``field=bake_id`` / ``filename``).
+# - The bake dir must resolve strictly under the bakes root, and the
+#   tile candidate strictly under the bake dir -- else typed 400.
+# Tile lookup precedence (documented): ``tiles/<filename>`` first (the
+# real TF-21c bake layout), then ``<bake_id>/<filename>`` (bake-root
+# fallback for simple fixtures). Both candidates pass the under-bake
+# guard above. Route order matters: ``/manifest`` is registered BEFORE
+# ``/{filename}`` so the literal segment ``manifest`` is never treated
+# as a filename.
+#
+# Flag: ``TERRAFORGE_TILED_BAKE`` -- the ``/dag/bake`` producer flag,
+# parent-chained ``GAME_ENGINE_ENABLED`` -> ``TERRAFORGE_ENABLED`` ->
+# ``TERRAFORGE_TILED_BAKE`` -- checked at handler entry; off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error``. No new flag.
+#
+# Errors:
+# - traversal / bad segment -> ``InvalidArgumentError`` -> 400 via
+#   ``_http_error`` (details name the offending ``field``).
+# - missing bake dir -> 404 with ``_http_error``-shaped detail
+#   ``{error, details{field: "bake_id", bake_id}}`` (no bake-not-found
+#   typed kind exists in common_lib; ``ProjectNotFoundError`` is
+#   project-specific); bake present but ``manifest.json`` missing ->
+#   404 ``field=manifest``; tile file missing -> 404
+#   ``field=filename``.
+# - ``manifest.json`` unparseable JSON / unreadable -> ``TerraForgeError``
+#   -> 500 via ``_http_error`` (corrupt on-disk artifact, not caller
+#   input).
+# - Manifest parses but ``TileManifestIndex`` construction rejects it
+#   (non-dict, ``tiles`` not a list of dicts, ...) -> the foundation
+#   ``InvalidArgumentError`` -> 400 via ``_http_error`` (typed kind
+#   preserved as-read). Geometry ``None`` (a BakeReport-shaped manifest
+#   with no extent/metre geometry) is tolerated by construction --
+#   ``world_extent_m`` stays ``None`` per TF-21b -- and the parsed JSON
+#   is returned unchanged; the index is validation-only here.
+
+_TILE_MANIFEST_FILENAME = "manifest.json"  # mirrors tiled_bake._MANIFEST_FILENAME
+_TILE_TILES_SUBDIR = "tiles"  # mirrors tiled_bake._TILES_DIRNAME
+
+
+def _require_tiled_bake_enabled() -> None:
+    if not TERRAFORGE_TILED_BAKE.is_enabled():
+        raise FeatureDisabledError(TERRAFORGE_TILED_BAKE.name)
+
+
+def _tile_basename(value: str, field: str) -> str:
+    """Bare-basename guard for ``bake_id``/``filename`` segments (400)."""
+    candidate = unquote(value)
+    if (
+        not candidate
+        or candidate in {".", ".."}
+        or "/" in candidate
+        or "\\" in candidate
+        or Path(candidate).name != candidate
+    ):
+        raise InvalidArgumentError(
+            f"{field} must be a bare basename (no path separators or traversal)",
+            field=field,
+            details={field: value},
+        )
+    return candidate
+
+
+def _resolve_tile_bake_dir(bake_id: str) -> Path:
+    """Resolve ``bake_id`` strictly under the bakes root (400 on escape)."""
+    name = _tile_basename(bake_id, "bake_id")
+    base = (GENERATED_CONTENT / _BAKE_OUT_SUBDIR).resolve()
+    resolved = (base / name).resolve()
+    if resolved == base or not resolved.is_relative_to(base):
+        raise InvalidArgumentError(
+            "bake_id must resolve under GENERATED_CONTENT/terraforge_bakes",
+            field="bake_id",
+            details={"bake_id": bake_id, "base": str(base)},
+        )
+    return resolved
+
+
+def _tile_not_found(message: str, field: str, details: dict[str, Any]) -> HTTPException:
+    """Structured 404 in the ``_http_error`` detail shape."""
+    return HTTPException(
+        status_code=404,
+        detail={"error": message, "details": {"field": field, **details}},
+    )
+
+
+def _resolve_tile_file_path(bake_dir: Path, filename: str, bake_id: str) -> Path:
+    """First existing tile candidate under ``bake_dir`` (tiles/ first).
+
+    Every candidate is resolved and must stay strictly under the bake
+    dir before its existence is probed; no candidate -> 404
+    ``field=filename``.
+    """
+    name = _tile_basename(filename, "filename")
+    for candidate in (bake_dir / _TILE_TILES_SUBDIR / name, bake_dir / name):
+        resolved = candidate.resolve()
+        if resolved == bake_dir or not resolved.is_relative_to(bake_dir):
+            raise InvalidArgumentError(
+                "filename must resolve under the bake directory",
+                field="filename",
+                details={
+                    "filename": filename,
+                    "bake_id": bake_id,
+                    "bake_dir": str(bake_dir),
+                },
+            )
+        if resolved.is_file():
+            return resolved
+    raise _tile_not_found(
+        f"bake {bake_id!r} has no file {name!r}",
+        "filename",
+        {"bake_id": bake_id, "filename": name},
+    )
+
+
+@router.get("/tiles/{bake_id}/manifest")
+def get_bake_tile_manifest(bake_id: str) -> dict[str, Any]:
+    """Return the parsed bake manifest JSON for one bake directory."""
+    try:
+        _require_tiled_bake_enabled()
+        bake_dir = _resolve_tile_bake_dir(bake_id)
+        if not bake_dir.is_dir():
+            raise _tile_not_found(
+                f"terraforge bake {bake_id!r} not found",
+                "bake_id",
+                {"bake_id": bake_id},
+            )
+        manifest_path = bake_dir / _TILE_MANIFEST_FILENAME
+        if not manifest_path.is_file():
+            raise _tile_not_found(
+                f"bake {bake_id!r} has no manifest.json",
+                "manifest",
+                {"bake_id": bake_id, "manifest": str(manifest_path)},
+            )
+        try:
+            parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise TerraForgeError(
+                f"bake manifest for {bake_id!r} is unreadable or invalid JSON: {exc}",
+                details={
+                    "field": "manifest",
+                    "bake_id": bake_id,
+                    "manifest": str(manifest_path),
+                    "error": type(exc).__name__,
+                },
+            ) from exc
+        # Validation only (geometry None tolerated, TF-21b): the index
+        # is discarded and the parsed manifest is returned unchanged.
+        TileManifestIndex(parsed)
+        return parsed
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/tiles/{bake_id}/{filename}")
+def get_bake_tile_file(bake_id: str, filename: str) -> FileResponse:
+    """Return one bake tile file's bytes (application/octet-stream)."""
+    try:
+        _require_tiled_bake_enabled()
+        bake_dir = _resolve_tile_bake_dir(bake_id)
+        if not bake_dir.is_dir():
+            raise _tile_not_found(
+                f"terraforge bake {bake_id!r} not found",
+                "bake_id",
+                {"bake_id": bake_id},
+            )
+        path = _resolve_tile_file_path(bake_dir, filename, bake_id)
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            filename=path.name,
+        )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 

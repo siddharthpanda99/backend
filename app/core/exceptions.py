@@ -60,6 +60,7 @@ def _build_error_response(
 
     return JSONResponse(status_code=status_code, content=content, headers=headers)
 
+
 async def nexus_exception_handler(request: Request, exc: NexusException):
     module = exc.module or _get_module_from_request(str(request.url))
     logger.error(
@@ -136,6 +137,23 @@ async def pydantic_exception_handler(request: Request, exc: ValidationError):
 
 async def http_exception_handler(request: Request, exc: StarletteHTTPException):
     module = _get_module_from_request(str(request.url))
+    if isinstance(exc.detail, dict):
+        # TF-67g F2: preserve structured dict details (e.g. terraforge
+        # _http_error's {"error": ..., "details": {...}}) instead of
+        # mangling them via str(exc.detail) into a repr with detail=None.
+        # Pass the exception's headers through (e.g. WWW-Authenticate,
+        # Retry-After) instead of dropping them.
+        detail = exc.detail
+        message = detail.get("error") or str(detail)
+        return _build_error_response(
+            status_code=exc.status_code,
+            code=f"HTTP_{exc.status_code}",
+            message=message if isinstance(message, str) else str(message),
+            module=module,
+            detail=detail,
+            exc=exc,
+            headers=exc.headers,
+        )
     return _build_error_response(
         status_code=exc.status_code,
         code=f"HTTP_{exc.status_code}",
