@@ -54,13 +54,14 @@ clinician would wish):
   allergic HM-SYN-0002 blocks only on penicillin itself (critical,
   first check). Amoxicillin for the same patient is ALLOWED — there is
   no beta-lactam cross-reactivity class in the gate. Both pinned.
-* **Uncovered-drug caveat:** the synthetic set carries dose rules for
-  only 8 drugs. Among the antibiotic catalog only amoxicillin is covered;
-  azithromycin, ceftriaxone, ciprofloxacin, clarithromycin, doxycycline,
-  metronidazole and vancomycin have NO dose rule, so they pass on the
-  allergy / interaction / duplicate checks only, with an informational
-  ``no_dose_rule`` finding (pinned on azithromycin scenario-03). The same
-  applies to most discharge rows (incl. diazepam in the H3 probe).
+* **Uncovered-drug caveat (superseded by FLOWVERIF H4):** the synthetic
+  set originally carried dose rules for only 8 drugs, so uncovered
+  catalog drugs passed with an informational ``no_dose_rule`` finding.
+  Since rule-set ``0.2.0-synthetic`` every catalogued drug (34) has a
+  dose rule derived from the catalogued scenario doses, and intact
+  catalogued scenarios no longer emit ``no_dose_rule`` (pinned on
+  azithromycin scenario-03). The ``no_dose_rule`` path is still pinned
+  via diazepam — a non-catalogue probe drug in the H3 test below.
 * Morphine ``always_warn`` ⇒ warn (never a silent pass, never a block)
   inside range. The hard max is a PER-DAY total (dose × frequency):
   5 mg every-6-hours = 20 mg/day sits exactly at the ceiling and warns;
@@ -413,11 +414,13 @@ class TestAntibioticReviewH2:
         assert "allergy_match" not in _codes(ctx)
         assert ctx["order"]["data"]["status"] == "active"
 
-    def test_uncovered_antibiotic_passes_on_allergy_interaction_only(
+    def test_antibiotic_scenario03_azithromycin_now_covered_by_h4(
         self, synthetic_service
     ) -> None:
-        """Caveat pin: azithromycin has no synthetic dose rule, so the gate
-        emits info ``no_dose_rule`` and passes it on the remaining checks."""
+        """H4 pin (was the uncovered-drug caveat): azithromycin 250 mg
+        once-daily is now covered by ``dose-azithromycin-oral``, so the
+        gate allows it silently — no ``no_dose_rule`` finding.
+        ``rules_checked`` is still 4 (check stages, not rule count)."""
         ctx = synthetic_service.run(
             {"workflow": "antibiotic_review", "scenario": "scenario-03"}
         )
@@ -427,10 +430,9 @@ class TestAntibioticReviewH2:
         assert gate["action"] == "allow"
         assert gate["risk_level"] == "low"
         assert gate["rules_checked"] == 4
-        assert _codes(ctx) == ["no_dose_rule"]
-        finding = _finding(ctx, "no_dose_rule")
-        assert finding["severity"] == "info"
-        assert finding["details"]["drug"] == "azithromycin"
+        assert gate["rule_set_version"] == "0.2.0-synthetic"
+        assert _codes(ctx) == []
+        assert "no_dose_rule" not in _codes(ctx)
         assert ctx["order"]["data"]["status"] == "active"
 
     def test_default_loader_remains_fail_closed_without_synthetic(
@@ -723,7 +725,7 @@ class TestFlowMode:
         driver_ctx = run["context"]["driver"]
         assert driver_ctx["run"]["workflow"] == "pain_management"
         assert driver_ctx["gate"]["decision"]["action"] == "warn"
-        assert driver_ctx["gate"]["decision"]["rule_set_version"] == "0.1.0-synthetic"
+        assert driver_ctx["gate"]["decision"]["rule_set_version"] == "0.2.0-synthetic"
         assert [f["code"] for f in driver_ctx["gate"]["decision"]["findings"]] == [
             "dose_requires_review"
         ]

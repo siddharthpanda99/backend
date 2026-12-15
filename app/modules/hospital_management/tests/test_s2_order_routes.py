@@ -139,7 +139,7 @@ def test_post_order_allows_a_safe_order(client, wired) -> None:
     assert body["order"]["data"]["status"] == "active"
     assert body["decision"]["action"] == "allow"
     assert body["decision"]["rules_checked"] == 4
-    assert body["decision"]["rule_set_version"] == "0.1.0-synthetic"
+    assert body["decision"]["rule_set_version"] == synthetic_rule_set.RULE_SET_VERSION
 
     order_id = body["order"]["instance_id"]
     read = client.get(f"/hospital/orders/{order_id}")
@@ -184,7 +184,9 @@ def test_post_order_503_when_orders_flag_off(client, flags_off, monkeypatch) -> 
     monkeypatch.setenv("HOSPITAL_MANAGEMENT__PERSISTENCE", "1")
     flags.reset_cache()
 
-    resp = client.post("/hospital/orders", json=_order({"patient_id": "p", "encounter_id": "e"}))
+    resp = client.post(
+        "/hospital/orders", json=_order({"patient_id": "p", "encounter_id": "e"})
+    )
     assert resp.status_code == 503, resp.text
     assert "hospital_management.orders" in resp.json()["message"]
 
@@ -249,10 +251,9 @@ def test_list_orders_filters_by_patient_and_reports_count(client, wired) -> None
 
     # The rule set that judged each order travels with the stored record.
     versions = {
-        record["data"]["rule_set_version"]
-        for record in one_patient.json()["orders"]
+        record["data"]["rule_set_version"] for record in one_patient.json()["orders"]
     }
-    assert versions == {"0.1.0-synthetic"}
+    assert versions == {synthetic_rule_set.RULE_SET_VERSION}
 
 
 def test_list_orders_503_when_orders_flag_off(client, flags_off, monkeypatch) -> None:
@@ -267,7 +268,9 @@ def test_list_orders_503_when_orders_flag_off(client, flags_off, monkeypatch) ->
 
 def test_order_routes_503_when_master_flag_off(client, flags_off) -> None:
     for call in (
-        lambda: client.post("/hospital/orders", json=_order({"patient_id": "p", "encounter_id": "e"})),
+        lambda: client.post(
+            "/hospital/orders", json=_order({"patient_id": "p", "encounter_id": "e"})
+        ),
         lambda: client.get("/hospital/orders"),
         lambda: client.get("/hospital/orders/anything"),
     ):
