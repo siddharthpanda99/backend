@@ -70,8 +70,8 @@ def test_junction_geometry_registered_counts_and_no_duplicates():
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
     # Measured live totals (117/96 pre-slice + 1) and no duplicate registration.
-    assert len(router.routes) == 118
-    assert len(post_paths) == 97
+    assert len(router.routes) == 119
+    assert len(post_paths) == 98
     assert len(paths) == len(post_paths)
     assert NEW_PATH in paths
     # Segment totals: networks 0 pre-existing + 1; journeys rows intact.

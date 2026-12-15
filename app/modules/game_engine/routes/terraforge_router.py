@@ -31,7 +31,7 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from common_lib.modules.game_engine.exceptions import (
     DAGError,
@@ -942,6 +942,50 @@ def run_dag(request: _DagRunRequest) -> DagRunResponse:
         if request.handler_mode == "executor":
             return _run_dag_executor_mode(request)
         return DagRunResponse(**_service().run_dag_preview(request))
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# EXP-P2-45 DAG device gallery (thin; no-arg audit over the registry)
+# ----------------------------------------------------------------------
+
+
+class DagDeviceGalleryRequest(BaseModel):
+    """Route-local no-arg request for ``POST /dag/device-gallery``.
+
+    ``TerraForgeService.dag_device_gallery`` takes no arguments
+    (``terraforge/service.py``, EXP-P2-45) and ``terraforge/schemas``
+    defines no request model for it, so this empty model — the
+    ``DagBakeRequest`` route-local precedent (rule 07) — exists only
+    to keep the POST body uniform with the other terraforge POSTs
+    (``json={}``). Extra keys are refused (FastAPI 422) rather than
+    silently ignored; there is no field for the handler to validate
+    because the service audit takes no input (hence no typed-400
+    path: flag-off is its only typed error).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+
+@router.post("/dag/device-gallery")
+def dag_device_gallery(request: DagDeviceGalleryRequest) -> dict[str, Any]:
+    """Audit DAG device gallery completeness (EXP-TF-04 / EXP-P2-45).
+
+    Thin handler: calls ONE service method via the existing
+    ``_service()`` factory (a fresh, stateless ``TerraForgeService``
+    per call — the ``/dag/run`` / ``/devices`` precedent in this
+    file; no singleton) and returns its report dict unchanged (no
+    ``response_model`` — the ``/dag/bake`` dict pass-through
+    precedent; the ``@node terraforge.dag_device_gallery`` output
+    schema documents the shape). Read-only: nothing is executed.
+    The flag gate is service-side ``TERRAFORGE_ENABLED`` (as-read in
+    ``dag_device_gallery``; no ``TERRAFORGE_DEVICES`` check here, so
+    HTTP mirrors the ``@node``) -> typed ``FeatureDisabledError``
+    -> 503 via ``_http_error``.
+    """
+    try:
+        return _service().dag_device_gallery()
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
