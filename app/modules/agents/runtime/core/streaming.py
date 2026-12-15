@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import traceback
 import uuid
@@ -654,6 +655,160 @@ def _extract_llm_response_text(output: Any) -> str:
     return ""
 
 
+# ── Final-answer selection (FLOW20_CHAT_RELITMUS_LCA T3) ─────────────────
+# The terminal user-visible answer used to have exactly one source: an
+# AgentFinish captured on on_chain_end under a narrow shape (dict
+# output + "agent_outcome" key + isinstance(AgentFinish) +
+# return_values["output"] only), overwritten by every later chain_end.
+# Any shape/key/class drift silently emptied it, and an upstream
+# extractive-fallback finish (evidence concatenated) was delivered
+# unchecked — the model FINAL sat in the llm_response payload while
+# the user got the tool-evidence dump. Selection precedence is now:
+#   1. AgentFinish final_answer (unless it is an evidence dump),
+#   2. last assistant LLM text (FINAL:-marked or plain non-action),
+#   3. last tool output (fallback only).
+
+_FINAL_MARKER_RE = re.compile(
+    r"(?i)(?:FINAL ANSWER|FINAL|CONCLUSION|RESPONSE):\s*(.*)", re.DOTALL
+)
+_AGENT_FINISH_OUTPUT_KEYS = (
+    "output",
+    "final_answer",
+    "answer",
+    "text",
+    "result",
+    "final_output",
+)
+
+
+def _final_marker_text(text: Any) -> str:
+    """Text after a FINAL:/Final Answer:/CONCLUSION:/RESPONSE: marker."""
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    match = _FINAL_MARKER_RE.search(text)
+    if match and match.group(1).strip():
+        return match.group(1).strip()
+    return ""
+
+
+def _is_action_like_text(text: Any) -> bool:
+    """True when assistant text is a tool-call instruction, not a final."""
+    if not isinstance(text, str) or not text.strip():
+        return False
+    stripped = text.strip()
+    if stripped.startswith("Action:"):
+        return True
+    if re.search(r"(?m)^Action\s*:", stripped):
+        return True
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+        except (ValueError, TypeError):
+            parsed = None
+        if isinstance(parsed, dict) and "tool" in parsed:
+            return True
+    return False
+
+
+def _outcome_return_values(outcome: Any) -> dict:
+    """``return_values`` dict of an AgentFinish-like outcome, else {}.
+
+    Duck-typed (attribute or dict shape, optionally wrapped under an
+    ``agent_outcome`` key) so a finish built against a sibling
+    AgentFinish class — or keyed ``final_answer``/``answer`` instead
+    of ``output`` — is still captured instead of silently emptying.
+    """
+    if isinstance(outcome, dict):
+        if "agent_outcome" in outcome:
+            return _outcome_return_values(outcome.get("agent_outcome"))
+        values = outcome.get("return_values")
+        return values if isinstance(values, dict) else {}
+    values = getattr(outcome, "return_values", None)
+    return values if isinstance(values, dict) else {}
+
+
+def _agent_finish_output(outcome: Any) -> str:
+    """Final text carried by an AgentFinish-like outcome, else ""."""
+    if outcome is None or isinstance(outcome, str):
+        return ""
+    values = _outcome_return_values(outcome)
+    for key in _AGENT_FINISH_OUTPUT_KEYS:
+        value = values.get(key)
+        if value is not None and str(value).strip():
+            return str(value)
+    log = (
+        outcome.get("log")
+        if isinstance(outcome, dict)
+        else getattr(outcome, "log", None)
+    )
+    if isinstance(log, str) and log.strip():
+        return _final_marker_text(log)
+    return ""
+
+
+def _looks_like_evidence_dump(text: Any, tool_outputs: Any) -> bool:
+    """True when ``text`` is a tool-evidence dump, not an authored final.
+
+    Covers the extractive-fallback shape ("Based on tool results:"
+    plus every observation), loop/hallucination aborts carrying the
+    gathered evidence, and texts embedding a whole tracked tool
+    output verbatim.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return False
+    stripped = text.strip()
+    if stripped.startswith("Based on tool results:"):
+        return True
+    if stripped.startswith("Stopped:") and "Gathered so far:" in stripped:
+        return True
+    for output in tool_outputs or []:
+        candidate = str(output).strip()
+        if len(candidate) >= 100 and candidate in stripped:
+            return True
+    return False
+
+
+def _assistant_final_text(text: Any) -> str:
+    """User-visible final carried by the last assistant LLM text.
+
+    A FINAL:-family marker wins (marker stripped); plain text is
+    delivered as-is unless it is a tool Action (an intermediate turn,
+    never a final answer).
+    """
+    if not isinstance(text, str) or not text.strip():
+        return ""
+    marked = _final_marker_text(text)
+    if marked:
+        return marked
+    if _is_action_like_text(text):
+        return ""
+    return text.strip()
+
+
+def _select_final_answer(
+    agent_finish_text: Any, assistant_text: Any, tool_outputs: Any
+) -> str:
+    """Precedence: AgentFinish final > assistant FINAL > tool fallback.
+
+    A dump-shaped AgentFinish never beats an existing assistant
+    FINAL; it is only delivered when nothing better exists.
+    """
+    finish = str(agent_finish_text) if isinstance(agent_finish_text, str) else ""
+    if finish.strip() and not _looks_like_evidence_dump(finish, tool_outputs):
+        return finish
+    assistant_final = _assistant_final_text(assistant_text)
+    if assistant_final:
+        return assistant_final
+    if finish.strip():
+        return finish
+    for output in reversed(list(tool_outputs or [])):
+        if isinstance(output, str) and output.strip():
+            return output
+        if output is not None and str(output).strip():
+            return str(output)
+    return ""
+
+
 def _resolve_hitl_choice_from_decision(
     decision: Dict[str, Any], session_id: str
 ) -> None:
@@ -1239,6 +1394,11 @@ async def _stream_agent_generator_inner(
         step = 0
         final_answer = None
         final_answer_thought = None
+        # Final-selection tiers 2/3 (see _select_final_answer): last
+        # assistant LLM text and recent tool outputs, tracked across
+        # the whole turn regardless of the TRACE_FULL_PAYLOADS gate.
+        last_assistant_text = ""
+        tool_outputs: list[str] = []
         accum = ""
         tool_call_counts: dict[str, int] = {}
         consecutive_same_tool = 0
@@ -1610,6 +1770,14 @@ async def _stream_agent_generator_inner(
                     agent_id=agent_id,
                     correlation_id=correlation_id,
                 )
+                # Last assistant text (final-selection tier 2): computed
+                # unconditionally — never gated on TRACE_FULL_PAYLOADS,
+                # which only controls payload recording below.
+                response_content = _extract_llm_response_text(result)
+                if not response_content:
+                    response_content = _streamed_text
+                if response_content:
+                    last_assistant_text = response_content
                 # Emit full LLM response payload to trace payloads table (if enabled)
                 if TRACE_FULL_PAYLOADS:
                     # Capture the model's response content (assistant
@@ -1619,9 +1787,6 @@ async def _stream_agent_generator_inner(
                     # call despite real output tokens. Fall back to the
                     # text streamed for this call when the final output
                     # object yields nothing readable.
-                    response_content = _extract_llm_response_text(result)
-                    if not response_content:
-                        response_content = _streamed_text
                     trace_recorder.record_payload(
                         session_id=session_id,
                         trace_id=trace_id,
@@ -1845,6 +2010,11 @@ async def _stream_agent_generator_inner(
                 out = ev.get("data", {}).get("output", "")
                 if not isinstance(out, str):
                     out = json.dumps(out, default=str)
+                # Final-selection tier 3 + evidence-dump detection:
+                # keep only the most recent outputs (references, no copy).
+                tool_outputs.append(out)
+                if len(tool_outputs) > 5:
+                    tool_outputs = tool_outputs[-5:]
                 _tool_content, _tool_sidecars = _extract_sidecars(out)
                 # Additive per-tool cost/duration (observability track): the
                 # duration is measured here from tool_start; the cost is
@@ -1941,26 +2111,40 @@ async def _stream_agent_generator_inner(
 
             elif kind == "on_chain_end":
                 out = ev.get("data", {}).get("output", {})
-                if isinstance(out, dict):
-                    outcome = out.get("agent_outcome")
-                    logger.info(
-                        "[Streaming] on_chain_end name=%s | outcome=%s | keys=%s",
-                        name,
-                        type(outcome).__name__,
-                        list(out.keys()),
-                    )
-                    if isinstance(outcome, AgentFinish):
-                        ans = outcome.return_values.get("output", "")
-                        thought = outcome.return_values.get("thought", "")
-                        if ans:
-                            final_answer = ans
-                            if thought:
-                                # Prepend thought to final answer or send separately?
-                                # Better: include in the decision trace
-                                final_answer_thought = thought
-                            logger.info(
-                                "[Streaming] final_answer SET, len=%d", len(ans)
-                            )
+                # Duck-typed finish capture (see _agent_finish_output):
+                # the outcome may be wrapped under "agent_outcome", be
+                # the chain output itself, or carry its text under a
+                # return_values key other than "output".
+                outcome = out.get("agent_outcome") if isinstance(out, dict) else out
+                logger.info(
+                    "[Streaming] on_chain_end name=%s | outcome=%s | keys=%s",
+                    name,
+                    type(outcome).__name__,
+                    list(out.keys()) if isinstance(out, dict) else type(out).__name__,
+                )
+                ans = _agent_finish_output(outcome)
+                if ans:
+                    # Last-write-wins guard: a later dump-shaped finish
+                    # (extractive fallback / gathered evidence) never
+                    # replaces a genuine final already captured.
+                    if (
+                        final_answer
+                        and _looks_like_evidence_dump(ans, tool_outputs)
+                        and not _looks_like_evidence_dump(final_answer, tool_outputs)
+                    ):
+                        logger.info(
+                            "[Streaming] ignoring dump-shaped AgentFinish "
+                            "overwrite, len=%d",
+                            len(ans),
+                        )
+                    else:
+                        final_answer = ans
+                        thought = _outcome_return_values(outcome).get("thought", "")
+                        if thought:
+                            # Prepend thought to final answer or send separately?
+                            # Better: include in the decision trace
+                            final_answer_thought = thought
+                        logger.info("[Streaming] final_answer SET, len=%d", len(ans))
                 if name in ALLOWED_NODES:
                     out_s = (
                         json.dumps(out, indent=2, default=str)[:1000]
@@ -2059,6 +2243,14 @@ async def _stream_agent_generator_inner(
                     correlation_id=correlation_id,
                 )
 
+        # Final selection (see _select_final_answer): AgentFinish final
+        # beats last assistant text beats last tool output; a dump-shaped
+        # finish never beats an existing FINAL. Computed once here so the
+        # history payload and the terminal agent_complete agree.
+        selected_final = _select_final_answer(
+            final_answer, last_assistant_text, tool_outputs
+        )
+
         # Record the conversation history + context sections payloads so the
         # tracing UI can show exactly what the agent saw for this request —
         # captured on BOTH success and failure paths.
@@ -2069,7 +2261,7 @@ async def _stream_agent_generator_inner(
                     "session_id": session_id,
                     "model": model_name,
                     "provider": provider,
-                    "final_answer": str(final_answer or ""),
+                    "final_answer": str(selected_final or ""),
                 }
                 trace_recorder.record_payload(
                     session_id=session_id,
@@ -2105,12 +2297,12 @@ async def _stream_agent_generator_inner(
                 f"Final check: reviewing the {len(_reqs)} requirement(s) against the result.",
             )
 
-        if final_answer:
-            body = final_answer
-            if final_answer_thought:
-                body = f"THOUGHT: {final_answer_thought}\nFINAL: {final_answer}"
+        if selected_final:
+            body = selected_final
+            if final_answer_thought and selected_final == final_answer:
+                body = f"THOUGHT: {final_answer_thought}\nFINAL: {selected_final}"
             yield trace("decision", "✅ Final Answer", body)
-            _fa_content, _fa_sidecars = _extract_sidecars(str(final_answer))
+            _fa_content, _fa_sidecars = _extract_sidecars(str(selected_final))
             yield _enc(
                 _with_sidecars(
                     {"event_type": "agent_complete", "content": _fa_content},
@@ -2122,7 +2314,7 @@ async def _stream_agent_generator_inner(
                 session_id=session_id,
                 trace_id=trace_id,
                 agent_id=agent_id,
-                output=str(final_answer),
+                output=str(selected_final),
                 correlation_id=correlation_id,
             )
         else:
