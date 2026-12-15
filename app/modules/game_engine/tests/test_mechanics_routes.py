@@ -106,9 +106,15 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # effective-rope / rope-path / validate-wrap; traversal is NOT
     # stateful (no __init__ / no instance-state assignment; the rope
     # state dict is threaded by the caller between POSTs).
+    # + 2 L2-ROUTES-12 rows on the existing farming segment over
+    # FarmingMechanicsService (EXP-P2-51): advance-work-order /
+    # tick-work-orders; farming is NOT stateful (no __init__ / no
+    # instance-state assignment; a fresh FarmSim is built per call and
+    # the order/plot dicts are deep-copied in and threaded by the
+    # caller between POSTs).
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 248
-    assert len(router.routes) == 248
+    assert len(post_routes) == 250
+    assert len(router.routes) == 250
 
 
 def test_rpg_compute_stats_200_shape(client):

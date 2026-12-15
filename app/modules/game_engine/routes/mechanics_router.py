@@ -90,6 +90,14 @@ segment over ``TraversalMechanicsService`` (``wrap-rope`` /
 ``step-wrapped-swing`` / ``unwrap-rope`` / ``effective-rope`` /
 ``rope-path`` / ``validate-wrap``, L2-EXPOSE-06 / EXP-TRAV-04) —
 6 methods, no other service_api methods for this slice lack routes.
+L2-ROUTES-12 adds 2 rows (248 -> 250 routes): the farming work-order
+rows on the existing ``farming`` segment over
+``FarmingMechanicsService`` (``advance-work-order`` /
+``tick-work-orders``, EXP-P2-51) — the loop convention
+``/<segment>/<method-kebab>`` as-read, so the resource words appear
+in the method half (``advance-work-order``, not a
+``farming/work-orders/advance`` sub-segment; no segment in the table
+carries a ``/``).
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -209,7 +217,18 @@ between POSTs: ``wrap_rope`` / ``step_wrapped_swing`` return the new
 state dict to feed back next tick and ``unwrap_rope`` restores the
 retained anchor/total length, L2-EXPOSE-06), so ``traversal`` is
 deliberately *not* in ``_STATEFUL_SEGMENTS`` (unchanged from its
-pre-existing swing/climb rows).
+pre-existing swing/climb rows). ``farming`` likewise stays
+per-request for its 2 work-order rows after L2-ROUTES-12 (verified
+as-read in ``mechanics/farming/service_api.py``:
+``FarmingMechanicsService`` defines no ``__init__`` and no method
+assigns instance state — the only ``self`` use is the static ``_run``
+logging helper; ``tick_day``/``harvest`` build a fresh ``FarmSim``
+per call and the work-order path deep-copies the caller's
+order/plot/crops dicts, builds its ``FarmSim`` inside the
+once-at-completion effect, and returns fresh order/plot dicts for
+the caller to thread, EXP-P2-51), so ``farming`` is deliberately
+*not* in ``_STATEFUL_SEGMENTS`` (unchanged from its pre-existing
+tick-day/harvest/growth-factor rows).
 The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -431,10 +450,12 @@ from common_lib.modules.game_engine.mechanics.equipment.service_api import (
     WeaponCustomizationService,
 )
 from common_lib.modules.game_engine.mechanics.farming.service_api import (
+    AdvanceWorkOrderRequest,
     FarmingMechanicsService,
     GrowthFactorRequest,
     HarvestRequest,
     TickDayRequest,
+    TickWorkOrdersRequest,
 )
 from common_lib.modules.game_engine.mechanics.food_web.service_api import (
     CoupledTickRequest,
@@ -1155,6 +1176,23 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("farming", "tick_day", FarmingMechanicsService, TickDayRequest),
     ("farming", "harvest", FarmingMechanicsService, HarvestRequest),
     ("farming", "growth_factor", FarmingMechanicsService, GrowthFactorRequest),
+    # farming work orders (L2-ROUTES-12 / EXP-P2-51; stateless —
+    # FarmingMechanicsService has no __init__ / instance state, a fresh
+    # FarmSim is built per call inside the service/foundation, and the
+    # order/plot dicts are deep-copied in and threaded by the caller
+    # between POSTs, farming NOT in _STATEFUL_SEGMENTS)
+    (
+        "farming",
+        "advance_work_order",
+        FarmingMechanicsService,
+        AdvanceWorkOrderRequest,
+    ),
+    (
+        "farming",
+        "tick_work_orders",
+        FarmingMechanicsService,
+        TickWorkOrdersRequest,
+    ),
     # sailing (INT-3d)
     ("sailing", "boat_speed", SailingMechanicsService, BoatSpeedRequest),
     ("sailing", "step_ship", SailingMechanicsService, StepShipRequest),
@@ -1391,6 +1429,10 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # ``traversal`` wrap rows (L2-ROUTES-11) are likewise deliberately
 # absent — no ``__init__``, no instance mutation beyond the static
 # ``_run`` helper; the rope state dict is threaded by the caller.
+# ``farming`` work-order rows (L2-ROUTES-12) are likewise absent —
+# no ``__init__``, no instance mutation beyond the static ``_run``
+# helper; order/plot dicts are threaded by the caller and a fresh
+# ``FarmSim`` is built per call.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}
