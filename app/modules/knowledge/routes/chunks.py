@@ -1,7 +1,9 @@
 """Chunks CRUD and editor API routes — thin routers delegating to common_lib.
 
 Endpoints: list, create, get, update, delete chunks; split, merge, similar,
-confidence override, soft-delete, and children queries.
+confidence override, soft-delete, and children queries. Plus read-only
+document-chunk inspection: GET /document-chunks (list a document's chunks)
+and GET /document-chunks/search (lexical chunk search).
 """
 
 from __future__ import annotations
@@ -18,6 +20,11 @@ from sqlmodel import Session
 from app.modules.knowledge.dependencies import get_knowledge_engine_service
 from common_lib.modules.data_storage.database.connection import get_session
 from common_lib.modules.data_storage.database.repository import NotFoundError
+from common_lib.modules.knowledge_engine.documents.store import (
+    DocumentNotFoundError,
+    DocumentStoreError,
+    InvalidArgumentError,
+)
 from common_lib.modules.knowledge_engine.models.db_records import KnowledgeChunkRecord
 from common_lib.modules.knowledge_engine.service import KnowledgeEngineService
 from common_lib.modules.knowledge_engine.services.chunk_repository import (
@@ -139,6 +146,88 @@ async def list_chunks(
         },
         "message": f"Found {total} chunks",
     }
+
+
+# ── Document chunk inspector (read-only, thin delegate) ─────────
+#
+# Exposes common_lib ChunkInspectorService (knowledge_engine
+# @nodes knowledge_engine.list_document_chunks /
+# knowledge_engine.search_chunks_by_vector) over HTTP so frontend
+# VectorChunkPanels can inspect persisted document chunks: raw text
+# plus embedding dim/norm/model and an 8-float preview — never the
+# full raw vector. Distinct /document-chunks prefix avoids colliding
+# with the /chunks CRUD above (different storage table).
+
+
+def _get_chunk_inspector_service(session: Session) -> Any:
+    from common_lib.modules.knowledge_engine.documents.chunk_inspector import (
+        ChunkInspectorService,
+    )
+
+    return ChunkInspectorService(session)
+
+
+@router.get("/document-chunks")
+async def list_document_chunks_inspector(
+    document_id: str = Query(..., min_length=1, description="Document UUID to inspect"),
+    limit: int = Query(100, ge=1, le=500, description="Max chunks to return"),
+    offset: int = Query(0, ge=0, description="Pagination offset"),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    try:
+        service = _get_chunk_inspector_service(session)
+        data = service.list_document_chunks(document_id, limit=limit, offset=offset)
+        return {
+            "success": True,
+            "data": data,
+            "message": f"Found {data['count']} chunks for document {document_id}",
+        }
+    except InvalidArgumentError as e:
+        raise HTTPException(status_code=400, detail=getattr(e, "message", str(e)))
+    except DocumentNotFoundError as e:
+        raise HTTPException(status_code=404, detail=getattr(e, "message", str(e)))
+    except DocumentStoreError as e:
+        raise HTTPException(status_code=500, detail=getattr(e, "message", str(e)))
+    except Exception as e:
+        logger.exception("Failed to list document chunks")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/document-chunks/search")
+async def search_document_chunks_inspector(
+    q: str = Query(
+        ...,
+        min_length=1,
+        description="Text query (lexical ranking; no embedding computed)",
+    ),
+    top_k: int = Query(10, ge=1, le=500, description="Max results to return"),
+    document_id: Optional[str] = Query(
+        None, description="Optional document UUID scope"
+    ),
+    store_id: Optional[str] = Query(
+        None, description="Optional document store UUID scope"
+    ),
+    session: Session = Depends(get_session),
+) -> dict[str, Any]:
+    try:
+        service = _get_chunk_inspector_service(session)
+        data = service.search_chunks_by_vector(
+            q, top_k=top_k, document_id=document_id, store_id=store_id
+        )
+        return {
+            "success": True,
+            "data": data,
+            "message": f"Found {data['count']} chunks for query",
+        }
+    except InvalidArgumentError as e:
+        raise HTTPException(status_code=400, detail=getattr(e, "message", str(e)))
+    except DocumentNotFoundError as e:
+        raise HTTPException(status_code=404, detail=getattr(e, "message", str(e)))
+    except DocumentStoreError as e:
+        raise HTTPException(status_code=500, detail=getattr(e, "message", str(e)))
+    except Exception as e:
+        logger.exception("Failed to search document chunks")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/chunks", status_code=201)
