@@ -98,6 +98,11 @@ rows on the existing ``farming`` segment over
 in the method half (``advance-work-order``, not a
 ``farming/work-orders/advance`` sub-segment; no segment in the table
 carries a ``/``).
+L2-ROUTES-13 adds 1 row (250 -> 251 routes): the melee input-stream
+simulation on the existing ``combat`` segment over
+``CombatMechanicsService`` (``melee-sequence-simulation``,
+EXP-P2-52) — the same ``/<segment>/<method-kebab>`` loop convention
+as-read.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -229,6 +234,17 @@ once-at-completion effect, and returns fresh order/plot dicts for
 the caller to thread, EXP-P2-51), so ``farming`` is deliberately
 *not* in ``_STATEFUL_SEGMENTS`` (unchanged from its pre-existing
 tick-day/harvest/growth-factor rows).
+``combat`` likewise stays per-request for its melee-sequence row
+after L2-ROUTES-13 (verified as-read in
+``combat/service_api.py``: ``CombatMechanicsService`` defines no
+``__init__`` and no method assigns instance state — the only
+``self`` use is the static ``_run`` logging helper;
+``melee_sequence_simulation`` resolves the combo fresh per call
+(catalogue id or caller ``melee_def`` dict) and plays the caller's
+timestamped press rows through the pure simulation, returning the
+executed-step timeline/dropped presses fresh, EXP-P2-52), so
+``combat`` is deliberately *not* in ``_STATEFUL_SEGMENTS``
+(unchanged from its L2-ROUTES-03/05 verdicts).
 The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -364,6 +380,7 @@ from common_lib.modules.game_engine.mechanics.combat.service_api import (
     InputBufferFlushRequest,
     InputBufferPushRequest,
     MartialEconomyHudRequest,
+    MeleeSequenceRequest,
     ResolveMartialHitRequest,
     ResolveWeaponHitRequest,
     TagAssistCooldownRemainingRequest,
@@ -823,6 +840,18 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         "martial_economy_hud",
         CombatMechanicsService,
         MartialEconomyHudRequest,
+    ),
+    # melee input-stream simulation (L2-ROUTES-13 / EXP-P2-52;
+    # stateless — CombatMechanicsService has no __init__ / instance
+    # state, the combo is resolved fresh per call and the caller's
+    # press rows are played through the pure simulation, combat
+    # NOT in _STATEFUL_SEGMENTS — L2-ROUTES-03/05 verdict reused,
+    # melee_sequence_simulation differs in no state respect)
+    (
+        "combat",
+        "melee_sequence_simulation",
+        CombatMechanicsService,
+        MeleeSequenceRequest,
     ),
     # stealth
     ("stealth", "sample_perception", StealthMechanicsService, SamplePerceptionRequest),
@@ -1433,6 +1462,9 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # no ``__init__``, no instance mutation beyond the static ``_run``
 # helper; order/plot dicts are threaded by the caller and a fresh
 # ``FarmSim`` is built per call.
+# ``combat`` melee-sequence row (L2-ROUTES-13) is likewise absent —
+# no ``__init__``, no instance mutation beyond the static ``_run``
+# helper; the combo and press rows are resolved fresh per call.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}

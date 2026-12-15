@@ -112,9 +112,14 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # instance-state assignment; a fresh FarmSim is built per call and
     # the order/plot dicts are deep-copied in and threaded by the
     # caller between POSTs).
+    # + 1 L2-ROUTES-13 row on the existing combat segment over
+    # CombatMechanicsService (EXP-P2-52): melee-sequence-simulation;
+    # combat is NOT stateful (no __init__ / no instance-state
+    # assignment; the combo is resolved fresh per call and the
+    # caller's press rows run through the pure simulation).
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 250
-    assert len(router.routes) == 250
+    assert len(post_routes) == 251
+    assert len(router.routes) == 251
 
 
 def test_rpg_compute_stats_200_shape(client):
