@@ -25,24 +25,21 @@ Modes verified (no live LLM, no live dev DB; tmp SQLite only):
 Findings encoded honestly (probed 2026-12-15 with the Backend venv;
 deviations from the brief's assumed semantics, pinned by tests):
 
-1. **Only ``etrm.credit.calculate_exposure`` /
-   ``calculate_net_exposure`` are real.** Every ``etrm.limit.*`` node
-   (define/check_pre_trade/block/warn/request_override/approve_override/
-   calculate_utilisation), ``etrm.credit.check_pre_trade``,
-   ``etrm.credit.define_limit`` and ``etrm.credit.calculate_utilisation``
-   route to ``EtrmService.capability()`` and return the identical
-   ``{"status": "configurable", "not_invented": True, "payload": <echo>}``
-   for pass and breach alike. There is no node-level block, no persisted
-   limit, and no ``exceeded`` field. The real predicate
-   ``common_lib.modules.etrm.credit.check_pre_trade`` exists but is not
-   wired to any node.
-2. **Override refusal does not exist at the node layer.**
-   ``etrm.limit.request_override`` creates no pending record;
-   ``etrm.limit.approve_override`` returns the same scaffold echo with or
-   without an ``approver``. The approver requirement that actually exists
-   is the stage checkpoint: ``StageRunService.decide`` demands a non-empty
-   actor holding the checkpoint role. Calling the override nodes does not
-   mutate a stage run in any way (asserted).
+1. **FLIPPED (FLOWVERIF solids #1) — limit/credit nodes are now real.**
+   Previously every ``etrm.limit.*`` / ``etrm.credit.check_pre_trade`` /
+   ``define_limit`` / ``calculate_utilisation`` node returned the identical
+   ``configurable`` scaffold echo. Now: ``define`` persists to the new
+   ``etrm_limit`` table, checks compute real utilisation + block/warn/pass
+   decisions via the pure ``credit`` predicates (explicit payload limit
+   wins; persisted limit consulted otherwise), and breach is distinguishable
+   at the node layer. The pack checkpoint still gates capture in FLOW.
+2. **FLIPPED (solids #1) — override refusal now exists at the node layer.**
+   ``request_override`` creates a pending ``etrm_limit_override`` row;
+   ``approve_override`` without an approver identity is refused
+   (``etrm_permission_denied``) and with one mutates the row to approved.
+   The stage checkpoint approver requirement ALSO still exists
+   (``StageRunService.decide``); calling override nodes still does not
+   mutate a stage run (asserted in FLOW refusal test).
 3. **The seed carries no limit.** ``ensure_etrm_seed_data`` seeds no
    limit/credit rows (no such tables); book ``bk_power`` and counterparty
    ``ent_counterparty`` exist only as ids on the seeded trade. Limits are
@@ -190,15 +187,14 @@ def test_e3_node_credit_exposure_from_seed_passes_vs_limit(seeded_engine):
 
 
 def test_e3_node_breach_exceeded_in_pure_check_but_limit_nodes_are_scaffolds_finding(
-    etrm_flags_on,
+    seeded_engine, monkeypatch
 ):
-    """FINDING (pinned): breach is real in the pure engine only.
+    """FLIPPED (FLOWVERIF solids #1): breach is now real at the node layer.
 
-    ``etrm.limit.define`` persists nothing; ``check_pre_trade`` / ``block`` /
-    ``warn`` / ``etrm.credit.check_pre_trade`` return the identical
-    ``configurable`` scaffold echo for a 9,900,000 exposure against a
-    5,000,000 limit as for a passing payload — no block outcome exists at
-    the node layer today.
+    ``etrm.limit.define`` persists to ``etrm_limit``; ``check_pre_trade`` /
+    ``block`` / ``warn`` / ``etrm.credit.check_pre_trade`` compute real
+    utilisation + block/warn/pass decisions (previously identical
+    ``configurable`` scaffold echoes — see module docstring finding 1).
     """
     from common_lib.modules.etrm.credit import (
         calculate_utilisation as pure_utilisation,
@@ -235,54 +231,62 @@ def test_e3_node_breach_exceeded_in_pure_check_but_limit_nodes_are_scaffolds_fin
         "reason": "synthetic breach",
     }
 
-    defined = etrm_limit_define(payload=dict(breach_payload))
-    assert defined["capability"] == "etrm.limit.define", defined
-    assert defined["status"] == "configurable" and defined["not_invented"] is True
+    from common_lib.modules.etrm.repository import EtrmRepository
 
-    for fn, capability in (
-        (etrm_limit_check_pre_trade, "etrm.limit.check_pre_trade"),
-        (etrm_limit_block, "etrm.limit.block"),
-        (etrm_limit_warn, "etrm.limit.warn"),
-        (etrm_credit_check_pre_trade, "etrm.credit.check_pre_trade"),
+    monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
+
+    defined = etrm_limit_define(payload=dict(breach_payload))
+    assert defined["persisted"] is True and defined["limit_value"] == _LIMIT, defined
+    assert str(defined["id"]).startswith("lim_")
+
+    for fn in (
+        etrm_limit_check_pre_trade,
+        etrm_limit_block,
+        etrm_limit_warn,
+        etrm_credit_check_pre_trade,
     ):
         out = fn(payload=dict(breach_payload))
-        assert out["capability"] == capability, out
-        assert out["status"] == "configurable", out
-        assert out["payload"] == breach_payload, out
-        # No block/exceeded semantics are emitted by the scaffold.
-        assert "exceeded" not in out and "blocked" not in out and "block" not in out
+        assert out["exceeded"] is True and out["decision"] == "block", out
+        assert out["blocked"] is True and out["utilisation"] == "1.98", out
 
-    # Pass and breach payloads are indistinguishable to the scaffold.
+    # Pass and breach payloads are now distinguishable at the node layer.
     passing = etrm_limit_check_pre_trade(
         payload={"exposure_after": "1000000", "limit": _LIMIT}
     )
     breaching = etrm_limit_check_pre_trade(
         payload={"exposure_after": _BREACH_EXPOSURE, "limit": _LIMIT}
     )
-    assert passing["status"] == breaching["status"] == "configurable"
+    assert passing["decision"] == "pass" and passing["blocked"] is False, passing
+    assert breaching["decision"] == "block" and breaching["blocked"] is True, breaching
 
     credit_defined = etrm_credit_define_limit(payload=dict(breach_payload))
-    assert credit_defined["status"] == "configurable"
+    assert credit_defined["persisted"] is True, credit_defined
     credit_util = etrm_credit_calculate_utilisation(
         payload={"exposure": _BREACH_EXPOSURE, "limit": _LIMIT}
     )
-    assert credit_util["status"] == "configurable" and "exceeded" not in credit_util
+    assert credit_util["exceeded"] is True and credit_util["utilisation"] == "1.98", (
+        credit_util
+    )
 
 
 def test_e3_refusal_override_nodes_create_no_pending_and_require_no_approver_finding(
-    etrm_flags_on,
+    seeded_engine, monkeypatch
 ):
-    """FINDING (pinned): the brief's override refusal does not exist.
+    """FLIPPED (FLOWVERIF solids #1): override refusal now exists at nodes.
 
-    ``request_override`` creates no pending state and
-    ``approve_override`` succeeds identically with or without an approver.
-    The real approver requirement lives at the stage checkpoint (FLOW
-    refusal test below).
+    ``request_override`` creates a pending ``etrm_limit_override`` row;
+    ``approve_override`` without an approver identity is refused
+    (``etrm_permission_denied``) and with one mutates the row to approved.
+    The stage-checkpoint approver requirement still applies in FLOW.
     """
     from common_lib.modules.etrm.nodes.limit_nodes import (
         etrm_limit_approve_override,
         etrm_limit_request_override,
     )
+
+    from common_lib.modules.etrm.repository import EtrmRepository
+
+    monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
 
     request_payload = {
         "limit": _LIMIT,
@@ -292,21 +296,21 @@ def test_e3_refusal_override_nodes_create_no_pending_and_require_no_approver_fin
         "approver": "risk_mgr_001",
     }
     requested = etrm_limit_request_override(payload=dict(request_payload))
-    assert requested["capability"] == "etrm.limit.request_override", requested
-    assert requested["status"] == "configurable"
-    assert requested["payload"] == request_payload
-    # Nothing pending is created: no id, no pending/approved state fields.
-    for key in ("pending", "override_id", "state", "approved"):
-        assert key not in requested, requested
-
-    with_approver = etrm_limit_approve_override(payload=dict(request_payload))
-    without_approver = etrm_limit_approve_override(
-        payload={k: v for k, v in request_payload.items() if k != "approver"}
+    assert requested["persisted"] is True and requested["status"] == "pending", (
+        requested
     )
-    for out in (with_approver, without_approver):
-        assert out["capability"] == "etrm.limit.approve_override", out
-        assert out["status"] == "configurable", out
-    assert "error" not in without_approver, without_approver
+    assert requested["override_id"] and requested["requested_by"] == "trader_001"
+
+    without_approver = etrm_limit_approve_override(
+        payload={"override_id": requested["override_id"]}
+    )
+    assert without_approver["error"] == "etrm_permission_denied", without_approver
+
+    with_approver = etrm_limit_approve_override(
+        payload={"override_id": requested["override_id"], "approver": "risk_mgr_001"}
+    )
+    assert with_approver["status"] == "approved", with_approver
+    assert with_approver["approver"] == "risk_mgr_001" and with_approver["approved_at"]
 
 
 def test_e3_refusal_credit_exposure_payload_is_strict_kwargs(etrm_flags_on):
@@ -478,7 +482,9 @@ def test_e3_flow_pack_walk_pass_captures_trade(seeded_engine, monkeypatch):
     staged = _stages_by_id(run)
     assert staged["limits"]["result"]["status"] == "completed"
     limit_outputs = staged["limits"]["result"]["outputs"]
-    assert limit_outputs["payload"]["limit"] == _LIMIT  # scaffold echo (FINDING 1)
+    # FLIPPED (solids #1): real check_pre_trade outcome, not the scaffold echo.
+    assert limit_outputs["limit_value"] == _LIMIT, limit_outputs
+    assert limit_outputs["decision"] == "pass" and limit_outputs["blocked"] is False
 
     run = svc.decide(
         run["run"]["id"], "limits", "approved", "RiskReviewer", "within limit"
@@ -519,13 +525,14 @@ def test_e3_flow_block_rejecting_limits_stops_capture(seeded_engine, monkeypatch
     assert run["run"]["current_stage"] == "limits"
 
     # Reviewer executes the pack instruction on FLOW-available evidence:
-    # the limits scaffold echo payload carries exposure_after and limit.
+    # the real limits check outcome carries exposure_after/limit_value/decision.
     staged = _stages_by_id(run)
     assert staged["limits"]["result"]["status"] == "completed"
-    echo = staged["limits"]["result"]["outputs"]["payload"]
+    echo = staged["limits"]["result"]["outputs"]
     gross = Decimal(str(echo["exposure_after"]))
-    supplied_limit = Decimal(str(echo["limit"]))
+    supplied_limit = Decimal(str(echo["limit_value"]))
     assert gross > supplied_limit
+    assert echo["decision"] == "block" and echo["blocked"] is True, echo
 
     run = svc.decide(
         run["run"]["id"],
@@ -588,7 +595,9 @@ def test_e3_refusal_checkpoint_requires_role_and_override_node_cannot_unblock(
             "approver": "risk_mgr_001",
         }
     )
-    assert override["status"] == "configurable"  # scaffold echo (FINDING 2)
+    # FLIPPED (solids #1): approver present but no override_id -> typed refusal;
+    # the node still cannot unblock the stage run (unchanged below).
+    assert override["error"] == "etrm_invalid_argument", override
 
     unchanged = svc.get(run_id)
     assert unchanged["run"]["status"] == "awaiting_review"

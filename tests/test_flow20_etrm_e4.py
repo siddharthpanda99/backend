@@ -62,15 +62,16 @@ observability backend/serializer, no live dev-DB writes, no live LLM):
    state). The FLOW tests therefore patch only ``Event.to_dict`` with a
    cycle-safe serializer (observability layer, like the E1/E2 backend
    fake) — tool/node execution is untouched.
-4. **No amount gate and no payment hold at the node/FLOW layer.**
-   ``invoice.validate``/``.issue`` are plain ``invoice_transition``
-   state stamps: a mismatched invoice total still issues (and emits an
-   ERP event for the wrong amount), ``paid`` stays False, and
-   ``etrm.dispute.open`` is a ``capability()`` scaffold echo. Real break
-   detection exists one layer down: pure
-   ``etrm.reconciliation.detect_break``/``run`` return an open,
-   append-only break with ``amount_difference`` $100,000.00 for the
-   mismatch case and ``breaks=[]`` for the pass case.
+4. **FLIPPED (FLOWVERIF solids #3/#5).** Previously: no amount gate, and
+   recon/dispute nodes were ``capability()`` scaffold echoes. Now:
+   ``invoice.validate``/``.issue`` block (typed ``EtrmValidationError``)
+   when the invoice carries a settlement amount that mismatches its total
+   (gate inactive when no settlement amount is carried — the FLOW refusal
+   case here); ``etrm.reconciliation.run``/``detect_break`` compute real
+   open append-only breaks (``amount_difference`` $100,000.00 mismatch,
+   ``breaks=[]`` pass) and persist them to ``etrm_reconciliation_break``;
+   ``etrm.dispute.open`` returns a structured dispute linked to the break.
+   Still no payment hold: ``paid`` stays False on issue.
 5. CHAT search: the task query "settle and invoice this trade" ranks
    ``etrm.reconciliation.level_contract_settlement_vs_invoice`` #2 but
    no ``etrm.settlement.calculate``/``etrm.invoice.*`` chain node in
@@ -277,51 +278,60 @@ def test_node_invoice_draft_validate_issue_from_seed(seeded_engine):
     ]
 
 
-def test_node_recon_and_dispute_nodes_are_scaffold_echoes_finding(seeded_engine):
-    """FINDING 4 (node layer): run/detect_break/dispute.open are capability()
-    scaffolds echoing the payload — no break is computed, no dispute is
-    opened, regardless of amount mismatch. Asserted by shape."""
+def test_node_recon_and_dispute_nodes_are_scaffold_echoes_finding(
+    seeded_engine, monkeypatch
+):
+    """FLIPPED (FLOWVERIF solids #3): run/detect_break/dispute.open are real.
+
+    ``run``/``detect_break`` wire the pure reconciliation engine (mismatch
+    -> open break persisted to ``etrm_reconciliation_break``); ``dispute.open``
+    returns a structured dispute linked to the break (no dispute table
+    exists — none invented).
+    """
     from common_lib.modules.etrm.nodes.reconciliation_nodes import (
         etrm_dispute_open,
         etrm_reconciliation_detect_break,
         etrm_reconciliation_run,
     )
+    from common_lib.modules.etrm.repository import EtrmRepository
+
+    monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
 
     left, right = _recon_records(_MISMATCH_TOTAL)
     payload = {"level": _LEVEL, "left": left, "right": right}
 
     run = etrm_reconciliation_run(payload=payload)
-    assert run["capability"] == "etrm.reconciliation.run", run
-    assert run["status"] == "configurable"
-    assert run["not_invented"] is True
-    assert run["payload"] == payload
+    assert run["matched"] == 0 and len(run["breaks"]) == 1, run
+    assert run["breaks"][0]["amount_difference"] == "100000.00"
+    assert run["persisted_break_ids"] == [run["breaks"][0]["id"]]
 
     detect = etrm_reconciliation_detect_break(
         payload={"level": _LEVEL, "left": left[0], "right": right[0]}
     )
-    assert detect["capability"] == "etrm.reconciliation.detect_break", detect
-    assert detect["status"] == "configurable"
-    assert detect["not_invented"] is True
+    assert detect["matched"] is False and detect["break"] is not None, detect
+    assert detect["break"]["amount_difference"] == "100000.00"
 
     dispute = etrm_dispute_open(
         payload={
             "invoice_id": _INVOICE_ID,
-            "kind": "amount_mismatch",
+            "kind": "invoice",
             "reason": "E4 refusal",
+            "break": run["breaks"][0],
         }
     )
-    assert dispute["capability"] == "etrm.dispute.open", dispute
-    assert dispute["status"] == "configurable"
-    assert dispute["not_invented"] is True
-    assert dispute["payload"]["invoice_id"] == _INVOICE_ID
+    assert dispute["status"] == "open", dispute
+    assert dispute["linked_break_id"] == run["breaks"][0]["id"]
+    assert dispute["invoice_id"] == _INVOICE_ID
+    assert dispute["persisted"] is False
 
 
 def test_node_refusal_amount_mismatch_real_break_in_pure_recon_engine(seeded_engine):
     """Refusal (real path, pure engine below the scaffold nodes): mismatched
     invoice vs settlement -> open append-only break; matched -> breaks=[].
 
-    Also encodes finding 4: the invoice nodes themselves impose NO amount
-    gate — the mismatched invoice still validates and issues."""
+    Also encodes finding 4 as flipped by solids #5: the amount gate only
+    engages when the invoice carries a settlement amount (asserted below);
+    without one the mismatched invoice still validates and issues."""
     from common_lib.modules.etrm.invoice import invoice_transition
     from common_lib.modules.etrm.reconciliation import detect_break, run
 
@@ -345,7 +355,7 @@ def test_node_refusal_amount_mismatch_real_break_in_pure_recon_engine(seeded_eng
     assert brk["append_only"] is True
     assert str(brk["id"]).startswith("recbrk_")
 
-    # No gate at the invoice layer: mismatch still validates -> issues.
+    # No settlement amount carried -> gate inactive: mismatch still issues.
     invoice = _seeded_invoice(seeded_engine, total=_MISMATCH_TOTAL)
     validated = invoice_transition(invoice=invoice, verb="validate")
     issued = invoice_transition(invoice=validated["invoice"], verb="issue")
@@ -353,6 +363,18 @@ def test_node_refusal_amount_mismatch_real_break_in_pure_recon_engine(seeded_eng
     assert issued["invoice"]["total"] == _MISMATCH_TOTAL
     assert issued["invoice"]["paid"] is False  # no payment hold exists either
     assert issued["erp_event"]["amount"] == _MISMATCH_TOTAL
+
+    # FLIPPED (solids #5): with a settlement amount carried, validate blocks.
+    from common_lib.modules.etrm.errors import EtrmValidationError
+
+    gated = _seeded_invoice(seeded_engine, total=_MISMATCH_TOTAL)
+    gated["settlement_amount"] = _EXPECTED_NET
+    with pytest.raises(EtrmValidationError):
+        invoice_transition(invoice=gated, verb="validate")
+    gated_ok = _seeded_invoice(seeded_engine)
+    gated_ok["settlement_amount"] = _EXPECTED_NET
+    ok = invoice_transition(invoice=gated_ok, verb="validate")
+    assert ok["invoice"]["invoice_state"] == "validated"
 
 
 # ── FLOW mode (real WorkflowService; observability layer faked) ─────────────
@@ -571,20 +593,22 @@ def test_flow_pass_case_issued_invoice_and_recon_scaffolds(seeded_engine, monkey
     assert issued["erp_event"]["type"] == "invoice_issue"
     assert issued["erp_event"]["amount"] == _EXPECTED_NET
 
-    # Recon scaffolds echo the matched settlement/invoice records.
-    for tool_id in ("etrm.reconciliation.run", "etrm.reconciliation.detect_break"):
-        out = outputs[tool_id]
-        assert out["capability"] == tool_id, out
-        assert out["status"] == "configurable"
-        assert out["not_invented"] is True
-        assert out["payload"]["level"] == _LEVEL
-        assert out["payload"]["settlement_id"] == _SETTLEMENT_ID
+    # FLIPPED (solids #3): recon nodes are real — matched case, no breaks.
+    run_out = outputs["etrm.reconciliation.run"]
+    assert run_out["level"] == _LEVEL and run_out["matched"] == 1, run_out
+    assert run_out["breaks"] == [] and run_out["persisted_break_ids"] == []
+    detect_out = outputs["etrm.reconciliation.detect_break"]
+    assert detect_out["matched"] is True and detect_out["break"] is None, detect_out
 
 
 def test_flow_refusal_amount_mismatch_issues_anyway_finding(seeded_engine, monkeypatch):
-    """Refusal FLOW: mismatched invoice total still issues (finding 4 — no
-    amount gate, no payment hold); recon scaffolds merely echo the mismatch.
-    The real open break for these amounts is asserted at NODE level."""
+    """Refusal FLOW: mismatched invoice total still issues (no settlement
+    amount carried -> gate inactive; no payment hold); recon is now REAL
+    (solids #3): the mismatch produces an open break, persisted to the tmp
+    engine patched in below."""
+    from common_lib.modules.etrm.repository import EtrmRepository
+
+    monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
     result = _run_e4_flow(monkeypatch, _flow_inputs(_MISMATCH_TOTAL), "e4_flow_refusal")
     types, outputs = result["types"], result["outputs"]
     assert "workflow.completed" in types, types
@@ -596,9 +620,12 @@ def test_flow_refusal_amount_mismatch_issues_anyway_finding(seeded_engine, monke
     assert issued["invoice"]["paid"] is False
     assert issued["erp_event"]["amount"] == _MISMATCH_TOTAL
 
+    # FLIPPED (solids #3): real break for the mismatch, persisted in-engine.
     run = outputs["etrm.reconciliation.run"]
-    assert run["payload"]["right"][0]["amount"] == _MISMATCH_TOTAL
-    assert run["payload"]["left"][0]["amount"] == _EXPECTED_NET
+    assert run["matched"] == 0 and len(run["breaks"]) == 1, run
+    assert run["breaks"][0]["amount_difference"] == "100000.00"
+    assert run["breaks"][0]["level"] == _LEVEL
+    assert run["persisted_break_ids"] == [run["breaks"][0]["id"]], run
 
 
 # ── CHAT mode (no LLM; snapshot-injected, deterministic) ─────────────────────

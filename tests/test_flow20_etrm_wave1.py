@@ -37,16 +37,17 @@ observability backend, no live dev-DB writes, no live LLM):
 2. **Valuation FLOW was blocked** by engine-injected kwargs (``context``)
    leaking through ``etrm_valuation_run`` into ``run_valuation``; fixed
    with a declared-param allowlist in ``valuation_nodes.py``.
-3. **Freeze/approve/stale/tolerance refusals are scaffolds, not gates**:
+3. **Freeze/approve/stale refusals are scaffolds, not gates**:
    ``etrm.valuation.freeze_inputs`` / ``.approve`` /
-   ``etrm.curve.detect_stale`` / ``etrm.cargo.apply_tolerance`` all route
-   to ``EtrmService.capability()`` -> ``{"status": "configurable", ...}``.
-   A stale curve does NOT block freeze at the node layer (pure
-   ``curve.detect_stale`` works), and ``etrm.coal.finalise_quantity_quality``
-   finalises any quantity (``CoalService`` is stateless; no tolerance
-   check exists). Tests assert the real outcomes and say so.
-4. ``CoalService.calculate_freight/demurrage/despatch/cv_conversion``
-   return literal ``"0"`` stubs — asserted by shape only.
+   ``etrm.curve.detect_stale`` still route to ``EtrmService.capability()``
+   -> ``{"status": "configurable", ...}`` (a stale curve does NOT block
+   freeze at the node layer; pure ``curve.detect_stale`` works).
+   FLIPPED (solids #4): ``etrm.cargo.apply_tolerance`` and coal finalise
+   now compute a real discharged-vs-loaded tolerance check when loaded +
+   tolerance are supplied (outside -> ``blocked_tolerance``).
+4. FLIPPED (solids #4): ``CoalService.calculate_freight/demurrage/
+   despatch/cv_conversion`` are real arithmetic now; missing charter
+   rate/quantity -> structured ``not_configured`` finding, never "0".
 5. CHAT search: the task query ``"value this trade mark-to-market"``
    ranks NO ``etrm.valuation.*`` in top-10 (snapshot *and* DB catalog,
    probed 2026-12-15) — encoded as xfail; ``"calculate MTM value trade"``
@@ -332,22 +333,37 @@ def test_e5_node_coal_chain_priced_cargo(etrm_flags_on):
     assert price["price_per_tonne"] == "118", price  # 120 + (-2), real arithmetic
     assert price["currency"] == "USD"
 
-    # FINDING: freight/demurrage/despatch/CV are literal "0" stubs in
-    # CoalService — asserted by shape (key present, string value) only.
+    # FLIPPED (solids #4): freight/demurrage/despatch/CV are real arithmetic.
+    # Rate-only charter (no quantity) -> honest not_configured, never "0".
     freight = etrm_coal_calculate_freight(
         cargo_id=cargo_id, charter_party={"rate": "10"}
     )
-    assert freight["cargo_id"] == cargo_id and isinstance(freight["freight_usd"], str)
+    assert freight["cargo_id"] == cargo_id and freight["status"] == "not_configured", (
+        freight
+    )
+    assert "freight_usd" not in freight and "quantity_tonnes" in freight["missing"]
+    freight_full = etrm_coal_calculate_freight(
+        cargo_id=cargo_id,
+        charter_party={"rate": "10", "quantity_tonnes": "50000"},
+    )
+    assert freight_full["freight_usd"] == "500000.00", freight_full  # 10 * 50000
     demurrage = etrm_coal_calculate_demurrage(
         cargo_id=cargo_id, laytime_allowed=48, laytime_used=60, demurrage_rate="10000"
     )
-    assert demurrage["cargo_id"] == cargo_id and "demurrage_usd" in demurrage
+    assert demurrage["cargo_id"] == cargo_id, demurrage
+    assert demurrage["demurrage_usd"] == "120000.00"  # 12h excess * 10000
     despatch = etrm_coal_calculate_despatch(
         cargo_id=cargo_id, laytime_saved=10, despatch_rate="5000"
     )
-    assert despatch["cargo_id"] == cargo_id and "despatch_usd" in despatch
+    assert despatch["cargo_id"] == cargo_id, despatch
+    assert despatch["despatch_usd"] == "50000.00"  # 10h * 5000
     cv = etrm_coal_calculate_cv_conversion(cv_kcal_kg="6000", cargo_id=cargo_id)
-    assert cv["cargo_id"] == cargo_id and "energy_mmbtu" in cv
+    assert cv["cargo_id"] == cargo_id and cv["status"] == "not_configured", cv
+    assert "energy_mmbtu" not in cv and "quantity_tonnes" in cv["missing"]
+    cv_full = etrm_coal_calculate_cv_conversion(
+        cv_kcal_kg="6000", cargo_id=cargo_id, quantity_tonnes="50000"
+    )
+    assert cv_full["energy_mmbtu"] == "1190495.0872", cv_full
 
     title = etrm_coal_transfer_title(cargo_id=cargo_id, incoterms="FOB Newcastle")
     assert title["title_transferred"] is True
@@ -366,26 +382,45 @@ def test_e5_refusal_missing_field_blocked_not_crash(etrm_flags_on):
 
 
 def test_e5_refusal_tolerance_not_enforced_finding(etrm_flags_on):
-    """FINDING: discharged-qty tolerance refusal does NOT exist today.
+    """FLIPPED (solids #4): discharged-vs-loaded tolerance refusal is real.
 
-    Loading 50000t and finalising 30000t (40% short) still returns
-    ``quantity_final`` — ``CoalService`` is stateless and performs no
-    tolerance check; ``etrm.cargo.apply_tolerance`` is a capability
-    scaffold. The honest outcome is asserted so wiring a real tolerance
-    gate fails this test loudly (then update the expectation).
+    With loaded quantity + tolerance supplied, finalising 30000t against
+    50000t loaded (0.5% tolerance) is ``blocked_tolerance`` (NOT finalised);
+    without tolerance data the check reports ``not_configured`` and the
+    pass-case status is unchanged. ``etrm.cargo.apply_tolerance`` computes
+    the same check directly.
     """
+    from common_lib.modules.etrm.nodes.coal_nodes import (
+        etrm_coal_finalise_quantity_quality,
+    )
     from common_lib.modules.etrm.nodes.physical_nodes import etrm_cargo_apply_tolerance
 
     steps = _coal_chain_up_to_finalise(final_quantity="30000")
+    cargo_id = steps["cargo"]["cargo_id"]
+    # Stateless pass-case: no loaded/tolerance supplied -> unchanged status.
     assert steps["finalised"]["status"] == "quantity_final", steps["finalised"]
     assert steps["finalised"]["final_quantity"] == "30000"
+
+    blocked = etrm_coal_finalise_quantity_quality(
+        cargo_id=cargo_id,
+        final_quantity="30000",
+        quality_cert={"loaded_quantity": "50000", "tolerance": "0.005"},
+    )
+    assert blocked["status"] == "blocked_tolerance", blocked
+    assert blocked["tolerance_check"]["blocked"] is True
+
+    inside = etrm_coal_finalise_quantity_quality(
+        cargo_id=cargo_id,
+        final_quantity="49800",
+        quality_cert={"loaded_quantity": "50000", "tolerance": "0.005"},
+    )
+    assert inside["status"] == "quantity_final", inside
 
     tol = etrm_cargo_apply_tolerance(
         payload={"loaded": "50000", "discharged": "30000", "tolerance": "0.005"}
     )
-    assert tol["capability"] == "etrm.cargo.apply_tolerance", tol
-    assert tol["status"] == "configurable"
-    assert tol["not_invented"] is True
+    assert tol["blocked"] is True and tol["status"] == "outside_tolerance", tol
+    assert tol["allowed_difference"] == "250.000"
 
 
 # ── FLOW mode (direct subflows; fake observability backend, E1 pattern) ─────
