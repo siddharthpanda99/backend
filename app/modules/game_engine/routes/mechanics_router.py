@@ -103,6 +103,11 @@ simulation on the existing ``combat`` segment over
 ``CombatMechanicsService`` (``melee-sequence-simulation``,
 EXP-P2-52) — the same ``/<segment>/<method-kebab>`` loop convention
 as-read.
+L2-ROUTES-14 adds 4 rows (251 -> 255 routes): the assets acceptance
+rows on the new ``assets`` segment over ``AssetsMechanicsService``
+(``evaluate-acceptance`` / ``evaluate-fixture-harness`` /
+``validate-manifest`` / ``preset-catalogue``, EXP-P2-56) — 4 methods,
+no other service_api methods for this slice lack routes.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -245,6 +250,14 @@ timestamped press rows through the pure simulation, returning the
 executed-step timeline/dropped presses fresh, EXP-P2-52), so
 ``combat`` is deliberately *not* in ``_STATEFUL_SEGMENTS``
 (unchanged from its L2-ROUTES-03/05 verdicts).
+``assets`` likewise stays per-request after L2-ROUTES-14 (verified
+as-read in ``mechanics/assets/service_api.py``:
+``AssetsMechanicsService`` defines no ``__init__`` and no method
+assigns instance state — the only ``self`` use is the static ``_run``
+logging helper; acceptance evaluation is pure over the caller's
+manifest dict(s), deep-copied per call and never mutated, with gate
+failures returned as quarantine data, EXP-P2-56), so ``assets`` is
+deliberately *not* in ``_STATEFUL_SEGMENTS``.
 The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -309,6 +322,12 @@ edits — out of scope for this router):
   ``strategy_id``/``route_observer_ids``, magic ``range_m``,
   creatures ``safety_delta``, softbody ``plane``). Every request-model
   field, conversely, is accepted by its service method (audited).
+- ``assets.ValidateManifestRequest`` (L2-ROUTES-14) shares its class
+  name with ``mods.ValidateManifestRequest``, already imported for the
+  ``mods`` segment; the assets model is imported aliased as
+  ``AssetsValidateManifestRequest`` so the existing mods row keeps its
+  binding. The field sets coincide (``manifest`` / ``tenant_id``) but
+  the services differ.
 """
 
 from __future__ import annotations
@@ -337,6 +356,13 @@ from common_lib.modules.game_engine.mechanics.animation.service_api import (
     EvaluateGraphRequest,
     IkSolveRequest,
     StridePhaseRequest,
+)
+from common_lib.modules.game_engine.mechanics.assets.service_api import (
+    AssetsMechanicsService,
+    EvaluateAcceptanceRequest,
+    FixtureHarnessRequest,
+    PresetCatalogueRequest,
+    ValidateManifestRequest as AssetsValidateManifestRequest,
 )
 from common_lib.modules.game_engine.mechanics.camera.service_api import (
     BoomCollideRequest,
@@ -1417,6 +1443,33 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         AccusationScoreRequest,
     ),
     ("detective", "case_report", DetectiveMechanicsService, CaseReportRequest),
+    # assets acceptance (L2-ROUTES-14 / EXP-P2-56; new segment — no
+    # collision with the existing segments (audited: no "/assets/"
+    # rows pre-slice); stateless — AssetsMechanicsService has no
+    # __init__ / instance state, acceptance evaluation is pure over
+    # the caller's manifest dict(s) deep-copied per call, gate
+    # failures are quarantine data, assets NOT in _STATEFUL_SEGMENTS.
+    # ValidateManifestRequest aliased (mods name collision), see the
+    # module docstring)
+    (
+        "assets",
+        "evaluate_acceptance",
+        AssetsMechanicsService,
+        EvaluateAcceptanceRequest,
+    ),
+    (
+        "assets",
+        "evaluate_fixture_harness",
+        AssetsMechanicsService,
+        FixtureHarnessRequest,
+    ),
+    (
+        "assets",
+        "validate_manifest",
+        AssetsMechanicsService,
+        AssetsValidateManifestRequest,
+    ),
+    ("assets", "preset_catalogue", AssetsMechanicsService, PresetCatalogueRequest),
 )
 
 
@@ -1465,6 +1518,10 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # ``combat`` melee-sequence row (L2-ROUTES-13) is likewise absent —
 # no ``__init__``, no instance mutation beyond the static ``_run``
 # helper; the combo and press rows are resolved fresh per call.
+# ``assets`` acceptance rows (L2-ROUTES-14) are likewise absent —
+# no ``__init__``, no instance mutation beyond the static ``_run``
+# helper; manifest dict(s) are threaded by the caller and deep-copied
+# per call, evaluation is pure over them.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}

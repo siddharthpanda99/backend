@@ -117,9 +117,16 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # combat is NOT stateful (no __init__ / no instance-state
     # assignment; the combo is resolved fresh per call and the
     # caller's press rows run through the pure simulation).
+    # + 4 L2-ROUTES-14 rows on the new assets segment over
+    # AssetsMechanicsService (EXP-P2-56): evaluate-acceptance /
+    # evaluate-fixture-harness / validate-manifest / preset-catalogue;
+    # assets is NOT stateful (no __init__ / no instance-state
+    # assignment; evaluation is pure over the caller's manifest
+    # dict(s), deep-copied per call, gate failures are quarantine
+    # data).
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 251
-    assert len(router.routes) == 251
+    assert len(post_routes) == 255
+    assert len(router.routes) == 255
 
 
 def test_rpg_compute_stats_200_shape(client):
