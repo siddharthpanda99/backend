@@ -53,6 +53,18 @@ adds the 15 fighting rows on the existing ``combat`` segment
 ``input-buffer-flush``, 204 -> 219 routes) exposing the
 L2-EXPOSE-04 fighting surface (brutality predicate + finisher gore
 gates, Fatal Blow meter, extended tag tracker, decoder input buffer).
+L2-ROUTES-04 adds 7 rows (219 -> 226 routes): ``vendor-price-breakdown``
+on the existing ``economy`` segment over ``EconomyMechanicsService``
+(EXP-SOC-04 / EXP-P2-11; no ``service_api`` request model exists for
+this method, so a route-local model mirrors its signature verbatim —
+see Signature deviations), ``pack-versions`` on the existing
+``cosmetics`` segment over ``CosmeticsMechanicsService`` (EXP-COSM-06 /
+EXP-P2-13), the 4 lore rows on the existing ``quests`` segment
+(``seed-lore-codex`` / ``apply-lore-discovery`` / ``lore-codex-view`` /
+``surface-rumour``, EXP-QUEST-05 / EXP-P2-12) and ``scale-build`` on
+the existing ``equipment`` segment over ``WeaponCustomizationService``
+(EXP-EQUIP-08 / EXP-P2-17) — 7 methods, no other service_api methods
+for these slices lack routes.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -111,8 +123,23 @@ instance state — the only ``self`` use is the static ``_run`` logging
 helper; the Fatal Blow ``meter_state``, extended tag ``tag_state`` and
 input ``buffer`` threaded dicts are rebuilt fresh per call from the
 caller's dict and returned fresh from every op, L2-EXPOSE-04), so
-``combat`` is deliberately *not* in ``_STATEFUL_SEGMENTS``. The
-data-driven table supports both lifetimes via
+``combat`` is deliberately *not* in ``_STATEFUL_SEGMENTS``.
+``cosmetics`` / ``quests`` / ``equipment`` likewise stay per-request
+after L2-ROUTES-04 (verified as-read in their ``service_api.py``
+files: ``CosmeticsMechanicsService`` and ``QuestsMechanicsService``
+define no ``__init__`` and no method assigns instance state — the
+only ``self`` use is the static ``_run`` logging helper; the lore
+codex ``entries`` lists (and ``rumours`` lists) are plain dicts
+threaded by the caller between POSTs, EXP-P2-12; and
+``WeaponCustomizationService`` likewise defines no ``__init__`` and
+no method assigns instance state — ``scale_build`` resolves purely
+from its args over module-level catalogue data, EXP-P2-17), so none
+of those three segments is in ``_STATEFUL_SEGMENTS``. ``economy``
+needs no new decision for its ``vendor-price-breakdown`` row: the
+segment is already stateful for the ledger rows (see above) and
+sharing that singleton is harmless for this row — the breakdown
+method is pure dict-in/dict-out and assigns no instance state.
+The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
 Registration is data-driven: ``_ROUTE_TABLE`` rows are
@@ -154,6 +181,13 @@ edits — out of scope for this router):
 - ``clothwear`` / ``softbody`` / ``sandbox`` services live under
   ``mechanics/physics/<name>/service_api.py`` but keep the bare module
   name as their route segment.
+- ``economy.vendor_price_breakdown`` (L2-ROUTES-04): the
+  ``service_api`` layer defines no request model for this method
+  (``VendorQuoteRequest`` cannot be reused — its ``unit_price`` field
+  is not accepted by ``vendor_price_breakdown`` and the generated
+  handler passes ``request.model_dump()`` wholesale), so a
+  route-local model (``_VendorPriceBreakdownRequest``) mirrors the
+  method signature verbatim.
 - ``equipment`` (INT-3e): ``list_catalogue`` is tenant-only with no
   service request model, so a route-local empty-body model
   (``_ListEquipmentCatalogueRequest``) binds it — the loot pattern.
@@ -246,6 +280,7 @@ from common_lib.modules.game_engine.mechanics.cosmetics.service_api import (
     CollectionStatusRequest,
     CosmeticsMechanicsService,
     PackPriceRequest,
+    PackVersionsRequest,
     ResolveSkinRequest,
     ValidateDecorationRequest,
 )
@@ -308,6 +343,7 @@ from common_lib.modules.game_engine.mechanics.epidemic.service_api import (
 )
 from common_lib.modules.game_engine.mechanics.equipment.service_api import (
     ResolveWeaponBuildRequest,
+    ScaleWeaponBuildRequest,
     ValidateWeaponBuildRequest,
     WeaponCustomizationService,
 )
@@ -393,11 +429,15 @@ from common_lib.modules.game_engine.mechanics.physics.softbody.service_api impor
     SoftbodyMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.quests.service_api import (
+    ApplyLoreDiscoveryRequest,
     EvaluateDialogueRequest,
     GenerateQuestRequest,
+    LoreCodexViewRequest,
     PickEncounterRequest,
     QuestsMechanicsService,
     RumourTickRequest,
+    SeedLoreCodexRequest,
+    SurfaceRumourRequest,
 )
 from common_lib.modules.game_engine.mechanics.rpg.service_api import (
     ApplyXpRequest,
@@ -551,6 +591,29 @@ class _ListEquipmentCatalogueRequest(BaseModel):
 
     model_config = ConfigDict(extra="allow")
 
+    tenant_id: str | None = None
+
+
+class _VendorPriceBreakdownRequest(BaseModel):
+    """Route-local model for ``economy.vendor_price_breakdown``.
+
+    The ``service_api`` layer defines no request model for this method
+    (see module docstring, Signature deviations), so this mirrors the
+    method signature verbatim — ``VendorQuoteRequest`` minus its
+    ``unit_price`` field, which the breakdown method does not accept.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    side: str = "buy_from_vendor"
+    good: str = ""
+    qty: float = 1.0
+    price_table: dict[str, Any] | None = None
+    stock: Any = None
+    target_cover: Any = None
+    relation_state: str = "neutral"
+    haggle_mult: float = 1.0
+    condition: float = 1.0
     tenant_id: str | None = None
 
 
@@ -815,6 +878,18 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         EvaluateDialogueRequest,
     ),
     ("quests", "rumour_tick", QuestsMechanicsService, RumourTickRequest),
+    # quests lore codex + rumour surfacing (L2-ROUTES-04 / EXP-P2-12;
+    # stateless — codex entries / rumours lists dict-threaded by the
+    # caller, quests NOT in _STATEFUL_SEGMENTS)
+    ("quests", "seed_lore_codex", QuestsMechanicsService, SeedLoreCodexRequest),
+    (
+        "quests",
+        "apply_lore_discovery",
+        QuestsMechanicsService,
+        ApplyLoreDiscoveryRequest,
+    ),
+    ("quests", "lore_codex_view", QuestsMechanicsService, LoreCodexViewRequest),
+    ("quests", "surface_rumour", QuestsMechanicsService, SurfaceRumourRequest),
     # loot
     ("loot", "resolve_drops", LootMechanicsService, ResolveDropsRequest),
     ("loot", "expected_value", LootMechanicsService, ExpectedValueRequest),
@@ -834,6 +909,16 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("economy", "ledger_replay", EconomyMechanicsService, LedgerReplayRequest),
     ("economy", "ledger_snapshot", EconomyMechanicsService, LedgerSnapshotRequest),
     ("economy", "ledger_verify", EconomyMechanicsService, LedgerVerifyRequest),
+    # vendor price breakdown (L2-ROUTES-04 / EXP-P2-11; route-local
+    # request model — see _VendorPriceBreakdownRequest; economy is
+    # already STATEFUL via _STATEFUL_SEGMENTS, harmless here — the
+    # breakdown method is pure dict-in/dict-out)
+    (
+        "economy",
+        "vendor_price_breakdown",
+        EconomyMechanicsService,
+        _VendorPriceBreakdownRequest,
+    ),
     # cosmetics
     ("cosmetics", "catalogue_list", CosmeticsMechanicsService, CatalogueListRequest),
     ("cosmetics", "resolve_skin", CosmeticsMechanicsService, ResolveSkinRequest),
@@ -850,6 +935,9 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         CosmeticsMechanicsService,
         CollectionStatusRequest,
     ),
+    # pack versions (L2-ROUTES-04 / EXP-P2-13; stateless — packs list
+    # threaded by the caller, cosmetics NOT in _STATEFUL_SEGMENTS)
+    ("cosmetics", "pack_versions", CosmeticsMechanicsService, PackVersionsRequest),
     # vfx
     ("vfx", "emitter_step", VfxMechanicsService, EmitterStepRequest),
     ("vfx", "blast_calc", VfxMechanicsService, BlastCalcRequest),
@@ -993,6 +1081,10 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         WeaponCustomizationService,
         ResolveWeaponBuildRequest,
     ),
+    # attribute scaling (L2-ROUTES-04 / EXP-P2-17; stateless —
+    # WeaponCustomizationService has no __init__ / instance state,
+    # equipment NOT in _STATEFUL_SEGMENTS)
+    ("equipment", "scale_build", WeaponCustomizationService, ScaleWeaponBuildRequest),
     # character (INT-3g, stateless facade over CharacterCustomizationService)
     (
         "character",
@@ -1070,6 +1162,13 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # ``__init__``, no instance mutation beyond the static ``_run`` helper;
 # meter_state / tag_state / buffer dicts are threaded by the caller
 # and rebuilt per call.
+# ``cosmetics`` / ``quests`` / ``equipment`` (L2-ROUTES-04) are
+# likewise deliberately absent — no ``__init__``, no instance mutation
+# (cosmetics/quests beyond the static ``_run`` helper); packs /
+# codex-entries / rumours lists are threaded by the caller, and
+# ``scale_build`` is pure over module-level catalogue data.
+# ``economy`` is already present (ledger rows); its pure
+# ``vendor_price_breakdown`` row simply shares that singleton.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}

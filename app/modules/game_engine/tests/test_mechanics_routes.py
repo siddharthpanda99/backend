@@ -72,9 +72,17 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # tag-assist-cooldown-remaining / input-buffer-push /
     # input-buffer-drain / input-buffer-flush; combat is NOT stateful —
     # meter_state / tag_state / buffer dicts are threaded by the caller.
+    # + 7 L2-ROUTES-04 rows: economy vendor-price-breakdown (EXP-P2-11,
+    # route-local request model — no service_api model exists; economy
+    # already stateful for ledger rows, harmless for this pure row) /
+    # cosmetics pack-versions (EXP-P2-13) / quests seed-lore-codex +
+    # apply-lore-discovery + lore-codex-view + surface-rumour
+    # (EXP-P2-12; codex entries / rumours dict-threaded by the caller) /
+    # equipment scale-build (EXP-P2-17); cosmetics / quests / equipment
+    # are NOT stateful (no __init__ / no instance-state assignment).
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 219
-    assert len(router.routes) == 219
+    assert len(post_routes) == 226
+    assert len(router.routes) == 226
 
 
 def test_rpg_compute_stats_200_shape(client):
