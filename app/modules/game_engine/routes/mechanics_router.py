@@ -73,7 +73,11 @@ loadout rows on the existing ``character`` segment over
 EXP-CHAR-07 / EXP-P2-19) and the 2 rows on the new ``llm-dialogue``
 segment over ``LlmDialogueMechanicsService`` (``assemble-context`` /
 ``generate-template-line``, EXP-P2-25) — 7 methods, no other
-service_api methods for these slices lack routes.
+service_api methods for these slices lack routes. L2-ROUTES-06 adds
+4 rows (233 -> 237 routes) on the new ``detective`` segment over
+``DetectiveMechanicsService`` (``collect-clue`` / ``deduction-report``
+/ ``accusation-score`` / ``case-report``, L2-EXPOSE-05 / EXP-P2-23) —
+4 methods, no other service_api methods for this slice lack routes.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -159,7 +163,15 @@ and return ``resulting_state`` for the caller to thread, EXP-P2-19;
 assigns instance state — only the static ``_run`` logging helper
 uses ``self`` — with the assembled packet dict threaded by the
 caller into ``generate_template_line``, EXP-P2-25), so none of those
-segments is in ``_STATEFUL_SEGMENTS``. ``economy``
+segments is in ``_STATEFUL_SEGMENTS``. ``detective`` likewise stays
+per-request after L2-ROUTES-06 (verified as-read in
+``mechanics/detective/service_api.py``: ``DetectiveMechanicsService``
+defines no ``__init__`` and no method assigns instance state — the
+only ``self`` use is the static ``_run`` logging helper; case /
+clue / link / solution dicts are deep-copied and rebuilt per call and
+the resulting case dict is threaded by the caller between POSTs,
+L2-EXPOSE-05), so ``detective`` is deliberately *not* in
+``_STATEFUL_SEGMENTS``. ``economy``
 needs no new decision for its ``vendor-price-breakdown`` row: the
 segment is already stateful for the ledger rows (see above) and
 sharing that singleton is harmless for this row — the breakdown
@@ -341,6 +353,13 @@ from common_lib.modules.game_engine.mechanics.destruction.service_api import (
     CollapseOrderRequest,
     DestructionMechanicsService,
     ValidateDeltaLogRequest,
+)
+from common_lib.modules.game_engine.mechanics.detective.service_api import (
+    AccusationScoreRequest,
+    CaseReportRequest,
+    CollectClueRequest,
+    DeductionReportRequest,
+    DetectiveMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.dishonored.service_api import (
     ApplyAttributionRequest,
@@ -1230,6 +1249,26 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         LlmDialogueMechanicsService,
         GenerateTemplateLineRequest,
     ),
+    # detective (L2-ROUTES-06 / L2-EXPOSE-05; new segment — no
+    # collision with the existing segments; stateless —
+    # DetectiveMechanicsService has no __init__ / instance state,
+    # case/clue/link/solution dicts are deep-copied per call and the
+    # resulting case dict is threaded by the caller; NOT in
+    # _STATEFUL_SEGMENTS)
+    ("detective", "collect_clue", DetectiveMechanicsService, CollectClueRequest),
+    (
+        "detective",
+        "deduction_report",
+        DetectiveMechanicsService,
+        DeductionReportRequest,
+    ),
+    (
+        "detective",
+        "accusation_score",
+        DetectiveMechanicsService,
+        AccusationScoreRequest,
+    ),
+    ("detective", "case_report", DetectiveMechanicsService, CaseReportRequest),
 )
 
 
@@ -1260,6 +1299,9 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # wardrobe and packet dicts are threaded by the caller.
 # ``economy`` is already present (ledger rows); its pure
 # ``vendor_price_breakdown`` row simply shares that singleton.
+# ``detective`` (L2-ROUTES-06) is likewise deliberately absent — no
+# ``__init__``, no instance mutation beyond the static ``_run``
+# helper; case/clue/link/solution dicts are threaded by the caller.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}

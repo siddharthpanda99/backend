@@ -89,9 +89,14 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # assemble-context + generate-template-line (EXP-P2-25; new kebab
     # segment, stateless — no __init__, packet dict threaded by the
     # caller); none of combat / character / llm-dialogue is stateful.
+    # + 4 L2-ROUTES-06 rows on the new detective segment over
+    # L2-EXPOSE-05: collect-clue / deduction-report / accusation-score /
+    # case-report; detective is NOT stateful (no __init__ / no
+    # instance-state assignment; case/clue/link/solution dicts are
+    # threaded by the caller).
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 233
-    assert len(router.routes) == 233
+    assert len(post_routes) == 237
+    assert len(router.routes) == 237
 
 
 def test_rpg_compute_stats_200_shape(client):
