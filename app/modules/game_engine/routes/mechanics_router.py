@@ -78,6 +78,13 @@ service_api methods for these slices lack routes. L2-ROUTES-06 adds
 ``DetectiveMechanicsService`` (``collect-clue`` / ``deduction-report``
 / ``accusation-score`` / ``case-report``, L2-EXPOSE-05 / EXP-P2-23) —
 4 methods, no other service_api methods for this slice lack routes.
+L2-ROUTES-07 adds 5 rows (237 -> 242 routes): ``apply-shaming`` on the
+existing ``nemesis`` segment over ``NemesisMechanicsService``
+(EXP-P2-32) and the 4 ratings/tickets rows on the existing
+``multiplayer`` segment over ``MultiplayerMechanicsService``
+(``new-rating-record`` / ``apply-rating-result`` / ``make-ticket`` /
+``form-matches``, EXP-P2-30) — 5 methods, no other service_api methods
+for these slices lack routes.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -171,7 +178,18 @@ only ``self`` use is the static ``_run`` logging helper; case /
 clue / link / solution dicts are deep-copied and rebuilt per call and
 the resulting case dict is threaded by the caller between POSTs,
 L2-EXPOSE-05), so ``detective`` is deliberately *not* in
-``_STATEFUL_SEGMENTS``. ``economy``
+``_STATEFUL_SEGMENTS``. ``nemesis`` likewise stays per-request for its
+``apply-shaming`` row after L2-ROUTES-07 (verified as-read in
+``nemesis/service_api.py``: ``apply_shaming`` parses the caller's
+nemesis dict fresh (deep copy) and returns the updated nemesis dict to
+thread — the L2-ROUTES-01 pattern, no new instance state), and
+``multiplayer`` likewise stays per-request for its 4 ratings/tickets
+rows (verified as-read in ``multiplayer/service_api.py``:
+``MultiplayerMechanicsService`` defines no ``__init__`` and no method
+assigns instance state — the only ``self`` use is the static ``_run``
+logging helper; rating records and tickets are plain dicts threaded
+by the caller between POSTs, EXP-P2-30), so neither segment joins
+``_STATEFUL_SEGMENTS`` for these rows. ``economy``
 needs no new decision for its ``vendor-price-breakdown`` row: the
 segment is already stateful for the ledger rows (see above) and
 sharing that singleton is harmless for this row — the breakdown
@@ -443,15 +461,20 @@ from common_lib.modules.game_engine.mechanics.mods.service_api import (
     ValidateManifestRequest,
 )
 from common_lib.modules.game_engine.mechanics.multiplayer.service_api import (
+    ApplyRatingResultRequest,
     ArbitrateRequest,
+    FormMatchesRequest,
     MakeEnvelopeRequest,
+    MakeTicketRequest,
     MultiplayerMechanicsService,
+    NewRatingRecordRequest,
     TransferClaimRequest,
     ValidateEnvelopeRequest,
 )
 from common_lib.modules.game_engine.mechanics.nemesis.service_api import (
     AdaptationSummaryRequest,
     ApplyMemoryEventRequest,
+    ApplyShamingRequest,
     BrandDominanceRequest,
     GenerateNemesisRequest,
     NemesisMechanicsService,
@@ -931,6 +954,10 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         ResolveFortressAssaultRequest,
     ),
     ("nemesis", "select_bark", NemesisMechanicsService, SelectBarkRequest),
+    # shaming (L2-ROUTES-07 / EXP-P2-32; stateless — nemesis dict parsed
+    # fresh per call and the updated dict threaded by the caller,
+    # nemesis NOT in _STATEFUL_SEGMENTS)
+    ("nemesis", "apply_shaming", NemesisMechanicsService, ApplyShamingRequest),
     # quests
     ("quests", "pick_encounter", QuestsMechanicsService, PickEncounterRequest),
     ("quests", "generate_quest", QuestsMechanicsService, GenerateQuestRequest),
@@ -1227,6 +1254,23 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         MultiplayerMechanicsService,
         TransferClaimRequest,
     ),
+    # ratings/tickets (L2-ROUTES-07 / EXP-P2-30; stateless — rating
+    # records / tickets are plain dicts threaded by the caller,
+    # multiplayer NOT in _STATEFUL_SEGMENTS)
+    (
+        "multiplayer",
+        "new_rating_record",
+        MultiplayerMechanicsService,
+        NewRatingRecordRequest,
+    ),
+    (
+        "multiplayer",
+        "apply_rating_result",
+        MultiplayerMechanicsService,
+        ApplyRatingResultRequest,
+    ),
+    ("multiplayer", "make_ticket", MultiplayerMechanicsService, MakeTicketRequest),
+    ("multiplayer", "form_matches", MultiplayerMechanicsService, FormMatchesRequest),
     # vehicles (INT-3h, STATEFUL — module-level singleton, see docstring;
     # customization stays on customization_router, not duplicated here)
     ("vehicles", "create_vehicle", VehiclesMechanicsService, CreateVehicleRequest),
@@ -1302,6 +1346,11 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # ``detective`` (L2-ROUTES-06) is likewise deliberately absent — no
 # ``__init__``, no instance mutation beyond the static ``_run``
 # helper; case/clue/link/solution dicts are threaded by the caller.
+# ``nemesis`` ``apply_shaming`` and ``multiplayer`` ratings/tickets
+# (L2-ROUTES-07) are likewise deliberately absent — no ``__init__`` /
+# no instance mutation (multiplayer beyond the static ``_run``
+# helper); nemesis / rating-record / ticket dicts are threaded by
+# the caller.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}

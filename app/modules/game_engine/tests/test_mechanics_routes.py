@@ -94,9 +94,16 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # case-report; detective is NOT stateful (no __init__ / no
     # instance-state assignment; case/clue/link/solution dicts are
     # threaded by the caller).
+    # + 5 L2-ROUTES-07 rows: nemesis apply-shaming (EXP-P2-32;
+    # stateless — nemesis dict parsed fresh per call, updated dict
+    # threaded by the caller) / multiplayer new-rating-record +
+    # apply-rating-result + make-ticket + form-matches (EXP-P2-30;
+    # stateless — no __init__ / no instance-state assignment, rating
+    # records / tickets dict-threaded by the caller); neither nemesis
+    # nor multiplayer is stateful for these rows.
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 237
-    assert len(router.routes) == 237
+    assert len(post_routes) == 242
+    assert len(router.routes) == 242
 
 
 def test_rpg_compute_stats_200_shape(client):
