@@ -25,24 +25,27 @@ E1/E4-style (batch-1 pattern — no live dev-DB writes, no live LLM). No
 catalogue node name was substituted: every catalogued name exists verbatim.
 What differs per chain (each YAML description states its own steps' status):
 
-* order (16): ``etrm.order.create`` is REAL (pure ``order.create_order``).
-  submit/record_ack/record_execution/reconcile_submitted_vs_accepted
-  EXIST but their service wiring is BROKEN — ``EtrmService.order_transition``
-  (service.py:231) and ``order_reconcile`` (service.py:234) take a parameter
-  named ``order`` that shadows the imported ``order`` module, so every call
-  raises AttributeError and ``_call`` returns an ``etrm_internal_error``
-  envelope. The real pure state machine in ``order.py`` works (asserted
-  directly below); the defect is in the service layer only. This test
-  asserts the broken envelopes honestly instead of hiding them.
-* gas (17), power (18), compliance (25), inventory/storage (26): every
-  wrapper is a ``capability()`` scaffold echoing its inputs
+* order (16): FIXED 2026-12-15 — ``EtrmService.order_transition`` /
+  ``order_reconcile`` took a parameter named ``order`` that shadowed the
+  imported ``order`` module (AttributeError -> etrm_internal_error on every
+  submit/ack/execute/reconcile). The service parameters are renamed to
+  ``order_payload`` (public @node signatures/schemas unchanged) and the
+  chain now executes real pure ``order.py`` transitions
+  (new -> submitted -> acknowledged -> filled) plus reconciliation.
+* compliance (25): WIRED 2026-12-15 — determine_applicability / map_schema /
+  validate_payload / freeze_snapshot / generate_report / submit now call
+  the real pure functions in ``compliance.py`` from compliance_nodes
+  (typed ``etrm_missing_data`` envelopes on missing required fields).
+* gas (17), power (18), inventory/storage (26): every wrapper is still a
+  ``capability()`` scaffold echoing its inputs
   (``{capability, status: configurable}``). No real pure gas/power/
-  inventory/storage functions exist unwired; compliance.py DOES contain
-  real pure functions (determine_applicability ... submit) unwired behind
-  the compliance scaffolds (batch-1 credit_pfe precedent).
-* compliance generate step: ``etrm.compliance.generate_report`` does not
-  call ReportEngine (capability echo), so ``etrm.report.run``
-  (compliance_status) is appended as the real report wiring — the
+  inventory/storage functions exist to wire (no inventory.py/storage.py
+  module, no calculate_balance/calculate_soc pure fn, no movement ledger
+  table) — scaffolds intentionally left in place.
+* compliance generate step: ``etrm.compliance.generate_report`` wraps the
+  real pure ``compliance.generate_report`` (which freezes a snapshot); it
+  still does not call ReportEngine, so ``etrm.report.run``
+  (compliance_status) remains appended as the real report wiring — the
   substitution is documented in the YAML and exercised here.
 * storage (26): ``etrm.storage.calculate_soc`` / ``etrm.storage.valuation``
   take SCALAR properties (not a payload object) — the YAML wires them with
@@ -461,10 +464,10 @@ def _assert_scaffold_echo(
 
 
 def test_flow_order_work_end_to_end(seeded_engine, monkeypatch):
-    """Order work executes: create is real; submit/ack/execution/reconcile
-    return etrm_internal_error envelopes (BROKEN service wiring — the
-    ``order`` parameter shadows the ``order`` module in service.py:231/234).
-    The pure order.py state machine underneath is asserted directly."""
+    """Order work executes REAL transitions end-to-end (FIXED 2026-12-15:
+    the service ``order`` parameter shadowed the imported ``order`` module;
+    renamed to ``order_payload``). Each step carries its own caller-threaded
+    snapshot; the pure order.py state machine is also asserted directly."""
     from common_lib.modules.etrm.order import (
         create_order as pure_create_order,
     )
@@ -535,18 +538,25 @@ def test_flow_order_work_end_to_end(seeded_engine, monkeypatch):
     assert created["accepted_quantity"] is None
     assert created["executed_quantity"] == "0" and created["rejected_quantity"] == "0"
 
-    for tool in (
-        "etrm.order.submit",
-        "etrm.order.record_ack",
-        "etrm.order.record_execution",
-    ):
-        env = outputs[tool]
-        assert env["error"] == "etrm_internal_error", (tool, env)
-        assert "order_transition" in env["message"], (tool, env)
+    submitted = outputs["etrm.order.submit"]
+    assert "error" not in submitted, submitted
+    assert submitted["order"]["order_state"] == "submitted", submitted
+    assert submitted["event"]["event_type"] == "order_submit", submitted
+
+    acked = outputs["etrm.order.record_ack"]
+    assert "error" not in acked, acked
+    assert acked["order"]["order_state"] == "acknowledged", acked
+    assert acked["order"]["accepted_quantity"] == "100", acked
+
+    executed = outputs["etrm.order.record_execution"]
+    assert "error" not in executed, executed
+    assert executed["order"]["order_state"] == "filled", executed
+    assert executed["order"]["executed_quantity"] == "100", executed
 
     rec = outputs["etrm.order.reconcile_submitted_vs_accepted"]
-    assert rec["error"] == "etrm_internal_error", rec
-    assert "reconcile_submitted_vs_accepted" in rec["message"], rec
+    assert "error" not in rec, rec
+    assert rec["submitted_quantity"] == "100" and rec["accepted_quantity"] == "100", rec
+    assert rec["reconciled"] is True and rec["unreconciled_difference"] == "0", rec
 
 
 def test_flow_gas_nomination_end_to_end(seeded_engine, monkeypatch):
@@ -655,9 +665,9 @@ def test_flow_power_bidding_end_to_end(seeded_engine, monkeypatch):
 
 
 def test_flow_compliance_filing_end_to_end(seeded_engine, monkeypatch):
-    """Compliance filing executes: six capability-scaffold echoes (real pure
-    compliance.py functions unwired behind them) plus a completed
-    compliance_status report run as the real generate/status wiring."""
+    """Compliance filing executes REAL pure compliance.py behavior for all
+    six steps (WIRED 2026-12-15) plus a completed compliance_status report
+    run as the real generate/status wiring."""
     result = _run_flow(
         monkeypatch,
         "etrm_daytoday_compliance_filing",
@@ -700,15 +710,49 @@ def test_flow_compliance_filing_end_to_end(seeded_engine, monkeypatch):
     )
     outputs = _assert_completed(result)
 
-    for tool in _EXPECTED_CHAINS["etrm_daytoday_compliance_filing"][:-1]:
-        _assert_scaffold_echo(outputs, tool)
-
-    applicability = outputs["etrm.compliance.determine_applicability"]["payload"]
+    applicability = outputs["etrm.compliance.determine_applicability"]
+    assert "error" not in applicability, applicability
+    assert applicability["applicable"] is None, applicability
+    assert applicability["status"] == "configurable", applicability
     assert applicability["regime"] == "REMIT" and applicability["jurisdiction"] == "EU"
-    freeze = outputs["etrm.compliance.freeze_snapshot"]["payload"]
-    assert freeze["report_payload"]["transaction_id"] == "t1"
-    submit = outputs["etrm.compliance.submit"]["payload"]
-    assert submit["report"]["report_id"] == "regrep_dt2"
+    assert applicability["effective_date"] == "2026-12-15", applicability
+    assert (
+        applicability["rules_consulted"] == []
+        and applicability["not_legal_advice"] is True
+    )
+
+    mapped = outputs["etrm.compliance.map_schema"]
+    assert "error" not in mapped, mapped
+    assert mapped["mapped_payload"] == {"transaction_id": "t1"}, mapped
+    assert mapped["schema_version"] == "v3" and mapped["regime"] == "REMIT", mapped
+    assert mapped["not_hard_coded"] is True, mapped
+
+    validated = outputs["etrm.compliance.validate_payload"]
+    assert "error" not in validated, validated
+    assert validated["valid"] is True and validated["findings"] == [], validated
+
+    freeze = outputs["etrm.compliance.freeze_snapshot"]
+    assert "error" not in freeze, freeze
+    assert freeze["payload"] == {"transaction_id": "t1"}, freeze
+    assert freeze["immutable"] is True and freeze["frozen_at"] == "2026-12-15", freeze
+    assert freeze["schema_version"] == "v3" and len(freeze["payload_hash"]) == 64, (
+        freeze
+    )
+
+    generated = outputs["etrm.compliance.generate_report"]
+    assert "error" not in generated, generated
+    assert generated["report_state"] == "prepared" and generated["regime"] == "REMIT", (
+        generated
+    )
+    assert generated["frozen_snapshot"]["payload"] == {"transaction_id": "t1"}, (
+        generated
+    )
+
+    submit = outputs["etrm.compliance.submit"]
+    assert "error" not in submit, submit
+    assert submit["report"]["report_id"] == "regrep_dt2", submit
+    assert submit["report"]["report_state"] == "submitted", submit
+    assert submit["event"]["event_type"] == "regulatory_submitted", submit
 
     report = outputs["etrm.report.run"]
     assert report["report_id"] == "compliance_status", report
@@ -779,3 +823,51 @@ def test_flow_storage_inventory_end_to_end(seeded_engine, monkeypatch):
     assert report["report_id"] == "storage_inventory", report
     assert report["status"] == "completed" and report["run_id"], report
     assert report["row_count"] == 0 and report["data"] == [], report
+
+
+def test_compliance_nodes_real_behavior_and_typed_errors(etrm_flags_on):
+    """Direct @node calls: wired compliance nodes run the real pure
+    compliance.py functions; missing required fields surface typed
+    etrm_missing_data envelopes (never etrm_internal_error/traceback)."""
+    from common_lib.modules.etrm.nodes.compliance_nodes import (
+        etrm_compliance_determine_applicability as applicability_node,
+    )
+    from common_lib.modules.etrm.nodes.compliance_nodes import (
+        etrm_compliance_freeze_snapshot as freeze_node,
+    )
+    from common_lib.modules.etrm.nodes.compliance_nodes import (
+        etrm_compliance_submit as submit_node,
+    )
+    from common_lib.modules.etrm.nodes.compliance_nodes import (
+        etrm_compliance_validate_payload as validate_node,
+    )
+
+    # validate_payload: missing required field is a finding, not an envelope.
+    bad = validate_node({"report_payload": {}, "required_fields": ["transaction_id"]})
+    assert bad["valid"] is False, bad
+    assert bad["findings"] == [
+        {
+            "field": "transaction_id",
+            "severity": "error",
+            "message": "missing transaction_id",
+        }
+    ], bad
+
+    # freeze_snapshot: deterministic sha256 over the sorted-keys payload blob.
+    import hashlib
+    import json
+
+    snap = freeze_node({"report_payload": {"b": 1, "a": 2}, "schema_version": "v1"})
+    expected = hashlib.sha256(
+        json.dumps({"b": 1, "a": 2}, sort_keys=True, default=str).encode()
+    ).hexdigest()
+    assert snap["payload_hash"] == expected and snap["immutable"] is True, snap
+
+    # Typed envelopes for missing required inputs.
+    missing = applicability_node({"entity": {"id": "e1"}})
+    assert missing["error"] == "etrm_missing_data", missing
+    assert missing["details"]["fields"] == ["product", "regime"], missing
+
+    no_report = submit_node({})
+    assert no_report["error"] == "etrm_missing_data", no_report
+    assert no_report["details"]["fields"] == ["report"], no_report
