@@ -17,6 +17,7 @@ from common_lib.modules.image_processing.sam3.service import (
 )
 
 from app.modules.sam3.runtime.actor import capture_job_actor, owned_job_service
+from app.modules.sam3.runtime.feature_flags import require_sam3_inference_enabled
 from common_lib.modules.core_infrastructure.jobs.artifacts import job_dir
 from common_lib.modules.core_infrastructure.jobs.models import JobRecord
 from common_lib.modules.core_infrastructure.jobs.service import get_job_service
@@ -294,6 +295,7 @@ async def session_action(req: SessionAction, sync: bool = False):
 
     Jobs-backed by default; pass ``sync=true`` to run inline.
     """
+    require_sam3_inference_enabled()
     if sync:
         try:
             svc = get_sam3_service()
@@ -441,6 +443,7 @@ def _normalize_segment_points(
 
 async def _run_segment(req: SegmentImageRequest) -> Dict[str, Any]:
     """Thin delegate: parse -> Sam3SessionService.segment_image -> shape."""
+    require_sam3_inference_enabled()
     image_base64 = req.image_base64 or req.image
     if not image_base64:
         raise HTTPException(status_code=400, detail="image_base64 is required")
@@ -537,6 +540,7 @@ async def batch_segment(req: BatchSegmentRequest, sync: bool = False):
 
     Jobs-backed by default; pass ``sync=true`` to run inline.
     """
+    require_sam3_inference_enabled()
     if not req.items:
         raise HTTPException(status_code=400, detail="items must be a non-empty list")
     items = [item.model_dump(exclude_none=True) for item in req.items]

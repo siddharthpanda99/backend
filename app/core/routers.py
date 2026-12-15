@@ -1555,6 +1555,11 @@ def register_routers(
 
         return router
 
+    def _nex_engine_router():
+        from app.modules.nex_engine.routes import router
+
+        return router
+
     def _life_cycle_assessment_router():
         from app.modules.life_cycle_assessment.routes import router
 
@@ -1958,6 +1963,14 @@ def register_routers(
             "tags": ["Scaffolder"],
             "auth": True,
             "module": "scaffolder",
+        },
+        # ── NEX Engine (data packs: inventory / restore-preview / restore) ──
+        {
+            "router": _nex_engine_router,
+            "prefix": "/nex-engine",
+            "tags": ["NEX Engine"],
+            "auth": True,
+            "module": "nex_engine",
         },
         # ── Hooks / Webhooks ───────────────────────────────────────
         {

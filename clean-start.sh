@@ -24,7 +24,9 @@ DOWN_ON_EXIT=0
 set -uo pipefail
 
 # Initialised here so `cleanup`'s `[ -z "$SKIP_CONTAINER" ]` is safe under `set -u`.
-SKIP_CONTAINER=""
+# FU-42: preserve a caller-provided SKIP_CONTAINER=1 (previously clobbered to
+# "", which dead-hatched the documented container-skip escape on MinIO hangs).
+SKIP_CONTAINER="${SKIP_CONTAINER:-}"
 
 FEATURE_CONFIG=""
 SHOW_FEATURE_CONFIG=0

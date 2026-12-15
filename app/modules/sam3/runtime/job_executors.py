@@ -12,6 +12,11 @@ import json
 import logging
 from typing import Any, Callable, Optional
 
+from app.modules.sam3.runtime.feature_flags import (
+    SAM3_DISABLED_DETAIL,
+    sam3_inference_enabled,
+)
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -156,6 +161,8 @@ def session_action_executor(
     report_progress(20.0)
     if check_cancel():
         return _cancelled_result()
+    if not sam3_inference_enabled():
+        return _finish(job_id, {"error": SAM3_DISABLED_DETAIL}, status="error")
 
     from common_lib.modules.image_processing.sam3.service import get_sam3_service
 
@@ -207,6 +214,8 @@ def batch_segmentation_executor(
     report_progress(10.0)
     if check_cancel():
         return _cancelled_result()
+    if not sam3_inference_enabled():
+        return _finish(job_id, {"error": SAM3_DISABLED_DETAIL}, status="error")
 
     items = params.get("items")
     if not isinstance(items, list) or not items:

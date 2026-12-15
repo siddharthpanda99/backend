@@ -950,6 +950,155 @@ def test_fu30a_engine_parsers_preserve_verbatim_and_omit_fabricated_confidence()
     ]
 
 
+def test_fu46_florence_parser_accepts_real_quad_boxes_and_legacy_boxes():
+    """FU-46: REAL _parse_florence_ocr on the FU-43-recorded real
+    Florence-2-base shape (quad_boxes + labels, no scores) and on the
+    legacy boxes shape. Quad -> axis-aligned bbox (min/max); the
+    '</s>' generation artifact is dropped (FU-46 decision); confidence
+    stays absent (never fabricated)."""
+    from common_lib.modules.image_processing.sam3.text_reconstruction import (
+        _parse_florence_ocr,
+    )
+
+    # Verbatim FU-43 real post_process_generation output (640x200 HELLO).
+    regions = _parse_florence_ocr(
+        {
+            "<OCR_WITH_REGION>": {
+                "quad_boxes": [
+                    [
+                        46.39999771118164,
+                        65.70000457763672,
+                        383.03997802734375,
+                        65.70000457763672,
+                        383.03997802734375,
+                        142.5,
+                        46.39999771118164,
+                        142.5,
+                    ]
+                ],
+                "labels": ["</s>HELLO"],
+            }
+        },
+        640,
+        200,
+    )
+    assert len(regions) == 1
+    assert regions[0]["content"] == "HELLO"
+    assert regions[0]["bbox"] == pytest.approx([46.4, 65.7, 383.04, 142.5], abs=0.01)
+    assert "confidence" not in regions[0]
+
+    # Legacy/fake boxes shape still works, order preserved.
+    legacy = _parse_florence_ocr(
+        {"labels": ["A", "B"], "boxes": [[5, 6, 20, 30], [40, 40, 90, 80]]},
+        120,
+        90,
+    )
+    assert [r["content"] for r in legacy] == ["A", "B"]
+    assert legacy[0]["bbox"] == [5.0, 6.0, 20.0, 30.0]
+    assert legacy[1]["bbox"] == [40.0, 40.0, 90.0, 80.0]
+    assert all("confidence" not in r for r in legacy)
+
+
+def test_fu46_load_florence_uses_eager_attn_and_caches(monkeypatch):
+    """FU-46: _load_florence passes attn_implementation='eager' at the
+    transformers boundary (labelled fake — the sam3 suite loads no real
+    models; real load proven in the FU-46 integration run) and a second
+    call returns the cached model without rebuilding (FU-42 semantics)."""
+    import torch
+    import transformers
+
+    import common_lib.modules.image_processing.nodes.vlm.florence2_nodes as fl
+
+    calls = {"model": [], "processor": []}
+
+    class _FakeModel:
+        def to(self, device):
+            return self
+
+        def eval(self):
+            return self
+
+    def _fake_model_from_pretrained(cls, model_id, **kwargs):
+        calls["model"].append((model_id, kwargs))
+        return _FakeModel()
+
+    def _fake_processor_from_pretrained(cls, model_id, **kwargs):
+        calls["processor"].append((model_id, kwargs))
+        return object()
+
+    # Patch the from_pretrained classmethods on the real auto classes
+    # (transformers is a _LazyModule; module-attr patching is unreliable).
+    monkeypatch.setattr(
+        transformers.AutoModelForCausalLM,
+        "from_pretrained",
+        classmethod(_fake_model_from_pretrained),
+    )
+    monkeypatch.setattr(
+        transformers.AutoProcessor,
+        "from_pretrained",
+        classmethod(_fake_processor_from_pretrained),
+    )
+    monkeypatch.setattr(fl, "_florence_model", None)
+    monkeypatch.setattr(fl, "_florence_processor", None)
+    monkeypatch.setattr(fl, "_florence_model_id", None)
+
+    model, processor = fl._load_florence("base", device="cpu")
+    assert calls["model"][0][0] == "microsoft/Florence-2-base"
+    assert calls["model"][0][1]["attn_implementation"] == "eager"
+    assert calls["model"][0][1]["dtype"] is torch.float32  # cpu branch
+
+    model2, processor2 = fl._load_florence("base", device="cpu")
+    assert model2 is model and processor2 is processor
+    assert len(calls["model"]) == 1  # cache hit: no rebuild
+
+
+def test_fu46_run_florence_task_casts_dtype_and_generates_greedy_no_cache(monkeypatch):
+    """FU-46: _run_florence_task casts pixel_values to the model dtype
+    and generates greedy with use_cache=False (FU-43 proven combo;
+    beam+cache hits the remote prepare_inputs_for_generation bug).
+    Boundary fakes labelled; generation kwargs captured."""
+    import torch
+    from PIL import Image
+
+    import common_lib.modules.image_processing.nodes.vlm.florence2_nodes as fl
+
+    captured = {}
+
+    class _FakeProcessor:
+        def __call__(self, text=None, images=None, return_tensors=None):
+            return {
+                "input_ids": torch.zeros((1, 3), dtype=torch.long),
+                "pixel_values": torch.zeros((1, 3, 4, 4), dtype=torch.float32),
+            }
+
+        def batch_decode(self, ids, skip_special_tokens=False):
+            return ["HELLO"]
+
+        def post_process_generation(self, text, task=None, image_size=None):
+            return {task: text}
+
+    class _FakeModel:
+        device = torch.device("cpu")
+
+        def parameters(self):
+            return iter([torch.nn.Parameter(torch.zeros(1, dtype=torch.float16))])
+
+        def generate(self, **kwargs):
+            captured.update(kwargs)
+            return [[1]]
+
+    monkeypatch.setattr(fl, "_florence_model", _FakeModel())
+    monkeypatch.setattr(fl, "_florence_processor", _FakeProcessor())
+    monkeypatch.setattr(fl, "_florence_model_id", "microsoft/Florence-2-base")
+
+    out = fl._run_florence_task(Image.new("RGB", (16, 16)), "<OCR_WITH_REGION>")
+    assert out == {"<OCR_WITH_REGION>": "HELLO"}
+    assert captured["pixel_values"].dtype is torch.float16
+    assert captured["num_beams"] == 1
+    assert captured["do_sample"] is False
+    assert captured["use_cache"] is False
+
+
 def test_fu30a_ocr_unavailable_degrades_with_provenance_note(monkeypatch):
     """Probes forced False (deterministic regardless of env): no text
     layers, per-layer ocr_unavailable note, segmentation untouched."""
@@ -1082,6 +1231,14 @@ def test_fu30a_segment_image_merges_text_layers_and_excludes_text_pixels(monkeyp
         lambda image: [
             {"content": "Hello  World!", "bbox": [20.0, 30.0, 40.0, 45.0]}
         ],  # OCR boundary fake: verbatim double space, NO confidence
+    )
+    # FU-44: the Rule-19 font DB is now populated
+    # (resources/ai_models/fonts), so pin an empty DB here to keep this
+    # FU-30A merge test deterministic — FU-31 estimator tests cover the
+    # empty-DB and supplied-font cases at unit level.
+    monkeypatch.setattr(
+        "common_lib.modules.image_processing.sam3.typography.discover_font_files",
+        lambda font_dir=None: [],
     )
 
     image_b64 = _pil_b64(Image.new("RGB", (120, 90), (200, 30, 30)))
