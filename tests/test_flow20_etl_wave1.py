@@ -667,45 +667,12 @@ class TestChatModeLiveWave1:
         "use_case,chat_query",
         [
             ("iot_fleet", CHAT_QUERIES["iot_fleet"]),
-            pytest.param(
-                "fraud_detection",
-                CHAT_QUERIES["fraud_detection"],
-                marks=pytest.mark.xfail(
-                    reason=(
-                        "measured 2026-12-15: neither multi_source_etl.workflow_run nor "
-                        "run_pipeline in top-50 over flow20-pruned catalog (14 candidates) "
-                        "for 'generate a suspicious activity report from the fraud seed'; "
-                        "also absent from full-DB top-50"
-                    ),
-                    strict=True,
-                ),
-            ),
-            pytest.param(
-                "healthcare_journey",
-                CHAT_QUERIES["healthcare_journey"],
-                marks=pytest.mark.xfail(
-                    reason=(
-                        "measured 2026-12-15: neither multi_source_etl.workflow_run nor "
-                        "run_pipeline in top-50 over flow20-pruned catalog (27 candidates) "
-                        "for 'build the patient health summary journey'; also absent from "
-                        "full-DB top-50"
-                    ),
-                    strict=True,
-                ),
-            ),
-            pytest.param(
-                "social_intelligence",
-                CHAT_QUERIES["social_intelligence"],
-                marks=pytest.mark.xfail(
-                    reason=(
-                        "measured 2026-12-15: neither multi_source_etl.workflow_run nor "
-                        "run_pipeline in top-50 over flow20-pruned catalog (only 2 "
-                        "candidates) for 'analyze social content performance trends'; "
-                        "also absent from full-DB top-50"
-                    ),
-                    strict=True,
-                ),
-            ),
+            # Flipped 2026-12-15: chat-vocabulary description fixes (Wave-2)
+            # + DB rescan put all three in the pruned top-10 (were strict
+            # xfails absent from top-50; measured pruned ranks #3/#1/#3).
+            ("fraud_detection", CHAT_QUERIES["fraud_detection"]),
+            ("healthcare_journey", CHAT_QUERIES["healthcare_journey"]),
+            ("social_intelligence", CHAT_QUERIES["social_intelligence"]),
         ],
         ids=[
             "iot_fleet",

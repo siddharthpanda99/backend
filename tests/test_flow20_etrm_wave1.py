@@ -637,18 +637,10 @@ def test_e2_chat_search_mtm_query_surfaces_valuation(snapshot_nodes):
     assert "etrm.valuation.calculate_mtm" in ids[:3], ids
 
 
-@pytest.mark.xfail(
-    reason=(
-        "FINDING (probed 2026-12-15, snapshot 27,243 + DB 29,715 catalogs): "
-        "the natural task query 'value this trade mark-to-market' ranks no "
-        "etrm.valuation.* node in top-10 (top hit is "
-        "etrm.reconciliation.level_trade_vs_market_operator_award). "
-        "'calculate MTM value trade' ranks etrm.valuation.calculate_mtm #1 — "
-        "search wording sensitivity, not catalog absence (valuation.run "
-        "is in both catalogs and in the flow20 plan)."
-    ),
-    strict=False,
-)
+# Flipped 2026-12-15: Wave-2 chat-vocabulary fix (valuation.run/calculate_mtm
+# gained mark-to-market vocabulary) + snapshot regen (29,156 nodes) + DB
+# rescan put etrm.valuation.run at #1 for this query (was xfail: absent
+# top-10 in snapshot 27,243 + DB 29,715 catalogs).
 def test_e2_chat_search_task_query_finds_valuation(snapshot_nodes):
     ids = _universal_search(snapshot_nodes, "value this trade mark-to-market")
     assert any(str(i).startswith("etrm.valuation.") for i in ids[:10]), ids

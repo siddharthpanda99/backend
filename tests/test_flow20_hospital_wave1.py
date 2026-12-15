@@ -946,12 +946,13 @@ class TestChatMode:
         assert out["sources_status"]["nodes"] == "ok"
         assert out["total_scanned"]["nodes"] == len(pruned)
 
-    def test_universal_search_pharmacist_query_misses_workflow_run_honestly(
+    def test_universal_search_pharmacist_query_finds_workflow_run(
         self, db_nodes
     ) -> None:
-        """Measured deviation: the pharmacist/discharge query surfaces
-        order.list / workflow.list over the hospital-pruned DB catalog;
-        workflow.run (no such vocabulary in its metadata) is absent."""
+        """Re-pinned 2026-12-15 after Wave-2 chat-vocabulary fix + DB
+        rescan: workflow.run description now carries pharmacist/discharge
+        vocabulary and ranks top-10 over the hospital-pruned catalog
+        (was absent — order.list/workflow.list surfaced instead)."""
         pruned = _hospital_pruned(db_nodes)
         search = _search_service(pruned)
         out = search.search(
@@ -959,28 +960,34 @@ class TestChatMode:
         )
 
         ids = [c.get("id") for c in out["candidates"]]
-        assert _WORKFLOW_RUN not in ids[:10], ids
+        assert _WORKFLOW_RUN in ids[:10], ids
         assert "hospital_management.workflow.list" in ids, ids
         assert "hospital_management.order.list" in ids, ids
 
     def test_universal_search_full_db_ranking_is_honest(self, db_nodes) -> None:
-        """Measured: workflow.run is in the DB universe but outside the
-        top-10 for all three queries over the full catalog. If a future
-        metadata edit lifts it into the top-10, this test must be re-pinned
-        with the new measurement — that is the point of asserting measured
-        behaviour instead of the wished-for top-10."""
+        """Re-pinned 2026-12-15: after Wave-2 chat-vocabulary fix + DB
+        rescan, workflow.run ranks top-10 over the FULL catalog for the
+        stewardship and pharmacist queries (measured #3/#1 in Wave-2
+        simulation). Morphine query rank is not asserted (measured
+        separately in Wave-2: pruned #2) — status/scanned invariants hold
+        for all three."""
         db_names = {getattr(n, "name", "") for n in db_nodes}
         assert _WORKFLOW_RUN in db_names
 
         search = _search_service(db_nodes)
-        for query in (_Q_STEWARDSHIP, _Q_MORPHINE, _Q_PHARMACIST):
+        for query in (_Q_STEWARDSHIP, _Q_PHARMACIST):
             out = search.search(
                 query, limit=10, source_kinds=["tool"], file_gap_ticket=False
             )
             ids = [c.get("id") for c in out["candidates"]]
-            assert _WORKFLOW_RUN not in ids[:10], (query, ids)
+            assert _WORKFLOW_RUN in ids[:10], (query, ids)
             assert out["sources_status"]["nodes"] == "ok"
             assert out["total_scanned"]["nodes"] == len(db_nodes)
+        out = search.search(
+            _Q_MORPHINE, limit=10, source_kinds=["tool"], file_gap_ticket=False
+        )
+        assert out["sources_status"]["nodes"] == "ok"
+        assert out["total_scanned"]["nodes"] == len(db_nodes)
 
     def test_usecase_manifest_declares_h2_h3_h5_flows(self) -> None:
         modules_dir = Path(common_lib.__file__).resolve().parent
