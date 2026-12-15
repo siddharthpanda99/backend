@@ -119,7 +119,9 @@ async def set_flag(flag_id: str, req: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @router.post("/plan", tags=["Reasoning"])
-async def create_plan(req: PlanCreateRequest) -> Dict[str, Any]:
+def create_plan(req: PlanCreateRequest) -> Dict[str, Any]:
+    # LH: sync handler (FastAPI threadpool) — the service drives the async
+    # planner via asyncio.run(), which raises in a running event loop.
     """Create a Requirements & Plan document for a request (Reasoning Mode)."""
     result = _service().create_plan(
         request_text=req.request_text,
@@ -136,7 +138,9 @@ async def create_plan(req: PlanCreateRequest) -> Dict[str, Any]:
 
 
 @router.get("/plans", tags=["Reasoning"])
-async def list_plans(session_id: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+async def list_plans(
+    session_id: Optional[str] = None, limit: int = 50
+) -> List[Dict[str, Any]]:
     """List reasoning plans, newest first (optionally filtered by session)."""
     return _service().list_plans(session_id=session_id, limit=limit)
 
@@ -163,7 +167,9 @@ async def set_step_status(
     return plan
 
 
-@router.post("/plans/{plan_id}/requirements/{requirement_id}/status", tags=["Reasoning"])
+@router.post(
+    "/plans/{plan_id}/requirements/{requirement_id}/status", tags=["Reasoning"]
+)
 async def set_requirement_status(
     plan_id: str, requirement_id: str, req: ItemStatusRequest
 ) -> Dict[str, Any]:
@@ -186,7 +192,8 @@ async def delete_plan(plan_id: str) -> Dict[str, Any]:
 
 
 @router.post("/explain", tags=["Reasoning"])
-async def explain_step(req: ExplainRequest) -> Dict[str, str]:
+def explain_step(req: ExplainRequest) -> Dict[str, str]:
+    # LH: sync handler — explain_step(use_llm=True) asyncio.run()s the agent.
     """Brief one-level explanation of a step the agent is about to take."""
     explanation = _service().explain_step(
         req.step or {}, req.request_text or "", use_llm=bool(req.use_llm)
@@ -282,7 +289,8 @@ async def delete_template(template_id: str) -> Dict[str, Any]:
 
 
 @router.post("/builder/run", tags=["Reasoning"])
-async def builder_run(req: BuilderRunRequest) -> Dict[str, Any]:
+def builder_run(req: BuilderRunRequest) -> Dict[str, Any]:
+    # LH: sync handler — run_reasoning asyncio.run()s the planner.
     """Run the Reasoning Builder: topics → structured output in a format."""
     result = _builder_service().run_reasoning(
         request_text=req.request_text,
@@ -293,7 +301,9 @@ async def builder_run(req: BuilderRunRequest) -> Dict[str, Any]:
         session_id=req.session_id or "",
         use_llm=bool(req.use_llm),
     )
-    if "error" in result:
+    # LH: a successful run dict always carries error:"" (ReasoningRun field);
+    # only a truthy error with no run id is a failure.
+    if result.get("error") and "id" not in result:
         raise HTTPException(status_code=400, detail=result["error"])
     return result
 
