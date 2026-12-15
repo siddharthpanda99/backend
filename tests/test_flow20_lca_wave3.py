@@ -1,7 +1,7 @@
 """FLOWVERIF Wave-3 — LCA limitations fix #2, verified end to end on a
 tmp engine seeded with the production demo system (``sys_demo``).
 
-Three fixes, one test class each:
+Four fixes, one test class each:
 
 1. **Pack payload gaps** — ``templates/workflows/stage_packs/lca.yaml``
    declared only ``db_id`` for the scenario and uncertainty stages, so the
@@ -26,12 +26,24 @@ Three fixes, one test class each:
    (node envelope ``lca_invalid_request``):
    :class:`TestUnknownOverrideValidation`.
 
+4. **Sensitivity with no sensitive parameters** — ``lca.run_sensitivity_analysis``
+   raised ``lca_invalid_request`` ("variables must be a non-empty mapping")
+   whenever a product system flagged no parameter ``is_sensitive``, so the
+   ``lca_uncertainty_sensitivity`` subflow failed its sensitivity step even
+   though Monte Carlo had completed. The default selection now returns a
+   structured completed empty result (``tornado: []``,
+   ``parameters_evaluated: 0``, ``note``/warning ``no_sensitive_parameters``),
+   mirroring ``run_monte_carlo`` with no applicable uncertainty rows.
+   Unknown product systems and explicit ``parameter_names`` matching nothing
+   still raise typed errors: :class:`TestSensitivityNoSensitiveParameters`.
+
 Safety: tmp engines only, DB ports monkeypatched to the tmp engine, LCA
 flags env-enabled per-test, no live LLM, no dev-DB writes, no commits.
 """
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import statistics
 from typing import Any
@@ -539,3 +551,224 @@ class TestUnknownOverrideValidation:
             resolve_parameters(scenario_id=scenario["id"])["values"]["wave3_legit"]
             == 9.0
         )
+
+
+# ──────────────────────────────────────────────────────────────────
+# (4) Sensitivity with no sensitive parameters — completed, not an error
+# ──────────────────────────────────────────────────────────────────
+
+
+def _run_uncertainty_sensitivity_subflow_direct(
+    wf_id: str, inputs: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Strip sentinels and stream via ``WorkflowService`` (Wave-1 pattern)."""
+    from common_lib.modules.workflows.service import WorkflowService
+    from common_lib.modules.workflows.standard.registry.workflow_registry import (
+        WorkflowRegistry,
+    )
+
+    workflow = WorkflowRegistry().get_workflow(wf_id)
+    assert workflow is not None, f"{wf_id} not discovered by WorkflowRegistry"
+    assert workflow.get("category") == "subflow"
+
+    exec_nodes = [
+        n
+        for n in workflow["nodes"]
+        if n.get("type") not in ("workflow.input", "workflow.output")
+    ]
+    exec_edges = [
+        e
+        for e in workflow.get("edges", [])
+        if not str(e.get("from", "")).startswith("wf_in_")
+        and not str(e.get("to", "")).startswith("wf_out_")
+    ]
+
+    async def _collect() -> list[dict[str, Any]]:
+        service = WorkflowService()
+        stream = await service.run_workflow_stream(
+            nodes=exec_nodes,
+            edges=exec_edges,
+            inputs=inputs,
+            workflow_id=f"wave3_{wf_id}",
+            name=f"Wave3 {wf_id}",
+        )
+        return [event async for event in stream]
+
+    return asyncio.run(_collect())
+
+
+def _sens_tool_outputs(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    outputs = [
+        e.get("tool_outputs") or (e.get("metadata") or {}).get("tool_outputs")
+        for e in events
+        if e.get("event_type") == "tool.execution.completed"
+    ]
+    return [o for o in outputs if isinstance(o, dict)]
+
+
+class TestSensitivityNoSensitiveParameters:
+    """Zero ``is_sensitive`` parameters ⇒ completed empty tornado.
+
+    Semantics (service docstring): honest absence, mirroring
+    ``run_monte_carlo`` with no applicable uncertainty rows and
+    ``tornado_data({}) == []``. The pure ``sensitivity`` functions keep
+    refusing an empty ``variables`` mapping; the service simply never hands
+    one to them on the default path. Unknown systems / explicit unknown
+    parameter names remain typed errors.
+    """
+
+    def _create_plain_parameter(self, name: str = "wave3_plain") -> dict[str, Any]:
+        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+            set_parameter,
+        )
+
+        created = set_parameter(
+            {
+                "name": name,
+                "value": 3.0,
+                "scope": "global",
+                "is_input_parameter": True,
+                # is_sensitive deliberately absent (defaults False)
+            }
+        )
+        assert "error" not in created, created
+        return created
+
+    def test_no_sensitive_parameters_service_and_node_completed_empty(
+        self, lca_tmp_engine
+    ):
+        self._create_plain_parameter()  # parameters exist; none flagged sensitive
+        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+            run_sensitivity_analysis,
+        )
+
+        result = LCAService().run_sensitivity(DEMO_SYSTEM_ID)
+        assert "error" not in result, result
+        assert result["status"] == "completed"
+        assert result["tornado"] == []
+        assert result["variables"] == {}
+        assert result["parameters_evaluated"] == 0
+        assert result["note"] == "no_sensitive_parameters"
+        assert result["warnings"][0]["code"] == "no_sensitive_parameters"
+        assert result["baseline"] == pytest.approx(13.0)  # demo deterministic total
+
+        node_result = run_sensitivity_analysis(DEMO_SYSTEM_ID)
+        assert "error" not in node_result, node_result
+        assert node_result["tornado"] == []
+        assert node_result["parameters_evaluated"] == 0
+        assert node_result["note"] == "no_sensitive_parameters"
+        assert node_result["baseline"] == pytest.approx(13.0)
+
+        # monte_carlo method: same honest absence, correlations-shaped.
+        mc_result = LCAService().run_sensitivity(DEMO_SYSTEM_ID, method="monte_carlo")
+        assert "error" not in mc_result, mc_result
+        assert mc_result["tornado"] == []
+        assert mc_result["correlations"] == {}
+        assert mc_result["parameters_evaluated"] == 0
+        assert mc_result["note"] == "no_sensitive_parameters"
+
+    def test_no_sensitive_parameters_subflow_direct_completes(self, lca_tmp_engine):
+        """``lca_uncertainty_sensitivity`` chained after Monte Carlo must not
+        fail its sensitivity step when nothing is flagged sensitive."""
+        self._create_plain_parameter()
+        events = _run_uncertainty_sensitivity_subflow_direct(
+            "lca_uncertainty_sensitivity",
+            {"product_system_id": DEMO_SYSTEM_ID},
+        )
+
+        event_types = [e.get("event_type") for e in events]
+        assert "workflow.completed" in event_types
+        assert "workflow.failed" not in event_types
+
+        outputs = _sens_tool_outputs(events)
+        mc_out = next(o for o in outputs if "statistics" in o)
+        assert "error" not in mc_out, mc_out
+        assert mc_out["n_iterations"] == 100
+        assert mc_out["statistics"]["total"]["mean"] == pytest.approx(13.0, abs=1.0)
+
+        sens_out = next(o for o in outputs if "tornado" in o)
+        assert "error" not in sens_out, sens_out
+        assert sens_out["tornado"] == []
+        assert sens_out["parameters_evaluated"] == 0
+        assert sens_out["note"] == "no_sensitive_parameters"
+
+    def test_with_sensitive_parameter_tornado_unchanged(self, lca_tmp_engine):
+        """Flagging one parameter restores the pre-fix tornado path exactly:
+        default selection = sensitive parameters only."""
+        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+            run_sensitivity_analysis,
+            set_parameter,
+        )
+
+        self._create_plain_parameter()
+        sensitive = set_parameter(
+            {
+                "name": "wave3_sens_transport",
+                "value": 100.0,
+                "scope": "global",
+                "is_sensitive": True,
+                "sensitivity_range_min": 50.0,
+                "sensitivity_range_max": 200.0,
+                "is_input_parameter": True,
+            }
+        )
+        assert "error" not in sensitive, sensitive
+
+        result = run_sensitivity_analysis(DEMO_SYSTEM_ID, n_points=5)
+        assert "error" not in result, result
+        assert result["baseline"] == pytest.approx(13.0)
+        assert set(result["variables"]) == {"wave3_sens_transport"}
+        assert result["tornado"][0]["variable"] == "wave3_sens_transport"
+        # Unwired to any exchange formula, so it moves nothing — the row is
+        # still reported (pre-fix behaviour), not dropped.
+        assert result["tornado"][0]["delta"] == pytest.approx(0.0)
+
+        # Explicitly naming the non-sensitive parameter still analyses it.
+        explicit = run_sensitivity_analysis(
+            DEMO_SYSTEM_ID,
+            parameter_names=["wave3_plain"],
+            n_points=5,
+        )
+        assert "error" not in explicit, explicit
+        assert explicit["tornado"][0]["variable"] == "wave3_plain"
+
+    def test_unknown_product_system_still_errors(self, lca_tmp_engine):
+        from common_lib.modules.life_cycle_assessment.errors import (
+            LCAUnknownEntity,
+        )
+        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+            run_sensitivity_analysis,
+        )
+
+        with pytest.raises(LCAUnknownEntity) as excinfo:
+            LCAService().run_sensitivity("no-such-product-system")
+        assert excinfo.value.code == "lca_unknown_entity"
+
+        node_result = run_sensitivity_analysis("no-such-product-system")
+        assert node_result.get("error") == "lca_unknown_entity", node_result
+        assert "tornado" not in node_result, node_result
+
+    def test_explicit_unknown_parameter_names_still_invalid(self, lca_tmp_engine):
+        """Naming parameters that do not exist is a typo'd request, not an
+        honest absence — the typed refusal is kept (cf. Wave-3 overrides)."""
+        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+            run_sensitivity_analysis,
+        )
+
+        with pytest.raises(LCAInvalidRequest) as excinfo:
+            LCAService().run_sensitivity(
+                DEMO_SYSTEM_ID, parameter_names=["nope_not_a_parameter"]
+            )
+        assert excinfo.value.code == "lca_invalid_request"
+        assert excinfo.value.details["unknown_parameter_names"] == [
+            "nope_not_a_parameter"
+        ]
+
+        node_result = run_sensitivity_analysis(
+            DEMO_SYSTEM_ID, parameter_names=["nope_not_a_parameter"]
+        )
+        assert node_result.get("error") == "lca_invalid_request", node_result
+        assert node_result["details"]["unknown_parameter_names"] == [
+            "nope_not_a_parameter"
+        ]
+        assert "tornado" not in node_result, node_result
