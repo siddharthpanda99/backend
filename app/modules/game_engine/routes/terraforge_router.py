@@ -148,6 +148,10 @@ from common_lib.modules.game_engine.terraforge.networks.journeys_service import 
     JourneysMechanicsService,
     SummarizeJourneyRequest,
 )
+from common_lib.modules.game_engine.terraforge.networks.service_api import (
+    JunctionGeometryRequest,
+    NetworksMechanicsService,
+)
 from common_lib.modules.game_engine.terraforge.navmesh_service import (
     BuildNavmeshRequest,
     FindPathRequest,
@@ -3654,6 +3658,56 @@ def journeys_summarize(request: SummarizeJourneyRequest) -> dict[str, Any]:
     try:
         return _journeys_service().summarize_journey(
             request.journey,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# L2-ROUTES-09 networks junction geometry facade (thin; stateless)
+# ----------------------------------------------------------------------
+#
+# Additive section beside the TF-12g journeys rows above (L2-ROUTES-09,
+# sole owner this wave). Sibling-relative kebab path under the
+# terraforge prefix (the router is mounted at
+# ``/api/v1/game-engine/terraforge``), matching this file's
+# segment/action convention exactly (plural segment ``networks`` per
+# the service/module naming as-read:
+# ``NetworksMechanicsService`` / ``networks/service_api.py``):
+#
+# - ``POST /networks/junction-geometry`` -> ``junction_geometry_report``
+#   result ``{status: "ok", junctions, node_assessments, warnings,
+#   switchbacks, counts}`` classifying travel-graph junctions into
+#   renderable records (EXP-P2-43 service + EXP-NET-04 foundation).
+#
+# Stateless like the TF-12g journeys section: the handler calls ONE
+# ``NetworksMechanicsService`` method, instantiated per call through
+# ``_networks_service`` (the ``_journeys_service`` /
+# ``_navmesh_journeys_service`` precedent). The service defines no
+# ``__init__`` and assigns no instance state (the ``_run`` logging
+# helper is static), so no singleton is needed -- the graph dict is
+# threaded by the caller between POSTs and nothing is retained.
+# Request shape is the ``networks.service_api``
+# ``JunctionGeometryRequest`` model verbatim (rule 15); the response
+# is the service dict unchanged. Flag gate (``GAME_ENGINE_ENABLED``,
+# checked by the service's ``_require_enabled`` at method entry) lives
+# in the service: off -> ``FeatureDisabledError`` -> 503 via
+# ``_http_error`` (details carry ``flag``); dangling edges / duplicate
+# node ids / invalid explicit kinds -> typed ``InvalidArgumentError``
+# -> 400 via ``_http_error`` (``details.field`` names the offender).
+
+
+def _networks_service() -> NetworksMechanicsService:
+    return NetworksMechanicsService()
+
+
+@router.post("/networks/junction-geometry")
+def networks_junction_geometry(request: JunctionGeometryRequest) -> dict[str, Any]:
+    """Classify travel-graph junctions into renderable records (EXP-NET-04)."""
+    try:
+        return _networks_service().junction_geometry_report(
+            request.graph,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
