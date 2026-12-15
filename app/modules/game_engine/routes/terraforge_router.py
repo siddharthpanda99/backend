@@ -4289,6 +4289,18 @@ def generate_world_and_bake(request: GenerateWorldAndBakeRequest) -> dict[str, A
 #   {cell_id, state_id}                   (0 = unassign)
 # - ``POST /projects/{project_id}/world-edits/repaint-cell-province``
 #   {cell_id, province_id}                (0 = unassign)
+# - BG-18 ``POST .../world-edits/repaint-cell-culture``
+#   {cell_id, culture_id}                 (0 = unassign; land-only)
+# - BG-18 ``POST .../world-edits/repaint-cell-religion``
+#   {cell_id, religion_id}                (0 = unassign; land-only)
+# - BG-18 ``POST .../world-edits/repaint-cell-biome``
+#   {cell_id, biome_id}                   (land-only; 0 = water biome,
+#                                          refused 400 — no neutral)
+# - BG-18 ``POST .../world-edits/repaint-cell-elevation``
+#   {cell_id, mode, delta?, elevation?}   (mode raise|lower|setSea|set;
+#                                          delta required raise/lower,
+#                                          elevation required set, in
+#                                          [-1, 1]; TF-ED-01 semantics)
 #
 # Store choice: the service operates on the *project-stored* world
 # (``ProjectFile.semantic_world`` via the existing projects store —
@@ -4349,6 +4361,56 @@ class WorldEditRepaintCellProvinceRequest(BaseModel):
 
     cell_id: int
     province_id: int
+
+
+class WorldEditRepaintCellCultureRequest(BaseModel):
+    """Route-local request for ``.../repaint-cell-culture`` (BG-18).
+
+    ``culture_id=0`` unassigns to neutral (TF-ED-19). Land-only and
+    unknown-culture guards live in the service as typed errors.
+    """
+
+    cell_id: int
+    culture_id: int
+
+
+class WorldEditRepaintCellReligionRequest(BaseModel):
+    """Route-local request for ``.../repaint-cell-religion`` (BG-18).
+
+    ``religion_id=0`` unassigns to neutral (TF-ED-19). Land-only and
+    unknown-religion guards live in the service as typed errors.
+    """
+
+    cell_id: int
+    religion_id: int
+
+
+class WorldEditRepaintCellBiomeRequest(BaseModel):
+    """Route-local request for ``.../repaint-cell-biome`` (BG-18).
+
+    ``biome_id=0`` is the water biome and is refused by the service
+    as a typed 400 (TF-ED-20) — there is no neutral/unassign target.
+    """
+
+    cell_id: int
+    biome_id: int
+
+
+class WorldEditRepaintCellElevationRequest(BaseModel):
+    """Route-local request for ``.../repaint-cell-elevation`` (BG-18).
+
+    ``mode``/``delta``/``elevation`` carry NO constraints here: the
+    service owns TF-ED-01 validation as typed 400s naming the field
+    (``mode`` must be raise|lower|setSea|set; ``delta`` required and
+    finite for raise/lower; ``elevation`` required, finite and in
+    [-1, 1] for set). ``delta`` is ignored for setSea/set;
+    ``elevation`` is ignored for raise/lower/setSea.
+    """
+
+    cell_id: int
+    mode: str
+    delta: float | None = None
+    elevation: float | None = None
 
 
 def _world_edit_http_error(exc: TerraForgeError) -> HTTPException:
@@ -4416,6 +4478,62 @@ def repaint_world_cell_province(
     try:
         return _service().repaint_world_cell_province(
             project_id, request.cell_id, request.province_id
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/repaint-cell-culture")
+def repaint_world_cell_culture(
+    project_id: str, request: WorldEditRepaintCellCultureRequest
+) -> dict[str, Any]:
+    """Repaint one cell to a culture (BG-18 ``repaint_cell_culture``)."""
+    try:
+        return _service().repaint_world_cell_culture(
+            project_id, request.cell_id, request.culture_id
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/repaint-cell-religion")
+def repaint_world_cell_religion(
+    project_id: str, request: WorldEditRepaintCellReligionRequest
+) -> dict[str, Any]:
+    """Repaint one cell to a religion (BG-18 ``repaint_cell_religion``)."""
+    try:
+        return _service().repaint_world_cell_religion(
+            project_id, request.cell_id, request.religion_id
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/repaint-cell-biome")
+def repaint_world_cell_biome(
+    project_id: str, request: WorldEditRepaintCellBiomeRequest
+) -> dict[str, Any]:
+    """Repaint one cell to a biome (BG-18 ``repaint_cell_biome``)."""
+    try:
+        return _service().repaint_world_cell_biome(
+            project_id, request.cell_id, request.biome_id
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/repaint-cell-elevation")
+def repaint_world_cell_elevation(
+    project_id: str, request: WorldEditRepaintCellElevationRequest
+) -> dict[str, Any]:
+    """Repaint one cell's elevation (BG-18 ``repaint_cell_elevation``)."""
+    try:
+        return _service().repaint_world_cell_elevation(
+            project_id,
+            request.cell_id,
+            request.mode,
+            delta=request.delta,
+            elevation=request.elevation,
         )
     except TerraForgeError as exc:
         raise _world_edit_http_error(exc) from exc
