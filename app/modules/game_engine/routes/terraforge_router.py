@@ -114,6 +114,8 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     TerrainDAG,
     ValidationReport,
     ValidationRequest,
+    VoxelDeformRequest,
+    VoxelTerrainRequest,
 )
 from common_lib.modules.game_engine.terraforge.projects_store import (
     ProjectNotFoundError,
@@ -199,6 +201,9 @@ from common_lib.modules.game_engine.terraforge.voxel.sculpt_service import (
     VoxelSculptRaiseRequest,
     VoxelSculptService,
     VoxelSculptSmoothRequest,
+)
+from common_lib.modules.game_engine.terraforge.voxel.deform_service import (
+    VoxelDeformService,
 )
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
@@ -4409,6 +4414,95 @@ def repaint_world_cell_province(
         )
     except TerraForgeError as exc:
         raise _world_edit_http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-VOX-03 voxel terrain deform facade (thin; stateless posted-SDF)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (TF-VOX-03, sole owner this
+# wave). Sibling-relative paths under the terraforge prefix (the router
+# is mounted at ``/api/v1/game-engine/terraforge``), matching the
+# TF-19h/m voxel sections' segment/action convention:
+#
+# - ``POST /voxel/heightfield-to-voxel`` -> ``{status, terrain,
+#   heights_m, cell_size_m, sea_level_m, z_min_m, z_max_m, shape_ny_nx,
+#   solid_voxel_count}`` lifts a (ny, nx) metre heightfield into the
+#   persistent ``terraforge-voxel-terrain-v1`` terrain dict (full SDF).
+# - ``POST /voxel/deform`` -> the TF-VOX-01 contract dict (``heights_m``
+#   lossy top view, ``changed_cells``, solid/occupancy counts, echoed
+#   ``op`` record) plus ``{status, terrain}`` — the post-op terrain to
+#   post back as the next call's input. **Stateless posted-SDF
+#   chaining**: no terrain is stored server-side; posting the terrain
+#   dict back is what makes tunnels/overhangs persist across calls
+#   (the extracted heightfield alone is lossy and would collapse a
+#   subsurface bore away).
+# - ``POST /voxel/extract-heightfield`` -> ``{status, heights_m,
+#   cell_size_m, sea_level_m, z_min_m, z_max_m, shape_ny_nx,
+#   solid_voxel_count}`` (lossy top-surface view of a posted terrain).
+#
+# Stateless like the TF-19h/m voxel sections: every handler calls ONE
+# ``VoxelDeformService`` method (TF-VOX-03 facade over the TF-VOX-01
+# pure core in ``voxel/terrain_voxel.py``), instantiated per call
+# through ``_voxel_deform_service`` (the ``_voxel_sculpt_service``
+# precedent). Request shapes are the ``terraforge.schemas``
+# ``VoxelTerrainRequest`` / ``VoxelDeformRequest`` models verbatim
+# (rule 15); responses are the service dicts unchanged. Flag gate
+# reuses ``GAME_MECHANICS_VOXEL_MESH_ENABLED`` (parent-chained to
+# ``GAME_ENGINE_ENABLED``; the deform facade mints no flag of its own
+# -- TF-19g/TF-19m precedent, unlike the ungated ``/catalogues``
+# registry data): off -> ``FeatureDisabledError`` -> 503 via
+# ``_http_error`` (details carry ``flag``); invalid heights/cell/op
+# kind/radius/strength/target/path/terrain -> typed
+# ``InvalidArgumentError`` -> 400 via ``_http_error``
+# (``details.field`` names the offender). Nothing is persisted
+# between calls.
+
+
+def _voxel_deform_service() -> VoxelDeformService:
+    return VoxelDeformService()
+
+
+@router.post("/voxel/heightfield-to-voxel")
+def voxel_heightfield_to_voxel(request: VoxelTerrainRequest) -> dict[str, Any]:
+    """Lift a posted metre heightfield into a persistent voxel terrain dict."""
+    try:
+        return _voxel_deform_service().heightfield_to_voxel(
+            request.heights_m,
+            request.cell_size_m,
+            request.sea_level_m,
+            z_min_m=request.z_min_m,
+            headroom_cells=request.headroom_cells,
+            gradient_correction=request.gradient_correction,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/deform")
+def voxel_deform(request: VoxelDeformRequest) -> dict[str, Any]:
+    """Apply one deform op to a posted terrain; returns contract + new terrain."""
+    try:
+        return _voxel_deform_service().apply_op(
+            request.terrain,
+            request.op,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/voxel/extract-heightfield")
+def voxel_extract_heightfield(request: VoxelTerrainRequest) -> dict[str, Any]:
+    """Extract the lossy top-surface heightfield view of a posted terrain."""
+    try:
+        return _voxel_deform_service().extract_heightfield(
+            request.terrain,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
 
 
 __all__ = ["router"]
