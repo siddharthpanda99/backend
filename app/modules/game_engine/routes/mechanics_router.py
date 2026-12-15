@@ -32,7 +32,17 @@ L2-ROUTES-01 adds the stealth-3 rows (``disguise-check`` /
 ``suggest-trait-mutations`` / ``adaptation-summary`` /
 ``resolve-fortress-assault`` / ``select-bark``, 172 -> 180 routes)
 exposing the L2-EXPOSE-01 stealth-3 and L2-EXPOSE-02 nemesis service
-surfaces.
+surfaces. L2-ROUTES-02 adds the 24 ``social`` expansion rows
+(``make-memory-event`` / ``record-memory`` / ``sync-faction-to-edge`` /
+``sync-diplomacy-pair`` / ``pair-effective-dims`` /
+``evaluate-diplomacy-state`` / ``apply-diplomacy-transition`` /
+``evaluate-bond`` / ``register-bond`` / ``dissolve-bond`` /
+``jealousy-flags`` / ``breakup-report`` / ``record-breakup`` /
+``bond-is-grieving`` / ``issue-loan`` / ``accrue-interest`` /
+``repay-loan`` / ``forgive-loan`` / ``debt-forgiveness-event`` /
+``apply-debt-forgiveness`` / ``gossip-tick`` / ``eligible-greetings`` /
+``pick-greeting`` / ``pick-greeting-for-edge``, 180 -> 204 routes)
+exposing the L2-EXPOSE-03 social expansions surface.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -77,7 +87,14 @@ the notoriety ledger is reconstructed from the caller's plain dict
 and returned fresh from every op (L2-EXPOSE-01), PIS tactic counters
 are plain dicts threaded by the caller, and ``NemesisDef`` dicts are
 deep-copied/rebuilt per call), so neither segment is in
-``_STATEFUL_SEGMENTS``. The
+``_STATEFUL_SEGMENTS``. ``social`` likewise stays per-request after
+L2-ROUTES-02 (verified as-read in ``social/service_api.py``:
+``SocialMechanicsService`` defines no ``__init__`` and no method assigns
+instance state — the only ``self`` use is the static ``_run`` logging
+helper; the store state plus the ``loans`` / ``bonds`` / ``gossip`` /
+``lifecycle`` ledgers are plain dicts/lists threaded by the caller and
+rebuilt fresh per call, L2-EXPOSE-03), so ``social`` is deliberately
+*not* in ``_STATEFUL_SEGMENTS``. The
 data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -372,10 +389,34 @@ from common_lib.modules.game_engine.mechanics.settlement.service_api import (
     ValidatePlacementRequest,
 )
 from common_lib.modules.game_engine.mechanics.social.service_api import (
+    AccrueInterestRequest,
     AggregateFactionRequest,
     ApplyActionTagRequest,
+    ApplyDebtForgivenessRequest,
+    ApplyDiplomacyTransitionRequest,
+    BondIsGrievingRequest,
+    BreakupReportRequest,
+    DebtForgivenessEventRequest,
     DeriveStateRequest,
+    DissolveBondRequest,
+    EligibleGreetingsRequest,
+    EvaluateBondRequest,
+    EvaluateDiplomacyStateRequest,
+    ForgiveLoanRequest,
+    GossipTickRequest,
+    IssueLoanRequest,
+    JealousyFlagsRequest,
+    MakeMemoryEventRequest,
+    PairEffectiveDimsRequest,
+    PickGreetingForEdgeRequest,
+    PickGreetingRequest,
     PriceModifierRequest,
+    RecordBreakupRequest,
+    RecordMemoryRequest,
+    RegisterBondRequest,
+    RepayLoanRequest,
+    SyncDiplomacyPairRequest,
+    SyncFactionToEdgeRequest,
     SocialMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.stealth.service_api import (
@@ -529,6 +570,63 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("social", "derive_state", SocialMechanicsService, DeriveStateRequest),
     ("social", "aggregate_faction", SocialMechanicsService, AggregateFactionRequest),
     ("social", "price_modifier", SocialMechanicsService, PriceModifierRequest),
+    # social expansions (L2-ROUTES-02 / L2-EXPOSE-03; stateless — store
+    # state + loans/bonds/gossip/lifecycle ledgers dict-threaded by the
+    # caller, social NOT in _STATEFUL_SEGMENTS)
+    ("social", "make_memory_event", SocialMechanicsService, MakeMemoryEventRequest),
+    ("social", "record_memory", SocialMechanicsService, RecordMemoryRequest),
+    (
+        "social",
+        "sync_faction_to_edge",
+        SocialMechanicsService,
+        SyncFactionToEdgeRequest,
+    ),
+    ("social", "sync_diplomacy_pair", SocialMechanicsService, SyncDiplomacyPairRequest),
+    ("social", "pair_effective_dims", SocialMechanicsService, PairEffectiveDimsRequest),
+    (
+        "social",
+        "evaluate_diplomacy_state",
+        SocialMechanicsService,
+        EvaluateDiplomacyStateRequest,
+    ),
+    (
+        "social",
+        "apply_diplomacy_transition",
+        SocialMechanicsService,
+        ApplyDiplomacyTransitionRequest,
+    ),
+    ("social", "evaluate_bond", SocialMechanicsService, EvaluateBondRequest),
+    ("social", "register_bond", SocialMechanicsService, RegisterBondRequest),
+    ("social", "dissolve_bond", SocialMechanicsService, DissolveBondRequest),
+    ("social", "jealousy_flags", SocialMechanicsService, JealousyFlagsRequest),
+    ("social", "breakup_report", SocialMechanicsService, BreakupReportRequest),
+    ("social", "record_breakup", SocialMechanicsService, RecordBreakupRequest),
+    ("social", "bond_is_grieving", SocialMechanicsService, BondIsGrievingRequest),
+    ("social", "issue_loan", SocialMechanicsService, IssueLoanRequest),
+    ("social", "accrue_interest", SocialMechanicsService, AccrueInterestRequest),
+    ("social", "repay_loan", SocialMechanicsService, RepayLoanRequest),
+    ("social", "forgive_loan", SocialMechanicsService, ForgiveLoanRequest),
+    (
+        "social",
+        "debt_forgiveness_event",
+        SocialMechanicsService,
+        DebtForgivenessEventRequest,
+    ),
+    (
+        "social",
+        "apply_debt_forgiveness",
+        SocialMechanicsService,
+        ApplyDebtForgivenessRequest,
+    ),
+    ("social", "gossip_tick", SocialMechanicsService, GossipTickRequest),
+    ("social", "eligible_greetings", SocialMechanicsService, EligibleGreetingsRequest),
+    ("social", "pick_greeting", SocialMechanicsService, PickGreetingRequest),
+    (
+        "social",
+        "pick_greeting_for_edge",
+        SocialMechanicsService,
+        PickGreetingForEdgeRequest,
+    ),
     # settlement
     (
         "settlement",
@@ -889,9 +987,11 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # DamageModel)} registry, or — for economy — the LedgerStore-per-root
 # cache + append lock behind the ledger-persistence rows, so the
 # instance must outlive a single HTTP request. ``stealth`` / ``nemesis``
-# (L2-ROUTES-01) are deliberately absent — both facades are stateless
-# (no ``__init__``, no instance mutation; ledger/counter/nemesis dicts
-# are threaded by the caller). See module docstring.
+# (L2-ROUTES-01) and ``social`` (L2-ROUTES-02) are deliberately absent —
+# all three facades are stateless (no ``__init__``, no instance
+# mutation beyond the static ``_run`` helper; ledger/counter/nemesis
+# and loans/bonds/gossip/lifecycle dicts are threaded by the caller).
+# See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}
 

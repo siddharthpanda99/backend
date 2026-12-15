@@ -54,9 +54,19 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # suggest-trait-mutations / adaptation-summary / resolve-fortress-assault /
     # select-bark; neither segment is stateful — ledger/counter/nemesis
     # dicts are threaded by the caller per request).
+    # + 24 L2-ROUTES-02 social expansion rows over L2-EXPOSE-03:
+    # make-memory-event / record-memory / sync-faction-to-edge /
+    # sync-diplomacy-pair / pair-effective-dims / evaluate-diplomacy-state /
+    # apply-diplomacy-transition / evaluate-bond / register-bond /
+    # dissolve-bond / jealousy-flags / breakup-report / record-breakup /
+    # bond-is-grieving / issue-loan / accrue-interest / repay-loan /
+    # forgive-loan / debt-forgiveness-event / apply-debt-forgiveness /
+    # gossip-tick / eligible-greetings / pick-greeting /
+    # pick-greeting-for-edge; social is NOT stateful — store state +
+    # loans/bonds/gossip/lifecycle dicts are threaded by the caller.
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 180
-    assert len(router.routes) == 180
+    assert len(post_routes) == 204
+    assert len(router.routes) == 204
 
 
 def test_rpg_compute_stats_200_shape(client):
