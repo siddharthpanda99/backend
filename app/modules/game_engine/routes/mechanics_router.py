@@ -84,7 +84,12 @@ existing ``nemesis`` segment over ``NemesisMechanicsService``
 ``multiplayer`` segment over ``MultiplayerMechanicsService``
 (``new-rating-record`` / ``apply-rating-result`` / ``make-ticket`` /
 ``form-matches``, EXP-P2-30) — 5 methods, no other service_api methods
-for these slices lack routes.
+for these slices lack routes. L2-ROUTES-11 adds 6 rows (242 -> 248
+routes): the traversal wrap-point rows on the existing ``traversal``
+segment over ``TraversalMechanicsService`` (``wrap-rope`` /
+``step-wrapped-swing`` / ``unwrap-rope`` / ``effective-rope`` /
+``rope-path`` / ``validate-wrap``, L2-EXPOSE-06 / EXP-TRAV-04) —
+6 methods, no other service_api methods for this slice lack routes.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -194,6 +199,17 @@ needs no new decision for its ``vendor-price-breakdown`` row: the
 segment is already stateful for the ledger rows (see above) and
 sharing that singleton is harmless for this row — the breakdown
 method is pure dict-in/dict-out and assigns no instance state.
+``traversal`` likewise stays per-request for its 6 wrap rows after
+L2-ROUTES-11 (verified as-read in
+``mechanics/traversal/service_api.py``:
+``TraversalMechanicsService`` defines no ``__init__`` and no method
+assigns instance state — the only ``self`` use is the static ``_run``
+logging helper; rope state is a plain dict threaded by the caller
+between POSTs: ``wrap_rope`` / ``step_wrapped_swing`` return the new
+state dict to feed back next tick and ``unwrap_rope`` restores the
+retained anchor/total length, L2-EXPOSE-06), so ``traversal`` is
+deliberately *not* in ``_STATEFUL_SEGMENTS`` (unchanged from its
+pre-existing swing/climb rows).
 The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -593,10 +609,16 @@ from common_lib.modules.game_engine.mechanics.time.service_api import (
 )
 from common_lib.modules.game_engine.mechanics.traversal.service_api import (
     ClimbStepRequest,
+    EffectiveRopeRequest,
     GlideStepRequest,
+    RopePathRequest,
     StaminaOpRequest,
     StepSwingRequest,
+    StepWrappedSwingRequest,
     TraversalMechanicsService,
+    UnwrapRopeRequest,
+    ValidateWrapRequest,
+    WrapRopeRequest,
 )
 from common_lib.modules.game_engine.mechanics.ui.service_api import (
     HackingGuessRequest,
@@ -708,6 +730,21 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("traversal", "stamina_op", TraversalMechanicsService, StaminaOpRequest),
     ("traversal", "climb_step", TraversalMechanicsService, ClimbStepRequest),
     ("traversal", "glide_step", TraversalMechanicsService, GlideStepRequest),
+    # traversal wrap-point rope shortening (L2-ROUTES-11 / L2-EXPOSE-06;
+    # stateless — TraversalMechanicsService has no __init__ / instance
+    # state, the rope state dict is threaded by the caller between
+    # POSTs, traversal NOT in _STATEFUL_SEGMENTS)
+    ("traversal", "wrap_rope", TraversalMechanicsService, WrapRopeRequest),
+    (
+        "traversal",
+        "step_wrapped_swing",
+        TraversalMechanicsService,
+        StepWrappedSwingRequest,
+    ),
+    ("traversal", "unwrap_rope", TraversalMechanicsService, UnwrapRopeRequest),
+    ("traversal", "effective_rope", TraversalMechanicsService, EffectiveRopeRequest),
+    ("traversal", "rope_path", TraversalMechanicsService, RopePathRequest),
+    ("traversal", "validate_wrap", TraversalMechanicsService, ValidateWrapRequest),
     # combat
     ("combat", "resolve_weapon_hit", CombatMechanicsService, ResolveWeaponHitRequest),
     ("combat", "resolve_martial_hit", CombatMechanicsService, ResolveMartialHitRequest),
@@ -1351,6 +1388,9 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # no instance mutation (multiplayer beyond the static ``_run``
 # helper); nemesis / rating-record / ticket dicts are threaded by
 # the caller.
+# ``traversal`` wrap rows (L2-ROUTES-11) are likewise deliberately
+# absent — no ``__init__``, no instance mutation beyond the static
+# ``_run`` helper; the rope state dict is threaded by the caller.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}

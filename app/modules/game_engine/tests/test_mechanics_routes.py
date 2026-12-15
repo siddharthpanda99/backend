@@ -101,9 +101,14 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # stateless — no __init__ / no instance-state assignment, rating
     # records / tickets dict-threaded by the caller); neither nemesis
     # nor multiplayer is stateful for these rows.
+    # + 6 L2-ROUTES-11 rows on the existing traversal segment over
+    # L2-EXPOSE-06: wrap-rope / step-wrapped-swing / unwrap-rope /
+    # effective-rope / rope-path / validate-wrap; traversal is NOT
+    # stateful (no __init__ / no instance-state assignment; the rope
+    # state dict is threaded by the caller between POSTs).
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 242
-    assert len(router.routes) == 242
+    assert len(post_routes) == 248
+    assert len(router.routes) == 248
 
 
 def test_rpg_compute_stats_200_shape(client):

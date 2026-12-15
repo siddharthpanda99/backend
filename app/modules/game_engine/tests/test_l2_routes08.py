@@ -102,7 +102,7 @@ def test_l2_routes08_registered_counts_and_no_collisions(app: FastAPI):
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
     # Measured live total (237 pre-slice + 5) and no duplicate registration.
-    assert len(post_paths) == 242 == len(router.routes)
+    assert len(post_paths) == 248 == len(router.routes)
     assert len(paths) == len(post_paths)
     for path in NEW_PATHS:
         assert path in paths
