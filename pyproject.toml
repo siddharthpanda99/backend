@@ -115,6 +115,10 @@ vision = [
     "hf_xet",
     "python-multipart>=0.0.6",
     "iopath==0.1.10",
+    # FU-27R-A: vendored SAM3 imports pycocotools at module scope; declared
+    # in common_lib's vision extra too (see there for why the vendored
+    # pure-python compat fallback is not used). Pinned like iopath above.
+    "pycocotools==2.0.11",
     "DeepCache>=0.1.1",
     "pytesseract>=0.3.10",
     "pymupdf>=1.23.0",
@@ -181,6 +185,7 @@ override-dependencies = [
     "onnxruntime-gpu==1.17.0",
     "python-multipart==0.0.6",
     "iopath==0.1.10",
+    "pycocotools==2.0.11",
     "DeepCache==0.1.1",
     "pytesseract==0.3.10",
     "pymupdf==1.26.7",

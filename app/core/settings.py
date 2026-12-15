@@ -47,8 +47,19 @@ class Settings(BaseSettings):
         "Backend", "compact_trigger_fraction", 0.6
     )
 
+    # Dev defaults include the vite dev server in apps/my-new-app (:4200,
+    # localhost + 127.0.0.1) alongside storybook (:3000) and vite (:5173).
+    # Explicit origins only — never a wildcard; override in prod via
+    # resources/config.ini [Backend] cors_origins or BACKEND_CORS_ORIGINS env.
     BACKEND_CORS_ORIGINS: list[str] = config.get_list(
-        "Backend", "cors_origins", ["http://localhost:3000", "http://localhost:5173"]
+        "Backend",
+        "cors_origins",
+        [
+            "http://localhost:4200",
+            "http://127.0.0.1:4200",
+            "http://localhost:3000",
+            "http://localhost:5173",
+        ],
     )
     API_V1_STR: str = config.get("Backend", "api_v1_str", "/api/v1")
     PRELOAD_LLM: bool = False
