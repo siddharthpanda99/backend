@@ -13,7 +13,9 @@ row    file                  tool_id chain (pinned below)
 17     file_drop             database_extract -> filter -> rename_columns
                              -> file_load
 18     query_explain         query_engine -> explain_analyze -> notify
-21     atlas_migrate_load    SKIPPED (see blocker test)
+21     atlas_migrate_load    migration_status -> run_migrations ->
+                             database_load -> notify (nodes added 2026-12-15;
+                             pinned in test_flow20_etl_atlas.py)
 23     tabular_transform     database_extract -> python_transform
                              (TabularTransformService) -> quality_gate
                              -> database_load
@@ -50,11 +52,14 @@ Honest execution findings (measured 2026-12-15 with
   sibling YAMLs (cdc_pipeline / multi_source_etl): its ``code`` imports
   the real ``TabularTransformService.transform_table`` and applies it to
   ``df`` (the node's documented list-of-dicts input). Executed below.
-* Row 21 is skipped: no workflow node or ``@node`` wraps
-  ``multi_source_etl.etl_migrations`` (plain functions, no ``@node`` in
-  the module; no migration alias in ``ETL_NODES``). Authoring a YAML
-  would invent a dangling ``tool_id``. The blocker is pinned by
-  ``test_atlas_migrate_load_blocker``.
+* Row 21 (resolved 2026-12-15): ``etl_nodes`` now has
+  ``etl.migration_status`` / ``etl.run_migrations`` workflow nodes
+  delegating to ``multi_source_etl.etl_migrations`` (plain functions, still
+  no ``@node`` in that module) via the new
+  ``integration/ports/multi_source_etl`` port, and ``atlas_migrate_load``
+  is authored + chain-resolved here. Execution is pinned honestly in
+  ``test_flow20_etl_atlas.py`` (atlas CLI absent on PATH; service has no
+  migration-dir/sqlite parameters).
 * ``WorkflowRegistry`` (standard/registry) only discovers YAMLs with a
   top-level ``id``; the identity-format ETL YAMLs (the existing four and
   these five) are not registered there. Discovery here means the
@@ -131,6 +136,12 @@ EXPECTED_CHAINS: dict[str, list[str]] = {
     "query_explain": [
         "etl.query_engine",
         "etl.explain_analyze",
+        "etl.notify",
+    ],
+    "atlas_migrate_load": [
+        "etl.migration_status",
+        "etl.run_migrations",
+        "etl.database_load",
         "etl.notify",
     ],
     "tabular_transform": [
@@ -286,28 +297,45 @@ class TestDiscoveryParseResolution:
 
 
 # ---------------------------------------------------------------------------
-# 2. Row 21 blocker — pinned honestly, no dangling YAML authored
+# 2. Row 21 — authored + resolves (blocker flipped 2026-12-15)
 # ---------------------------------------------------------------------------
 
 
-class TestAtlasMigrateLoadBlocker:
-    def test_atlas_migrate_load_blocker(self):
-        """No @node / ETL_NODES alias wraps etl_migrations, so no YAML is authored.
+class TestAtlasMigrateLoadAuthored:
+    def test_atlas_migrate_load_authored_and_resolves(self):
+        """etl_nodes wraps etl_migrations via the multi_source_etl port.
 
-        A future ``etl.run_migrations`` workflow node (wrapping
-        ``run_migrations(conn_id, dry_run)``) plus a ``database_load`` step
-        would unblock ``atlas_migrate_load``; until then this test pins the
-        absence so the gap stays visible instead of shipping a dangling
-        tool_id.
+        ``etl.migration_status`` / ``etl.run_migrations`` workflow nodes
+        (delegating to ``migration_status(conn_id)`` /
+        ``run_migrations(conn_id, dry_run)`` through
+        ``integration/ports/multi_source_etl``) unblocked
+        ``atlas_migrate_load``: the YAML is authored and its full chain
+        resolves in ``ETL_NODES`` with exact node classes. Execution
+        (incl. the atlas-absent honest pin) lives in
+        ``test_flow20_etl_atlas.py``.
         """
-        from common_lib.modules.workflows.standard.nodes.etl_nodes import ETL_NODES
+        from common_lib.modules.workflows.standard.nodes.etl_nodes import (
+            ETL_NODES,
+            create_etl_node,
+        )
 
-        assert not (ETL_DIR / "atlas_migrate_load.workflow.yaml").exists()
-        assert not any("migration" in tool_id for tool_id in ETL_NODES)
+        assert (ETL_DIR / "atlas_migrate_load.workflow.yaml").is_file()
+        assert "etl.migration_status" in ETL_NODES
+        assert "etl.run_migrations" in ETL_NODES
+
+        steps = _steps("atlas_migrate_load")
+        assert [step["tool_id"] for step in steps] == EXPECTED_CHAINS[
+            "atlas_migrate_load"
+        ]
+        for step in steps:
+            node = create_etl_node(step["tool_id"], step["id"])
+            assert type(node) is ETL_NODES[step["tool_id"]]
 
         service_src = ETL_MIGRATIONS_SERVICE.read_text(encoding="utf-8")
         assert "def run_migrations" in service_src
         assert "def migration_status" in service_src
+        # The service functions stay plain (no @node there); discoverability
+        # is provided by the workflow nodes above, not by editing the service.
         assert "@node" not in service_src
 
 
