@@ -18,7 +18,10 @@ _ab_testing = None
 def _get_engine():
     global _engine
     if _engine is None:
-        from common_lib.modules.prompt_studio.prompts.services.template_engine import TemplateEngine
+        from common_lib.modules.prompt_studio.prompts.services.template_engine import (
+            TemplateEngine,
+        )
+
         _engine = TemplateEngine()
     return _engine
 
@@ -26,7 +29,10 @@ def _get_engine():
 def _get_version_mgr():
     global _version_mgr
     if _version_mgr is None:
-        from common_lib.modules.prompt_studio.prompts.services.version_manager import VersionManager
+        from common_lib.modules.prompt_studio.prompts.services.version_manager import (
+            VersionManager,
+        )
+
         _version_mgr = VersionManager()
     return _version_mgr
 
@@ -34,7 +40,10 @@ def _get_version_mgr():
 def _get_ab_testing():
     global _ab_testing
     if _ab_testing is None:
-        from common_lib.modules.prompt_studio.prompts.services.ab_testing import ABTesting
+        from common_lib.modules.prompt_studio.prompts.services.ab_testing import (
+            ABTesting,
+        )
+
         _ab_testing = ABTesting()
     return _ab_testing
 
@@ -76,21 +85,48 @@ def register_prompt_template_tools(mcp):
     def render_template(
         template_id: str,
         variables: Dict[str, Any],
+        undefined: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Render a prompt or report template with variable substitution.
 
-        Supports both YAML templates and Jinja2 templates.
+        Supports both YAML templates and Jinja2 templates (sandboxed).
 
         Args:
             template_id: Template ID to render (e.g. 'refactoring', 'expert_deep_dive')
             variables: Variables to substitute in the template
+            undefined: 'strict' (default) fails on missing variables naming
+                missing/available; 'lenient' is the legacy mode
 
         Returns:
-            Dict with 'rendered' text, 'variables_used', 'unresolved_variables'
+            Dict with 'rendered' text, 'variables_used', 'unresolved_variables',
+            plus 'success'/'error'/'error_type' on a typed refusal
         """
+        from common_lib.modules.prompt_studio.exceptions import TemplateRenderError
+
         engine = _get_engine()
-        result = engine.render(template_id, variables)
+        try:
+            result = engine.render(template_id, variables, undefined=undefined)
+        except TemplateRenderError as exc:
+            # Wave A3 migration: strict-undefined / sandbox refusals are typed
+            # results here, never an exception escaping the MCP tool.
+            return {
+                "success": False,
+                "error": exc.message,
+                "error_type": type(exc).__name__,
+                "render_id": "",
+                "template_id": template_id,
+                "template_type": "",
+                "rendered": "",
+                "variables_used": {},
+                "unresolved_variables": exc.details.get("missing_variables", []),
+                "available_variables": exc.details.get("available_variables", []),
+                "suggestion": exc.details.get("suggestion", {}),
+                "render_time_ms": 0,
+            }
         return {
+            "success": result.ok,
+            "error": result.error,
+            "error_type": None,
             "render_id": result.render_id,
             "template_id": result.template_id,
             "template_type": result.template_type,
@@ -192,8 +228,14 @@ def register_prompt_template_tools(mcp):
             Dict with 'version_id', 'version', 'tag'
         """
         mgr = _get_version_mgr()
-        entry = mgr.create_version(template_id, content, version=version, tag=tag, changelog=changelog)
-        return {"version_id": entry.version_id, "version": entry.version, "tag": entry.tag}
+        entry = mgr.create_version(
+            template_id, content, version=version, tag=tag, changelog=changelog
+        )
+        return {
+            "version_id": entry.version_id,
+            "version": entry.version,
+            "tag": entry.tag,
+        }
 
     @mcp.tool()
     def rollback_template(
@@ -215,7 +257,11 @@ def register_prompt_template_tools(mcp):
         entry = mgr.rollback(template_id, to_version)
         if not entry:
             return {"error": f"Version {to_version} not found"}
-        return {"version_id": entry.version_id, "version": entry.version, "changelog": entry.changelog}
+        return {
+            "version_id": entry.version_id,
+            "version": entry.version,
+            "changelog": entry.changelog,
+        }
 
     @mcp.tool()
     def compare_template_versions(
@@ -289,13 +335,21 @@ def register_prompt_template_tools(mcp):
         """
         ab = _get_ab_testing()
         result = ab.run_single(
-            experiment_id, variant_id, input_data,
-            rendered=rendered, latency_ms=latency_ms,
-            token_count=token_count, quality_score=quality_score,
+            experiment_id,
+            variant_id,
+            input_data,
+            rendered=rendered,
+            latency_ms=latency_ms,
+            token_count=token_count,
+            quality_score=quality_score,
         )
         if not result:
             return {"error": "Experiment not found"}
-        return {"result_id": result.result_id, "variant_id": result.variant_id, "latency_ms": result.latency_ms}
+        return {
+            "result_id": result.result_id,
+            "variant_id": result.variant_id,
+            "latency_ms": result.latency_ms,
+        }
 
     @mcp.tool()
     def analyze_ab_experiment(experiment_id: str) -> Dict[str, Any]:
