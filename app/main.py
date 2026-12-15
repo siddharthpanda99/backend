@@ -136,6 +136,38 @@ async def lifespan(app: FastAPI):
             init_db()
             _startup_info("Database initialized and models registered.")
 
+            # RSUME startup reconciliation: control-plane rows left
+            # ``running`` by a dead CLI/subagent process become
+            # ``interrupted`` (snapshot preserved). Only when the parity
+            # store already exists — Backend startup never creates it.
+            try:
+                from pathlib import Path as _RsPath
+
+                from common_lib.modules.cli.parity_store import (
+                    _default_db_path as _rs_db,
+                )
+
+                _rs_path = _RsPath(_rs_db())
+                if _rs_path.exists():
+                    from common_lib.modules.cli.tasks.control_plane import (
+                        reconcile_interrupted,
+                    )
+
+                    _rs_result = reconcile_interrupted(db_path=str(_rs_path))
+                    _rs_count = int(_rs_result.get("count") or 0)
+                    if _rs_count:
+                        _startup_warn(
+                            f"RSUME: {_rs_count} interrupted task(s) from a previous "
+                            "process reconciled (resume via cli.tasks.resume / "
+                            "cli.subagent.resume)"
+                        )
+                    else:
+                        _startup_debug(
+                            "RSUME: no interrupted control-plane tasks found"
+                        )
+            except Exception as _rs_exc:  # noqa: BLE001 — reconciliation never blocks boot
+                _startup_debug(f"RSUME reconciliation skipped: {_rs_exc}")
+
             # Persist Agent Factory config/tenant flags in the app database.
             try:
                 from app.core.agent_factory_bootstrap import (
@@ -1288,6 +1320,20 @@ def _spawn_background_tasks(app: FastAPI):
             print(f"Warning: Could not resume downloads: {e}")
 
     def _start_scheduler():
+        # Env kill-switch (default on = current behaviour): SCHEDULER_ENABLED=0
+        # skips loading/starting the disk cron jobs entirely (QA/demo boots).
+        _sched_raw = os.getenv("SCHEDULER_ENABLED")
+        if _sched_raw is not None and _sched_raw.strip().lower() in {
+            "0",
+            "false",
+            "no",
+            "off",
+            "disabled",
+        }:
+            print(
+                "Startup: Scheduler disabled via SCHEDULER_ENABLED=0 — cron jobs not started"
+            )
+            return
         try:
             from common_lib.modules.core_infrastructure.scheduler.service import (
                 get_scheduler_service,
