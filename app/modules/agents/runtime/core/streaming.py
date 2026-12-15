@@ -312,12 +312,254 @@ def _remembered_facts_from_trace_store(
     return facts
 
 
+def _bind_tool_session_context(session_id: str, active_session: Any) -> None:
+    """Bind this turn's chat ``session_id`` into the load-time builtin
+    tool contexts (fail-open).
+
+    Builtin tools (``compact_session`` above all) close over the
+    ``RuntimeContext`` created once at ``load_agent`` time, whose
+    ``session_config`` never receives the per-turn chat session id — the
+    streaming dispatcher held it only in graph state. Writing it into
+    every live ctx before the graph runs makes the tools' closures see
+    the current session. Gated by the same fail-open hydration flag as
+    the state hydration below (kill-switch symmetry).
+    """
+    try:
+        if isinstance(active_session, dict) and session_id:
+            active_session["session_id"] = session_id
+    except Exception:  # noqa: BLE001 — binding must never break a turn
+        pass
+    if not _session_hydration_enabled():
+        return
+    try:
+        from common_lib.modules.orchestration.agents.agent.execution.tools.builtins import (
+            bind_builtin_session_context,
+        )
+
+        bound = bind_builtin_session_context(
+            session_id,
+            active_session if isinstance(active_session, dict) else None,
+        )
+        logger.debug(
+            "[Streaming] Tool ctx session binding session=%s contexts=%d",
+            session_id,
+            bound,
+        )
+    except Exception as exc:  # noqa: BLE001 — binding must never break a turn
+        logger.debug("[Streaming] tool ctx session binding unavailable: %s", exc)
+
+
+# ── Prior-turn tool-result facts (FLOW20_CHAT_BELLS_ETRM B2/B4cont/B6) ────
+# Only ``remember_info`` inputs and user/final pairs hydrated across
+# turns; actual tool OUTPUTS (trade.get, valuation MTM, ...) lived only
+# in ``tool_end`` trace events and never reached later prompts, so a
+# follow-up turn denied numbers that earlier turns had computed. The
+# facts below are rebuilt from those same ``tool_end`` events (result
+# truncated to 1000 chars at record time — enough for scalar fields),
+# bounded and deduped, and injected as structured_state
+# ``prior_tool_facts`` plus a ``tool-evidence:`` block on the hydrated
+# transcript. Caller/checkpoint precedence is unchanged: facts are only
+# merged when the caller supplied no structured state (underneath
+# checkpoint values), and the transcript block only appears on the
+# trace-store history path.
+
+_TOOL_FACT_MAX_LINES = 25
+_TOOL_FACT_MAX_CHARS = 2500
+_TOOL_FACT_PER_TOOL_MAX = 12
+_TOOL_FACT_VALUE_MAX_CHARS = 80
+_TOOL_FACT_EXCLUDED_TOOLS = frozenset(
+    {"categorize_conversation_intent", "compact_session"}
+)
+_TOOL_FACT_SKIP_KEYS = frozenset({"created_at", "updated_at", "timestamp", "tool_name"})
+
+
+def _tool_fact_scalars(parsed: Any, depth: int = 0) -> list[tuple[str, str]]:
+    """Scalar ``(key, value)`` leaves of a parsed tool result (bounded)."""
+    if depth > 3:
+        return []
+    out: list[tuple[str, str]] = []
+    if isinstance(parsed, dict):
+        items = list(parsed.items())
+    elif isinstance(parsed, list):
+        # Scalar list entries carry no key semantics; only recurse.
+        items = [(None, child) for child in parsed]
+    else:
+        return out
+    for key, value in items:
+        if isinstance(value, (dict, list)):
+            out.extend(_tool_fact_scalars(value, depth + 1))
+        elif key is None or value is None:
+            continue
+        elif str(key).lower() in _TOOL_FACT_SKIP_KEYS:
+            continue
+        elif isinstance(value, bool):
+            out.append((str(key), "true" if value else "false"))
+        elif isinstance(value, (int, float)):
+            out.append((str(key), str(value)))
+        elif isinstance(value, str):
+            text = value.strip()
+            if text:
+                out.append((str(key), text[:_TOOL_FACT_VALUE_MAX_CHARS]))
+        if len(out) >= _TOOL_FACT_PER_TOOL_MAX:
+            break
+    return out
+
+
+def _extract_tool_result_facts(tool_name: str, raw: Any) -> list[tuple[str, str]]:
+    """Key scalar fields from one recorded tool result.
+
+    Results are recorded as (≤1000-char) strings — usually JSON. A
+    truncated JSON object still yields its complete leading pairs via a
+    regex fallback; anything unparseable yields no facts (never guessed).
+    """
+    if not tool_name or tool_name in _TOOL_FACT_EXCLUDED_TOOLS:
+        return []
+    if raw is None:
+        return []
+    text = raw if isinstance(raw, str) else json.dumps(raw, default=str)
+    text = text.strip()
+    if not text:
+        return []
+    parsed: Any = None
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        match = re.search(r"\{.*\}", text, re.S)
+        if match:
+            try:
+                parsed = json.loads(match.group(0))
+            except (ValueError, TypeError):
+                parsed = None
+    if parsed is not None:
+        return _tool_fact_scalars(parsed)
+    pairs: list[tuple[str, str]] = []
+    for key, value in re.findall(
+        r'"([A-Za-z0-9_.\-]{1,40})"\s*:\s*("(?:[^"\\]|\\.){0,80}"|-?\d[\d,.]*)',
+        text[:1000],
+    ):
+        if key.lower() in _TOOL_FACT_SKIP_KEYS:
+            continue
+        if value.startswith('"'):
+            try:
+                value = str(json.loads(value))
+            except (ValueError, TypeError):
+                value = value[1:-1]
+        pairs.append((key, value[:_TOOL_FACT_VALUE_MAX_CHARS]))
+        if len(pairs) >= _TOOL_FACT_PER_TOOL_MAX:
+            break
+    return pairs
+
+
+def _prior_tool_facts_from_trace_store(
+    trace_recorder: Any, session_id: str, since_created_at: str | None = None
+) -> list[str]:
+    """Compact ``tool: key=value, ...`` fact lines from prior tool ends.
+
+    Chronological; the latest value wins per (tool, key) and moves to
+    the end. Bounded to the most recent lines / characters. When a
+    compaction cutoff is given, only tool results recorded after it are
+    used (the summary replaces older evidence).
+    """
+    try:
+        # API default limit (rows are oldest-first): recent facts win via
+        # the ordered-dict overwrite below, bounded by the line/char caps.
+        events = (
+            trace_recorder.get_session_trace(
+                session_id, limit=1000, event_types=["tool_end"]
+            )
+            or []
+        )
+    except Exception as exc:  # noqa: BLE001 — hydration must never break a turn
+        logger.debug("[Streaming] prior tool facts read failed: %s", exc)
+        return []
+    ordered: dict[tuple[str, str], str] = {}
+    for row in events:  # oldest-first
+        if not isinstance(row, dict):
+            continue
+        if since_created_at:
+            created_at = row.get("created_at")
+            if isinstance(created_at, str) and created_at < since_created_at:
+                continue
+        tool_name = row.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name:
+            continue
+        for key, value in _extract_tool_result_facts(tool_name, row.get("tool_result")):
+            fact_key = (tool_name, key)
+            ordered.pop(fact_key, None)  # latest wins, moves to the end
+            ordered[fact_key] = value
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for (tool_name, key), value in ordered.items():
+        grouped.setdefault(tool_name, []).append((key, value))
+    lines = [
+        f"{tool_name}: " + ", ".join(f"{key}={value}" for key, value in items)
+        for tool_name, items in grouped.items()
+    ]
+    lines = lines[-_TOOL_FACT_MAX_LINES:]
+    while lines and len("\n".join(lines)) > _TOOL_FACT_MAX_CHARS:
+        lines.pop(0)
+    return lines
+
+
+def _parse_trace_payload(row: Any) -> dict[str, Any] | None:
+    """Parsed ``payload_json`` dict for a trace payload row, else None."""
+    if not isinstance(row, dict):
+        return None
+    parsed: Any = row.get("payload_json")
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except (ValueError, TypeError):
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _is_compaction_payload(row: dict[str, Any], parsed: dict[str, Any]) -> bool:
+    return row.get("payload_name") == "compaction_summary" or (
+        "compaction_summary" in parsed
+    )
+
+
+def _latest_compaction(
+    trace_recorder: Any, session_id: str
+) -> tuple[str | None, str | None]:
+    """``(summary_text, created_at)`` of the newest compaction payload."""
+    try:
+        payloads = (
+            trace_recorder.get_payloads_for_session(
+                session_id,
+                limit=200,
+                payload_types=["conversation_history"],
+            )
+            or []
+        )
+    except Exception as exc:  # noqa: BLE001 — hydration must never break a turn
+        logger.debug("[Streaming] compaction lookup failed: %s", exc)
+        return None, None
+    for row in payloads:  # newest-first: first match is the latest
+        parsed = _parse_trace_payload(row)
+        if parsed is None or not _is_compaction_payload(row, parsed):
+            continue
+        text = str(
+            parsed.get("compaction_summary") or parsed.get("summary") or ""
+        ).strip()
+        created_at = row.get("created_at")
+        return text or None, created_at if isinstance(created_at, str) else None
+    return None, None
+
+
 def _conversation_history_from_trace_store(trace_recorder: Any, session_id: str) -> str:
     """Rebuild the ``user:/assistant:`` transcript from trace payloads.
 
     Uses the per-turn ``conversation_history`` payloads streaming records
     at turn end (``{user_message, final_answer}``), bounded to the most
     recent turns / characters so a long session cannot blow the prompt.
+
+    A ``compaction_summary`` payload (written by the ``compact_session``
+    builtin) replaces every older turn: the summary leads, turns after
+    it follow verbatim (bounded). Prior-turn tool-result facts are
+    appended as a ``tool-evidence:`` block (post-compaction ones only
+    when a compaction cutoff exists) so numbers computed by earlier
+    turns' tools are visible to this turn's prompt.
     """
     try:
         payloads = (
@@ -331,17 +573,24 @@ def _conversation_history_from_trace_store(trace_recorder: Any, session_id: str)
     except Exception as exc:  # noqa: BLE001 — hydration must never break a turn
         logger.debug("[Streaming] session hydration history read failed: %s", exc)
         return ""
+    summary_line: str | None = None
+    compaction_cutoff: str | None = None
     turns: list[str] = []
     for row in reversed(payloads):  # newest-first → oldest-first
-        if not isinstance(row, dict):
+        parsed = _parse_trace_payload(row)
+        if parsed is None:
             continue
-        parsed: Any = row.get("payload_json")
-        if isinstance(parsed, str):
-            try:
-                parsed = json.loads(parsed)
-            except (ValueError, TypeError):
-                continue
-        if not isinstance(parsed, dict):
+        if _is_compaction_payload(row, parsed):
+            text = str(
+                parsed.get("compaction_summary") or parsed.get("summary") or ""
+            ).strip()
+            if text:
+                summary_line = f"assistant: [Session summary from compaction] {text}"
+                turns = []  # summary replaces all older turns
+            created_at = row.get("created_at")
+            compaction_cutoff = (
+                created_at if isinstance(created_at, str) else compaction_cutoff
+            )
             continue
         user_message = str(parsed.get("user_message") or "").strip()
         final_answer = str(parsed.get("final_answer") or "").strip()
@@ -349,8 +598,26 @@ def _conversation_history_from_trace_store(trace_recorder: Any, session_id: str)
             turns.append(f"user: {user_message}")
         if final_answer:
             turns.append(f"assistant: {final_answer}")
-    turns = turns[-(_SESSION_HYDRATION_MAX_TURNS * 2) :]
-    history = "\n".join(turns)
+    keep_turns = _SESSION_HYDRATION_MAX_TURNS * 2 - (1 if summary_line else 0)
+    turns = turns[-keep_turns:] if keep_turns > 0 else []
+    facts = _prior_tool_facts_from_trace_store(
+        trace_recorder, session_id, since_created_at=compaction_cutoff
+    )
+    evidence_block: list[str] = []
+    if facts:
+        evidence_block = ["[Prior tool evidence from earlier turns in this session]"]
+        evidence_block.extend(f"tool-evidence: {line}" for line in facts)
+
+    def _assemble() -> str:
+        head = [summary_line] if summary_line else []
+        return "\n".join(head + turns + evidence_block)
+
+    # Bounded assembly: drop oldest ordinary turns first; the summary
+    # line and the (already capped) evidence block are protected.
+    while turns and len(_assemble()) > _SESSION_HYDRATION_MAX_HISTORY_CHARS:
+        turns.pop(0)
+    parts = ([summary_line] if summary_line else []) + turns + evidence_block
+    history = "\n".join(parts)
     if len(history) > _SESSION_HYDRATION_MAX_HISTORY_CHARS:
         history = history[-_SESSION_HYDRATION_MAX_HISTORY_CHARS:]
     return history
@@ -424,6 +691,20 @@ def _hydrate_session_state(
         structured: dict[str, Any] = dict(caller_structured)
     else:
         structured = _remembered_facts_from_trace_store(trace_recorder, session_id)
+        # Prior-turn tool-result facts merge underneath checkpoint values
+        # (checkpoint wins on conflict, mirroring the remember_info merge).
+        _summary_text, _compaction_cutoff = _latest_compaction(
+            trace_recorder, session_id
+        )
+        _tool_facts = _prior_tool_facts_from_trace_store(
+            trace_recorder,
+            session_id,
+            since_created_at=_compaction_cutoff
+            if isinstance(_compaction_cutoff, str)
+            else None,
+        )
+        if _tool_facts:
+            structured["prior_tool_facts"] = _tool_facts
         if isinstance(checkpoint_structured, dict) and checkpoint_structured:
             structured.update(checkpoint_structured)
 
@@ -941,6 +1222,10 @@ async def _stream_agent_generator_inner(
         )
 
     agent = get_master_agent()
+    # Bind this turn's chat session_id into the load-time builtin tool
+    # contexts (compact_session closes over that ctx; without the binding
+    # it can never find the session — FLOW20_CHAT_BELLS_ETRM B4).
+    _bind_tool_session_context(session_id, active_session)
     trace_recorder = TraceRecorder(common_memory)
     # F2: when the wrapper opened a continued OTel span, its trace_id is
     # the DB recorder's trace_id too — one segment joins SSE events, span,
