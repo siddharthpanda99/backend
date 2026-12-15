@@ -13,7 +13,7 @@ import logging
 from typing import Any, Dict, List, Optional
 from pathlib import Path
 
-from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Query
+from fastapi import APIRouter, UploadFile, File, Depends, HTTPException, Query, Request
 from sqlmodel import Session, select, func
 from common_lib.modules.data_storage.database.connection import (
     get_session as get_db_session,
@@ -354,7 +354,7 @@ async def clear_session(req: ClearSessionRequest):
 
 
 @router.post("/stream")
-async def stream(req: StreamRequest):
+async def stream(req: StreamRequest, request: Request):
     # Merge the comprehensive chat settings object into this turn: persisted
     # per-session settings first, then the inline (per-request) overrides.
     from common_lib.modules.agents.chat_settings.service import (
@@ -391,6 +391,8 @@ async def stream(req: StreamRequest):
             reasoning_mode=bool(merged.get("reasoning_mode", False)),
             reasoning_plan_id=req.reasoning_plan_id,
             reasoning_level=str(merged.get("reasoning_level") or "brief"),
+            # F2: continue the caller's W3C trace for the SSE duration.
+            request_headers=dict(request.headers),
         ),
         media_type="text/event-stream",
     )

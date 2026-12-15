@@ -193,7 +193,7 @@ def _resolve_hitl_choice_from_decision(
         )
 
 
-async def stream_agent_generator(
+async def _stream_agent_generator_inner(
     message: str,
     session_id: str,
     decision: Optional[Dict[str, Any]] = None,
@@ -205,6 +205,7 @@ async def stream_agent_generator(
     reasoning_mode: bool = False,
     reasoning_plan_id: Optional[str] = None,
     reasoning_level: str = "brief",
+    trace_id_override: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """
     Stream LangGraph ``astream_events`` as SSE-formatted trace events.
@@ -264,7 +265,10 @@ async def stream_agent_generator(
 
     agent = get_master_agent()
     trace_recorder = TraceRecorder(common_memory)
-    trace_id = str(uuid.uuid4())
+    # F2: when the wrapper opened a continued OTel span, its trace_id is
+    # the DB recorder's trace_id too — one segment joins SSE events, span,
+    # and trace rows. Absent tracing, legacy uuid behaviour is unchanged.
+    trace_id = trace_id_override or str(uuid.uuid4())
     correlation_id = get_current_correlation_id()
     agent_id = active_session.get("agent_id", "unknown")
     provider = active_session.get("provider", "unknown")
@@ -1534,6 +1538,199 @@ async def stream_agent_generator(
             agent_id=agent_id,
             correlation_id=correlation_id,
         )
+
+
+def _normalize_trace_carrier(
+    request_headers: Any = None,
+    headers: Any = None,
+    traceparent: str | None = None,
+) -> dict[str, str]:
+    """Normalise any header shape (mapping / pairs / Starlette Headers)."""
+    carrier: dict[str, str] = {}
+    for source in (headers, request_headers):
+        if source is None:
+            continue
+        items: Any = None
+        if hasattr(source, "items"):
+            items = source.items()
+        else:
+            try:
+                items = list(source)
+            except TypeError:
+                items = None
+        for item in items or []:
+            try:
+                key, value = item
+            except Exception:  # noqa: BLE001 — malformed entry ignored
+                continue
+            if isinstance(key, bytes):
+                key = key.decode("latin-1")
+            if isinstance(value, bytes):
+                value = value.decode("latin-1")
+            carrier[str(key).lower()] = str(value)
+    if traceparent is not None:
+        carrier["traceparent"] = str(traceparent)
+    return carrier
+
+
+async def stream_agent_generator(
+    message: str,
+    session_id: str,
+    decision: Optional[Dict[str, Any]] = None,
+    agent_id: Optional[str] = None,
+    system_prompt: Optional[str] = None,
+    model_path: Optional[str] = None,
+    provider: Optional[str] = None,
+    loop_id: Optional[str] = None,
+    reasoning_mode: bool = False,
+    reasoning_plan_id: Optional[str] = None,
+    reasoning_level: str = "brief",
+    request_headers: Any = None,
+    headers: Any = None,
+    traceparent: str | None = None,
+) -> AsyncGenerator[str, None]:
+    """Public SSE generator (F2): continue the caller's trace for the stream.
+
+    Async-generator span lifetime (rule 14 §3.4 adapted): a plain
+    ``with start_server_span(...): yield`` inside an async generator leaks
+    the contextvar set by ``start_as_current_span`` across every yield to
+    the consumer and tears down unpredictably on disconnect. Instead the
+    span is created once (in the prologue, i.e. on first iteration) from
+    the extracted ``traceparent``/``tracestate`` carrier, and each pull on
+    the inner generator runs inside ``trace.use_span(span,
+    end_on_exit=False)`` — so downstream code observes the continued
+    ``trace_id`` during its step, while the consumer's context stays clean
+    between yields. The span is ended in ``finally``, including on client
+    disconnect (``GeneratorExit`` via ``aclose()``) and cancellation.
+    A malformed ``traceparent`` starts a fresh trace (logged, keys only)
+    and never fails the stream — mirroring the Backend cli router (F1).
+    Tracing unavailable degrades to span-less delegation.
+    """
+    carrier = _normalize_trace_carrier(request_headers, headers, traceparent)
+    span: Any = None
+    trace_mod: Any = None
+    span_trace_id: str | None = None
+    try:
+        from opentelemetry import trace as _trace_mod
+
+        from common_lib.modules.integration.core.tracing import (
+            InvalidTraceparentError as _InvalidTraceparentError,
+        )
+        from common_lib.modules.integration.core.tracing import (
+            extract_traceparent as _extract_traceparent,
+        )
+        from common_lib.modules.integration.core.tracing import (
+            get_tracer as _get_tracer,
+        )
+
+        trace_mod = _trace_mod
+        parent_context: Any = None
+        malformed = False
+        if carrier.get("traceparent") is not None:
+            try:
+                parent_context = _extract_traceparent(carrier)
+            except _InvalidTraceparentError:
+                malformed = True
+                logger.warning(
+                    "[Streaming] malformed traceparent ignored; fresh trace header_keys=%s",
+                    sorted(carrier),
+                )
+            except Exception as exc:  # noqa: BLE001 — telemetry never breaks stream
+                logger.debug("[Streaming] trace_extract_skipped: %s", exc)
+        tracer = _get_tracer(__name__)
+        span = tracer.start_span(
+            "POST /api/v1/agents/runtime/stream",
+            context=parent_context,
+            kind=_trace_mod.SpanKind.SERVER,
+            attributes={
+                "http.request.method": "POST",
+                "traceparent.present": carrier.get("traceparent") is not None,
+                "traceparent.malformed": malformed,
+            },
+        )
+        try:
+            ctx = span.get_span_context()
+            if ctx is not None and getattr(ctx, "is_valid", False):
+                span_trace_id = format(ctx.trace_id, "032x")
+        except Exception:  # noqa: BLE001 — logging aid only
+            span_trace_id = None
+        logger.info(
+            "[Streaming] stream span opened trace_id=%s traceparent_present=%s",
+            span_trace_id,
+            carrier.get("traceparent") is not None,
+        )
+    except Exception as exc:  # noqa: BLE001 — tracing must never break the stream
+        logger.debug("[Streaming] stream tracing unavailable: %s", exc)
+        span = None
+        trace_mod = None
+
+    inner = _stream_agent_generator_inner(
+        message,
+        session_id,
+        decision=decision,
+        agent_id=agent_id,
+        system_prompt=system_prompt,
+        model_path=model_path,
+        provider=provider,
+        loop_id=loop_id,
+        reasoning_mode=reasoning_mode,
+        reasoning_plan_id=reasoning_plan_id,
+        reasoning_level=reasoning_level,
+        trace_id_override=span_trace_id,
+    )
+    span_error = False
+    try:
+        while True:
+            try:
+                if span is not None and trace_mod is not None:
+                    with trace_mod.use_span(span, end_on_exit=False):
+                        chunk = await inner.__anext__()
+                else:
+                    chunk = await inner.__anext__()
+            except StopAsyncIteration:
+                break
+            if span_trace_id and isinstance(chunk, str) and chunk.startswith("data: "):
+                # Additive (G4): stamp the continued trace_id onto the SSE
+                # payload so emitted events share the caller's segment.
+                # Unparseable/non-dict chunks pass through byte-identical.
+                try:
+                    _payload = json.loads(chunk[6:].strip())
+                except Exception:  # noqa: BLE001
+                    _payload = None
+                if isinstance(_payload, dict) and "trace_id" not in _payload:
+                    _payload["trace_id"] = span_trace_id
+                    chunk = f"data: {json.dumps(_payload, default=str)}\n\n"
+            yield chunk
+    except GeneratorExit:
+        span_error = True
+        try:
+            span.set_attribute(
+                "status", "client_disconnect"
+            ) if span is not None else None
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    except BaseException as exc:  # noqa: BLE001 — record, then always re-raise
+        span_error = True
+        if span is not None:
+            try:
+                span.set_attribute("status", "error")
+                span.set_attribute("error.type", type(exc).__name__)
+            except Exception:  # noqa: BLE001
+                pass
+        raise
+    finally:
+        try:
+            await inner.aclose()
+        except Exception as exc:  # noqa: BLE001 — inner teardown must not mask
+            logger.debug("[Streaming] inner generator close failed: %s", exc)
+        if span is not None:
+            try:
+                if not span_error:
+                    span.set_attribute("status", "ok")
+                span.end()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("[Streaming] stream span end failed: %s", exc)
 
 
 # ---------------------------------------------------------------------------
