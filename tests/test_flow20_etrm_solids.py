@@ -12,8 +12,8 @@ Covers the previously-scaffolded nodes now wired to real code:
 3. RECON — ``etrm.reconciliation.run`` / ``detect_break`` wired to the pure
    ``etrm.reconciliation`` engine; mismatches persist append-only rows to
    the existing ``etrm_reconciliation_break`` table; ``etrm.dispute.open``
-   returns a structured dispute linked to the break (no dispute table
-   exists — none invented).
+   persists a dispute row to ``etrm_dispute`` linked to the break
+   (FLOWVERIF peripherals added that table).
 4. COAL — freight/demurrage/despatch/CV real arithmetic from supplied
    fields; missing rate/quantity -> structured ``not_configured`` finding
    (never literal "0"); tolerance finalisation blocks outside tolerance.
@@ -68,6 +68,7 @@ def tmp_engine(tmp_path, etrm_flags_on, monkeypatch):
     created = ensure_etrm_schema(engine)
     assert "etrm_limit" in created and "etrm_limit_override" in created
     assert "etrm_reconciliation_break" in created
+    assert "etrm_dispute" in created and len(created) == 22  # FLOWVERIF peripherals
     monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: engine)
     return engine
 
@@ -272,7 +273,7 @@ def test_recon_nodes_matched_mismatch_and_persisted_breaks(tmp_engine):
         dispute
     )
     assert dispute["amount_difference"] == "100000.00"
-    assert dispute["persisted"] is False  # no etrm_dispute table; structured dict
+    assert dispute["persisted"] is True  # etrm_dispute table (FLOWVERIF peripherals)
     assert str(dispute["dispute_id"]).startswith("dsp_")
 
 

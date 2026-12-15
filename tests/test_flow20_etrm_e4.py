@@ -285,8 +285,8 @@ def test_node_recon_and_dispute_nodes_are_scaffold_echoes_finding(
 
     ``run``/``detect_break`` wire the pure reconciliation engine (mismatch
     -> open break persisted to ``etrm_reconciliation_break``); ``dispute.open``
-    returns a structured dispute linked to the break (no dispute table
-    exists — none invented).
+    persists a dispute row to ``etrm_dispute`` linked to the break
+    (FLOWVERIF peripherals added that table).
     """
     from common_lib.modules.etrm.nodes.reconciliation_nodes import (
         etrm_dispute_open,
@@ -322,7 +322,7 @@ def test_node_recon_and_dispute_nodes_are_scaffold_echoes_finding(
     assert dispute["status"] == "open", dispute
     assert dispute["linked_break_id"] == run["breaks"][0]["id"]
     assert dispute["invoice_id"] == _INVOICE_ID
-    assert dispute["persisted"] is False
+    assert dispute["persisted"] is True  # etrm_dispute table (FLOWVERIF peripherals)
 
 
 def test_node_refusal_amount_mismatch_real_break_in_pure_recon_engine(seeded_engine):
