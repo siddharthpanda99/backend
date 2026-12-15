@@ -21,7 +21,9 @@ field is accepted by its service signature. The router loop convention
 as-read is ``/<segment>/<method_name with "-" for "_">``, so the
 effective paths are ``/assets/evaluate-acceptance`` etc.
 Live imported count measured 2026-12-15: 255 routes total
-(251 before this slice + 4), pinned in ``test_mechanics_routes``.
+(251 before this slice + 4), pinned in ``test_mechanics_routes``
+(WAVE0-2/6-ROUTES later raised the live total to 344; both pins
+moved with that slice).
 
 Collision audit (as-read, live): the ``assets`` segment did not exist
 before this slice (0 ``/assets/`` rows in the imported router), the 4
@@ -103,8 +105,10 @@ def test_assets_registered_counts_and_no_collisions(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    # Measured live total (251 pre-slice + 4) and no duplicate registration.
-    assert len(post_paths) == 255 == len(router.routes)
+    # Measured live total (251 pre-slice + 4; WAVE0-2/6-ROUTES later
+    # added 89 rows -> 344, pin moved with that slice) and no
+    # duplicate registration.
+    assert len(post_paths) == 344 == len(router.routes)
     assert len(paths) == len(post_paths)
     # New segment in full, nothing else under /assets/.
     assert {p for p in paths if p.startswith("/assets/")} == set(NEW_PATHS)

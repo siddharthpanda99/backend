@@ -124,9 +124,16 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # assignment; evaluation is pure over the caller's manifest
     # dict(s), deep-copied per call, gate failures are quarantine
     # data).
-    # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 255
-    assert len(router.routes) == 255
+    # + 89 WAVE0-2/6-ROUTES rows (save 5 / events 6 / survival 7 /
+    # inventory 6 / security 14 / crowd 8 / hunting 9 / law 13 /
+    # factions 6 / psych 5 / discovery 5 / vehicles-combat 5 — the
+    # Wave 0-2/6 mechanics facades; all eleven stateful segments join
+    # _STATEFUL_SEGMENTS except inventory, which is stateless with a
+    # caller-threaded state dict).
+    # Count measured live from the imported router 2026-12-15 (255),
+    # updated for WAVE0-2/6-ROUTES (+89 = 344).
+    assert len(post_routes) == 344
+    assert len(router.routes) == 344
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -230,3 +237,216 @@ def test_equipment_list_catalogue_200_empty_body(client):
 def test_unknown_module_path_404(client):
     resp = client.post(f"{BASE}/nope/nope", json={})
     assert resp.status_code == 404
+
+
+# ----------------------------------------------------------------------
+# WAVE0-2/6-ROUTES: save / events / survival / inventory / security /
+# crowd / hunting / law / factions / psych / discovery /
+# vehicles-combat registrations (89 rows, 255 -> 344).
+# ----------------------------------------------------------------------
+
+WAVE0_2_6_SEGMENT_COUNTS = {
+    "save": 5,
+    "events": 6,
+    "survival": 7,
+    "inventory": 6,
+    "security": 14,
+    "crowd": 8,
+    "hunting": 9,
+    "law": 13,
+    "factions": 6,
+    "psych": 5,
+    "discovery": 5,
+    "vehicles-combat": 5,
+}
+
+WAVE0_2_6_STATEFUL = {
+    "save",
+    "events",
+    "survival",
+    "security",
+    "crowd",
+    "hunting",
+    "law",
+    "factions",
+    "psych",
+    "discovery",
+    "vehicles-combat",
+}
+
+
+def test_wave0_2_6_registered_counts_and_stateful(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 344 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    for segment, expected in WAVE0_2_6_SEGMENT_COUNTS.items():
+        actual = {p for p in paths if p.startswith(f"/{segment}/")}
+        assert len(actual) == expected, segment
+    # Singleton decisions: stateful facades share one router-local
+    # instance per service class; inventory stays per-request.
+    assert WAVE0_2_6_STATEFUL <= set(_STATEFUL_SEGMENTS)
+    assert "inventory" not in _STATEFUL_SEGMENTS
+    # vehicles/apply-damage still belongs to the drivable facade; the
+    # combat registry lives on its own segment (no path collision).
+    assert "/vehicles/apply-damage" in paths
+    assert "/vehicles-combat/apply-damage" in paths
+
+
+def test_wave0_2_6_smoke_every_segment_not_404(client):
+    # One representative POST per new segment with an empty body:
+    # 200 (read/default-state ops) or a typed 400 (lookup ops) are
+    # both non-404; a 404 would mean the route never registered.
+    smoke_paths = [
+        "/save/list-saves",
+        "/events/list-events",
+        "/survival/get-physiology-state",
+        "/inventory/get-encumbrance",
+        "/security/get-network-state",
+        "/crowd/list-agents",
+        "/hunting/species-table",
+        "/law/list-units",
+        "/factions/get-territory-map",
+        "/psych/get-psych-state",
+        "/discovery/get-discoveries",
+        "/vehicles-combat/vehicle-state",
+    ]
+    for path in smoke_paths:
+        resp = client.post(f"{BASE}{path}", json={})
+        assert resp.status_code != 404, path
+        assert resp.status_code in (200, 400), (path, resp.status_code, resp.text)
+
+
+def test_save_create_list_load_continuity(client):
+    # Stateful segment: the sealed save created in one POST must be
+    # listable/loadable in later POSTs (one shared service instance).
+    profile_id = "wave0-save-profile"
+    created = client.post(
+        f"{BASE}/save/create-save",
+        json={
+            "profile_id": profile_id,
+            "payload": {"scene": "harbour", "hp": 7},
+            "schema_version": 1,
+        },
+    )
+    assert created.status_code == 200, created.text
+    cbody = created.json()
+    assert cbody["status"] == "ok"
+    assert cbody["profile_id"] == profile_id
+    save_id = cbody["save_id"]
+    assert save_id
+
+    listed = client.post(f"{BASE}/save/list-saves", json={"profile_id": profile_id})
+    assert listed.status_code == 200, listed.text
+    lbody = listed.json()
+    assert lbody["status"] == "ok"
+    assert lbody["count"] >= 1
+    assert save_id in {s["slot_id"] for s in lbody["saves"]} | {
+        s.get("save_id") for s in lbody["saves"]
+    }
+
+    loaded = client.post(f"{BASE}/save/load-save", json={"save_id": save_id})
+    assert loaded.status_code == 200, loaded.text
+    assert loaded.json()["status"] == "ok"
+
+
+def test_survival_get_tick_eat_continuity(client):
+    # Stateful segment: physiology persists across POSTs per profile.
+    # profile_id is not a declared request field; the service models
+    # ride extra="allow", so it passes through model_dump().
+    profile_id = "wave0-survival-profile"
+    got = client.post(
+        f"{BASE}/survival/get-physiology-state", json={"profile_id": profile_id}
+    )
+    assert got.status_code == 200, got.text
+    gbody = got.json()
+    assert gbody["status"] == "ok"
+    assert gbody["profile_id"] == profile_id
+
+    ticked = client.post(
+        f"{BASE}/survival/tick-physiology",
+        json={"profile_id": profile_id, "dt_seconds": 60.0},
+    )
+    assert ticked.status_code == 200, ticked.text
+    assert ticked.json()["profile_id"] == profile_id
+
+    ate = client.post(
+        f"{BASE}/survival/apply-eat",
+        json={"profile_id": profile_id, "nutrition": 10.0},
+    )
+    assert ate.status_code == 200, ate.text
+    abody = ate.json()
+    assert abody["status"] == "ok"
+    assert abody["profile_id"] == profile_id
+    assert "state" in abody
+
+
+def test_law_configure_add_unit_report_get_wanted(client):
+    # Stateful segment: zone graph + unit + wanted profile persist
+    # across POSTs on the one shared LawMechanicsService instance.
+    configured = client.post(
+        f"{BASE}/law/configure-world",
+        json={
+            "zones": ["wave0-a", "wave0-b"],
+            "distances": {"wave0-a": {"wave0-b": 10.0}},
+        },
+    )
+    assert configured.status_code == 200, configured.text
+    assert configured.json()["status"] == "ok"
+
+    unit = client.post(
+        f"{BASE}/law/add-unit",
+        json={"unit_id": "wave0-unit-1", "kind": "patrol", "zone": "wave0-a"},
+    )
+    assert unit.status_code == 200, unit.text
+    assert unit.json()["status"] == "ok"
+
+    reported = client.post(
+        f"{BASE}/law/report-crime",
+        json={
+            "profile_id": "wave0-suspect",
+            "crime_type": "theft",
+            "zone": "wave0-a",
+            "witnesses": 2,
+        },
+    )
+    assert reported.status_code == 200, reported.text
+    rbody = reported.json()
+    assert rbody["status"] == "ok"
+    assert rbody["heat_gain"] > 0.0
+
+    wanted = client.post(f"{BASE}/law/get-wanted", json={"profile_id": "wave0-suspect"})
+    assert wanted.status_code == 200, wanted.text
+    wbody = wanted.json()
+    assert wbody["status"] == "ok"
+    assert wbody["profile"]["profile_id"] == "wave0-suspect"
+
+
+def test_wave0_2_6_flag_off_503_typed(client, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/save/create-save",
+        json={"profile_id": "wave0-flag-off", "payload": {"x": 1}},
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+def test_vehicles_combat_flag_off_names_subflag(client, monkeypatch):
+    # vehicles-combat gates on GAME_MECHANICS_VEHICLES_ENABLED
+    # (parent-chained to the disabled master) inside the service.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/vehicles-combat/vehicle-state", json={"vehicle_id": "wave0-v"}
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "GAME_MECHANICS_VEHICLES_ENABLED" in detail["error"]
+    assert detail["details"] == {"flag": "GAME_MECHANICS_VEHICLES_ENABLED"}

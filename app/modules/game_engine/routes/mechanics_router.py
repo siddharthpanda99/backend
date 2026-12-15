@@ -108,6 +108,33 @@ rows on the new ``assets`` segment over ``AssetsMechanicsService``
 (``evaluate-acceptance`` / ``evaluate-fixture-harness`` /
 ``validate-manifest`` / ``preset-catalogue``, EXP-P2-56) — 4 methods,
 no other service_api methods for this slice lack routes.
+WAVE0-2/6-ROUTES adds 89 rows (255 -> 344 routes) registering the
+Wave 0-2/6 mechanics facades (``docs/research/game-mechanics-gap.md``
+§8 waves 0-2 + 6, serialized integration step): ``save`` (5 rows over
+``SaveMechanicsService``), ``events`` (6 over
+``EventsMechanicsService``), ``survival`` (7 over
+``SurvivalMechanicsService``), ``inventory`` (6 over
+``InventoryMechanicsService``), ``security`` (14 over
+``SecurityMechanicsService``), ``crowd`` (8 over
+``CrowdMechanicsService``), ``hunting`` (9 over
+``HuntingMechanicsService``), ``law`` (13 over
+``LawMechanicsService``), ``factions`` (6 over
+``FactionTickService``), ``psych`` (5 over
+``PsychMechanicsService``), ``discovery`` (5 over
+``DiscoveryLedgerService`` — the ``quests`` ledger facade, on its own
+segment so the pre-existing ``quests`` lifetime is untouched) and
+``vehicles-combat`` (5 over ``VehicleCombatMechanicsService`` — own
+segment because ``vehicles/apply-damage`` already belongs to
+``VehiclesMechanicsService``). Excluded deliberately (see Signature
+deviations): callable-taking ops (``save.register_migration``,
+``events.subscribe``), test-only resets (``hunting.reset_state``,
+``vehicles-combat.reset_state`` — no @node either), the
+``discovery_progress`` alias of ``completeness`` (the ephemeris
+precedent), and the @node-only pure surfaces with no ``service_api``
+facade to bind (``character/combat`` bullet-time verbs,
+``combat/customization`` pure catalogue fns — weapon/vehicle
+customization proper already lives on ``customization_router`` and
+the ``equipment`` segment, never duplicated here).
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -258,6 +285,27 @@ logging helper; acceptance evaluation is pure over the caller's
 manifest dict(s), deep-copied per call and never mutated, with gate
 failures returned as quarantine data, EXP-P2-56), so ``assets`` is
 deliberately *not* in ``_STATEFUL_SEGMENTS``.
+The Wave 0-2/6 segments (WAVE0-2/6-ROUTES) split the other way —
+verified as-read in each ``service_api.py``: ``save`` (``_store`` /
+``_profile_by_save`` dicts), ``events`` (owned ``EventBus``),
+``survival`` / ``psych`` (per-profile state dicts), ``security``
+(``_networks`` registry), ``crowd`` (``_agents`` registry), ``hunting``
+(animals/carcasses/trails world), ``law`` (zones/units/profiles/
+orders), ``factions`` (the ``FactionSystem`` holder used whenever
+``state`` is omitted), ``discovery`` (the internal ``DiscoveryLedger``
+used whenever ``records`` is omitted) and ``vehicles-combat``
+(``_vehicles`` registry) all hold instance state its sequence-shaped
+ops (create -> tick -> query) depend on between POSTs, so all eleven
+join ``_STATEFUL_SEGMENTS`` (router-local singletons per service
+class, the INT-3g mechanism — distinct instances from the facades'
+``get_default_*`` @node singletons; a discovery record published to
+the events bus therefore lands on the @node bus, not this router's
+``events`` instance). ``inventory`` is the deliberate exception:
+``InventoryMechanicsService`` defines no ``__init__`` and every op
+takes the inventory ``state`` dict in and returns a fresh one to
+thread (``add_item`` / ``remove_item`` / ``get_encumbrance`` /
+``movement_stats`` / ``can_carry`` / ``transfer_to``), so it stays
+per-request and out of ``_STATEFUL_SEGMENTS``.
 The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -328,6 +376,45 @@ edits — out of scope for this router):
   ``AssetsValidateManifestRequest`` so the existing mods row keeps its
   binding. The field sets coincide (``manifest`` / ``tenant_id``) but
   the services differ.
+- ``hunting`` (WAVE0-2/6-ROUTES): the service request models name
+  their first fields ``animal_id`` / ``carcass_id`` while
+  ``apply_hit(animal, ...)`` / ``harvest(carcass, ...)`` take
+  ``animal`` / ``carcass`` (the @node wrappers pass positionally), so
+  the generated kwargs handler cannot bind them verbatim; route-local
+  models ``_HuntingApplyHitRequest`` / ``_HuntingHarvestRequest``
+  mirror the method signatures (``animal`` / ``carcass`` accept an id
+  string, a dict, or an object — the service resolves all three).
+  ``hunting.TickRequest`` is imported aliased as
+  ``HuntingTickRequest`` (generic bare name, assets precedent).
+- ``survival`` / ``psych`` (WAVE0-2/6-ROUTES): every method takes
+  ``profile_id`` (default ``"default"``) but no request model declares
+  it; the service models use ``extra="allow"``, so a client-sent
+  ``profile_id`` passes through ``model_dump()`` to the method and an
+  omitted one takes the service default.
+- ``security.set_device_state`` (WAVE0-2/6-ROUTES): its ``tick``
+  kwarg is not in ``SetDeviceStateRequest`` and always takes the
+  service default over HTTP (the pre-existing deviation class).
+- Tenant-only ops with no service request model
+  (WAVE0-2/6-ROUTES) bind the shared route-local
+  ``_TenantOnlyRequest``: ``law.list_units`` / ``list_profiles`` /
+  ``export_state``, ``events.list_dead_letters``,
+  ``hunting.species_table`` (the loot/equipment empty-body pattern).
+  ``law.restore_state`` binds route-local ``_LawRestoreStateRequest``
+  (``state``), ``events.unsubscribe`` binds
+  ``_EventsUnsubscribeRequest`` (``subscription_id``),
+  ``events.publish_envelope`` binds ``_EventsPublishEnvelopeRequest``
+  (``event``) and ``discovery.has_discovered`` binds
+  ``_DiscoveryHasDiscoveredRequest`` — each mirrors its method
+  signature verbatim (the vendor-price-breakdown pattern).
+- ``discovery`` (WAVE0-2/6-ROUTES): ``discovery_progress`` is a pure
+  alias of ``completeness`` (``*args`` passthrough) and gets no second
+  route (the ``ephemeris`` precedent); ``factions.get_state`` reuses
+  ``TerritoryMapRequest`` (identical ``state`` / ``tenant_id`` fields,
+  the vendor-buy/sell precedent).
+- ``vehicles-combat`` (WAVE0-2/6-ROUTES) is gated by
+  ``GAME_MECHANICS_VEHICLES_ENABLED`` (parent-chained to
+  ``GAME_ENGINE_ENABLED``) inside the service, like every other
+  segment's service-level gate; the router adds no second gate.
 """
 
 from __future__ import annotations
@@ -444,6 +531,17 @@ from common_lib.modules.game_engine.mechanics.creatures.service_api import (
     TamingEvaluateRequest,
     TamingStepRequest,
 )
+from common_lib.modules.game_engine.mechanics.crowd.service_api import (
+    CrowdMechanicsService,
+    DensityAtRequest,
+    DensityGridRequest,
+    GetAgentRequest,
+    ListAgentsRequest,
+    SetGoalRequest,
+    SpawnAgentRequest,
+    TickCrowdRequest,
+    TriggerPanicRequest,
+)
 from common_lib.modules.game_engine.mechanics.destruction.service_api import (
     ApplyDeltaRequest,
     CollapseOrderRequest,
@@ -492,6 +590,20 @@ from common_lib.modules.game_engine.mechanics.equipment.service_api import (
     ValidateWeaponBuildRequest,
     WeaponCustomizationService,
 )
+from common_lib.modules.game_engine.mechanics.events.service_api import (
+    EventsMechanicsService,
+    ListEventsRequest,
+    PublishEventRequest,
+    ReplayEventsRequest,
+)
+from common_lib.modules.game_engine.mechanics.factions.service_api import (
+    ApplyFactionActionRequest,
+    FactionTickService,
+    RelationsRequest,
+    ReputationRequest,
+    TerritoryMapRequest,
+    TickFactionSystemRequest,
+)
 from common_lib.modules.game_engine.mechanics.farming.service_api import (
     AdvanceWorkOrderRequest,
     FarmingMechanicsService,
@@ -505,6 +617,35 @@ from common_lib.modules.game_engine.mechanics.food_web.service_api import (
     EcosystemStepRequest,
     FoodWebMechanicsService,
     KeystoneRemovalRequest,
+)
+from common_lib.modules.game_engine.mechanics.hunting.service_api import (
+    GetAnimalRequest,
+    GetCarcassRequest,
+    HuntingMechanicsService,
+    PerceiveRequest,
+    QueryTrailRequest,
+    SpawnPreyRequest,
+    TickRequest as HuntingTickRequest,
+)
+from common_lib.modules.game_engine.mechanics.inventory.service_api import (
+    AddItemRequest,
+    CanCarryRequest,
+    EncumbranceRequest,
+    InventoryMechanicsService,
+    RemoveItemRequest,
+    TransferRequest,
+)
+from common_lib.modules.game_engine.mechanics.law.service_api import (
+    AddUnitRequest,
+    ConfigureWorldRequest,
+    DispatchRequest,
+    GetWantedRequest,
+    LawMechanicsService,
+    ReleaseRequest,
+    ReportCrimeRequest,
+    ResolveEncounterRequest,
+    ServeSentenceRequest,
+    TickLawRequest,
 )
 from common_lib.modules.game_engine.mechanics.llm_dialogue.service_api import (
     AssembleContextRequest,
@@ -585,6 +726,14 @@ from common_lib.modules.game_engine.mechanics.physics.softbody.service_api impor
     JiggleStepRequest,
     SoftbodyMechanicsService,
 )
+from common_lib.modules.game_engine.mechanics.psych.service_api import (
+    CalmDownRequest,
+    CapabilityQueryRequest,
+    DesensitizeRequest,
+    GetPsychStateRequest,
+    PsychMechanicsService,
+    TickPsychRequest,
+)
 from common_lib.modules.game_engine.mechanics.quests.service_api import (
     ApplyLoreDiscoveryRequest,
     EvaluateDialogueRequest,
@@ -595,6 +744,13 @@ from common_lib.modules.game_engine.mechanics.quests.service_api import (
     RumourTickRequest,
     SeedLoreCodexRequest,
     SurfaceRumourRequest,
+)
+from common_lib.modules.game_engine.mechanics.quests.service_api_ledger import (
+    DiscoveryLedgerService,
+    DiscoveryProgressRequest,
+    ListDiscoveriesRequest,
+    RecordDiscoveryRequest,
+    VerifyDiscoveryRequest,
 )
 from common_lib.modules.game_engine.mechanics.rpg.service_api import (
     ApplyXpRequest,
@@ -609,6 +765,31 @@ from common_lib.modules.game_engine.mechanics.sailing.service_api import (
     CanBoardRequest,
     SailingMechanicsService,
     StepShipRequest,
+)
+from common_lib.modules.game_engine.mechanics.save.service_api import (
+    CreateSaveRequest,
+    DeleteSaveRequest,
+    ListSavesRequest,
+    LoadSaveRequest,
+    MigrateSaveRequest,
+    SaveMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.security.service_api import (
+    AcknowledgeAlarmRequest,
+    CheckAccessRequest,
+    CheckCredentialRequest,
+    DumpStateRequest,
+    GetNetworkStateRequest,
+    IssueCredentialRequest,
+    LoadStateRequest,
+    RegisterDeviceRequest,
+    RegisterNetworkRequest,
+    ResolveAlarmRequest,
+    RevokeCredentialRequest,
+    SecurityMechanicsService,
+    SetDeviceStateRequest,
+    TickNetworkRequest,
+    TriggerAlarmRequest,
 )
 from common_lib.modules.game_engine.mechanics.settlement.service_api import (
     SettlementMechanicsService,
@@ -662,6 +843,16 @@ from common_lib.modules.game_engine.mechanics.stealth.service_api import (
     StealthMechanicsService,
     TickAwarenessRequest,
 )
+from common_lib.modules.game_engine.mechanics.survival.service_api import (
+    ApplyCoolRequest,
+    ApplyDrinkRequest,
+    ApplyEatRequest,
+    ApplyRestRequest,
+    ApplyWarmRequest,
+    GetPhysiologyStateRequest,
+    SurvivalMechanicsService,
+    TickPhysiologyRequest,
+)
 from common_lib.modules.game_engine.mechanics.time.service_api import (
     BoundariesBetweenRequest,
     ClockAdvanceRequest,
@@ -696,6 +887,14 @@ from common_lib.modules.game_engine.mechanics.vehicles.service_api import (
     CreateVehicleRequest,
     StepVehicleRequest,
     VehiclesMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.vehicles.service_api_combat import (
+    CreateCombatVehicleRequest,
+    VehicleApplyDamageRequest,
+    VehicleCombatMechanicsService,
+    VehicleResolveAttackRequest,
+    VehicleStateRequest,
+    VehicleTickRequest,
 )
 from common_lib.modules.game_engine.mechanics.vfx.service_api import (
     BlastCalcRequest,
@@ -777,6 +976,97 @@ class _VendorPriceBreakdownRequest(BaseModel):
     relation_state: str = "neutral"
     haggle_mult: float = 1.0
     condition: float = 1.0
+    tenant_id: str | None = None
+
+
+class _TenantOnlyRequest(BaseModel):
+    """Route-local empty-body model for tenant-only Wave 0-2/6 ops.
+
+    ``law.list_units`` / ``list_profiles`` / ``export_state``,
+    ``events.list_dead_letters`` and ``hunting.species_table`` take
+    only ``tenant_id`` and their ``service_api`` layers define no
+    request model for them (see module docstring, Signature
+    deviations) — the loot/equipment empty-body pattern, shared.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    tenant_id: str | None = None
+
+
+class _LawRestoreStateRequest(BaseModel):
+    """Route-local model for ``law.restore_state`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    state: Any = None
+    tenant_id: str | None = None
+
+
+class _EventsUnsubscribeRequest(BaseModel):
+    """Route-local model for ``events.unsubscribe`` (mirrors signature).
+
+    ``events.subscribe`` itself (a callable handler) cannot cross
+    HTTP and has no route — see module docstring.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    subscription_id: str = ""
+    tenant_id: str | None = None
+
+
+class _EventsPublishEnvelopeRequest(BaseModel):
+    """Route-local model for ``events.publish_envelope`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    event: Any = None
+    tenant_id: str | None = None
+
+
+class _DiscoveryHasDiscoveredRequest(BaseModel):
+    """Route-local model for ``discovery.has_discovered`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    records: Any = None
+    discovered_by: str | None = None
+    subject_ref: str | None = None
+    verified_only: bool = False
+    tenant_id: str | None = None
+
+
+class _HuntingApplyHitRequest(BaseModel):
+    """Route-local model for ``hunting.apply_hit`` (mirrors signature).
+
+    The service model names the field ``animal_id`` but the method
+    takes ``animal`` (id string, dict, or object) — see module
+    docstring, Signature deviations.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    animal: Any = ""
+    zone: str | None = None
+    roll: float | None = None
+    aim_offset: Any = None
+    damage_scale: float = 1.0
+    tenant_id: str | None = None
+
+
+class _HuntingHarvestRequest(BaseModel):
+    """Route-local model for ``hunting.harvest`` (mirrors signature).
+
+    The service model names the field ``carcass_id`` but the method
+    takes ``carcass`` (id string, dict, or object) — see module
+    docstring, Signature deviations.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    carcass: Any = ""
+    tool_skill: float | None = None
     tenant_id: str | None = None
 
 
@@ -1470,6 +1760,301 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         AssetsValidateManifestRequest,
     ),
     ("assets", "preset_catalogue", AssetsMechanicsService, PresetCatalogueRequest),
+    # save (WAVE0-2/6-ROUTES, STATEFUL — sealed-envelope store owned by
+    # the instance, save IN _STATEFUL_SEGMENTS; register_migration
+    # takes a callable step and has no route)
+    ("save", "create_save", SaveMechanicsService, CreateSaveRequest),
+    ("save", "load_save", SaveMechanicsService, LoadSaveRequest),
+    ("save", "migrate_save", SaveMechanicsService, MigrateSaveRequest),
+    ("save", "list_saves", SaveMechanicsService, ListSavesRequest),
+    ("save", "delete_save", SaveMechanicsService, DeleteSaveRequest),
+    # events (WAVE0-2/6-ROUTES, STATEFUL — owned EventBus, events IN
+    # _STATEFUL_SEGMENTS; subscribe takes a callable handler and the
+    # bus property is not an op, neither has a route; unsubscribe /
+    # publish-envelope / list-dead-letters bind route-local models)
+    ("events", "publish_event", EventsMechanicsService, PublishEventRequest),
+    (
+        "events",
+        "publish_envelope",
+        EventsMechanicsService,
+        _EventsPublishEnvelopeRequest,
+    ),
+    (
+        "events",
+        "unsubscribe",
+        EventsMechanicsService,
+        _EventsUnsubscribeRequest,
+    ),
+    ("events", "list_events", EventsMechanicsService, ListEventsRequest),
+    ("events", "replay_events", EventsMechanicsService, ReplayEventsRequest),
+    ("events", "list_dead_letters", EventsMechanicsService, _TenantOnlyRequest),
+    # survival (WAVE0-2/6-ROUTES, STATEFUL — per-profile physiology
+    # store, survival IN _STATEFUL_SEGMENTS; profile_id rides the
+    # service models' extra="allow" pass-through, default "default")
+    (
+        "survival",
+        "get_physiology_state",
+        SurvivalMechanicsService,
+        GetPhysiologyStateRequest,
+    ),
+    (
+        "survival",
+        "tick_physiology",
+        SurvivalMechanicsService,
+        TickPhysiologyRequest,
+    ),
+    ("survival", "apply_eat", SurvivalMechanicsService, ApplyEatRequest),
+    ("survival", "apply_drink", SurvivalMechanicsService, ApplyDrinkRequest),
+    ("survival", "apply_rest", SurvivalMechanicsService, ApplyRestRequest),
+    ("survival", "apply_warm", SurvivalMechanicsService, ApplyWarmRequest),
+    ("survival", "apply_cool", SurvivalMechanicsService, ApplyCoolRequest),
+    # inventory (WAVE0-2/6-ROUTES, stateless — no __init__, the state
+    # dict is threaded by the caller, inventory NOT in
+    # _STATEFUL_SEGMENTS; EncumbranceRequest serves get_encumbrance
+    # and movement_stats, identical field sets)
+    ("inventory", "add_item", InventoryMechanicsService, AddItemRequest),
+    ("inventory", "remove_item", InventoryMechanicsService, RemoveItemRequest),
+    (
+        "inventory",
+        "get_encumbrance",
+        InventoryMechanicsService,
+        EncumbranceRequest,
+    ),
+    (
+        "inventory",
+        "movement_stats",
+        InventoryMechanicsService,
+        EncumbranceRequest,
+    ),
+    ("inventory", "can_carry", InventoryMechanicsService, CanCarryRequest),
+    ("inventory", "transfer_to", InventoryMechanicsService, TransferRequest),
+    # security (WAVE0-2/6-ROUTES, STATEFUL — owned network registry,
+    # security IN _STATEFUL_SEGMENTS; set_device_state's tick kwarg
+    # takes the service default over HTTP, see module docstring)
+    (
+        "security",
+        "register_network",
+        SecurityMechanicsService,
+        RegisterNetworkRequest,
+    ),
+    (
+        "security",
+        "register_device",
+        SecurityMechanicsService,
+        RegisterDeviceRequest,
+    ),
+    (
+        "security",
+        "set_device_state",
+        SecurityMechanicsService,
+        SetDeviceStateRequest,
+    ),
+    (
+        "security",
+        "issue_credential",
+        SecurityMechanicsService,
+        IssueCredentialRequest,
+    ),
+    (
+        "security",
+        "revoke_credential",
+        SecurityMechanicsService,
+        RevokeCredentialRequest,
+    ),
+    (
+        "security",
+        "check_credential",
+        SecurityMechanicsService,
+        CheckCredentialRequest,
+    ),
+    (
+        "security",
+        "check_access",
+        SecurityMechanicsService,
+        CheckAccessRequest,
+    ),
+    (
+        "security",
+        "trigger_alarm",
+        SecurityMechanicsService,
+        TriggerAlarmRequest,
+    ),
+    (
+        "security",
+        "acknowledge_alarm",
+        SecurityMechanicsService,
+        AcknowledgeAlarmRequest,
+    ),
+    (
+        "security",
+        "resolve_alarm",
+        SecurityMechanicsService,
+        ResolveAlarmRequest,
+    ),
+    ("security", "tick_network", SecurityMechanicsService, TickNetworkRequest),
+    (
+        "security",
+        "get_network_state",
+        SecurityMechanicsService,
+        GetNetworkStateRequest,
+    ),
+    ("security", "dump_state", SecurityMechanicsService, DumpStateRequest),
+    ("security", "load_state", SecurityMechanicsService, LoadStateRequest),
+    # crowd (WAVE0-2/6-ROUTES, STATEFUL — owned agent registry, crowd
+    # IN _STATEFUL_SEGMENTS)
+    ("crowd", "spawn_agent", CrowdMechanicsService, SpawnAgentRequest),
+    ("crowd", "tick_crowd", CrowdMechanicsService, TickCrowdRequest),
+    ("crowd", "set_goal", CrowdMechanicsService, SetGoalRequest),
+    ("crowd", "trigger_panic", CrowdMechanicsService, TriggerPanicRequest),
+    ("crowd", "get_agent", CrowdMechanicsService, GetAgentRequest),
+    ("crowd", "list_agents", CrowdMechanicsService, ListAgentsRequest),
+    ("crowd", "density_at", CrowdMechanicsService, DensityAtRequest),
+    ("crowd", "get_density_grid", CrowdMechanicsService, DensityGridRequest),
+    # hunting (WAVE0-2/6-ROUTES, STATEFUL — one in-memory world held by
+    # the instance, hunting IN _STATEFUL_SEGMENTS; apply-hit / harvest
+    # bind route-local models, species-table the tenant-only model;
+    # reset_state is a test/host helper with no route)
+    ("hunting", "spawn_prey", HuntingMechanicsService, SpawnPreyRequest),
+    ("hunting", "get_animal", HuntingMechanicsService, GetAnimalRequest),
+    ("hunting", "get_carcass", HuntingMechanicsService, GetCarcassRequest),
+    ("hunting", "species_table", HuntingMechanicsService, _TenantOnlyRequest),
+    ("hunting", "perceive", HuntingMechanicsService, PerceiveRequest),
+    ("hunting", "apply_hit", HuntingMechanicsService, _HuntingApplyHitRequest),
+    ("hunting", "tick", HuntingMechanicsService, HuntingTickRequest),
+    ("hunting", "harvest", HuntingMechanicsService, _HuntingHarvestRequest),
+    ("hunting", "query_trail", HuntingMechanicsService, QueryTrailRequest),
+    # law (WAVE0-2/6-ROUTES, STATEFUL — owned zones/units/profiles/
+    # orders world, law IN _STATEFUL_SEGMENTS; list-*/export-state
+    # bind the tenant-only model, restore-state its route-local model)
+    ("law", "configure_world", LawMechanicsService, ConfigureWorldRequest),
+    ("law", "add_unit", LawMechanicsService, AddUnitRequest),
+    ("law", "report_crime", LawMechanicsService, ReportCrimeRequest),
+    ("law", "tick_law", LawMechanicsService, TickLawRequest),
+    ("law", "get_wanted", LawMechanicsService, GetWantedRequest),
+    ("law", "dispatch", LawMechanicsService, DispatchRequest),
+    (
+        "law",
+        "resolve_encounter",
+        LawMechanicsService,
+        ResolveEncounterRequest,
+    ),
+    ("law", "serve_sentence", LawMechanicsService, ServeSentenceRequest),
+    ("law", "release", LawMechanicsService, ReleaseRequest),
+    ("law", "list_units", LawMechanicsService, _TenantOnlyRequest),
+    ("law", "list_profiles", LawMechanicsService, _TenantOnlyRequest),
+    ("law", "export_state", LawMechanicsService, _TenantOnlyRequest),
+    ("law", "restore_state", LawMechanicsService, _LawRestoreStateRequest),
+    # factions (WAVE0-2/6-ROUTES, STATEFUL — the FactionSystem holder
+    # mutates when state is omitted, factions IN _STATEFUL_SEGMENTS;
+    # get_state reuses TerritoryMapRequest, discovery_progress-style
+    # alias pattern in reverse — identical fields, one model)
+    (
+        "factions",
+        "tick_faction_system",
+        FactionTickService,
+        TickFactionSystemRequest,
+    ),
+    (
+        "factions",
+        "apply_faction_action",
+        FactionTickService,
+        ApplyFactionActionRequest,
+    ),
+    (
+        "factions",
+        "get_territory_map",
+        FactionTickService,
+        TerritoryMapRequest,
+    ),
+    ("factions", "get_relations", FactionTickService, RelationsRequest),
+    ("factions", "get_reputation", FactionTickService, ReputationRequest),
+    (
+        "factions",
+        "get_state",
+        FactionTickService,
+        TerritoryMapRequest,
+    ),
+    # psych (WAVE0-2/6-ROUTES, STATEFUL — per-profile psych store,
+    # psych IN _STATEFUL_SEGMENTS; profile_id rides extra="allow"
+    # like survival)
+    ("psych", "get_psych_state", PsychMechanicsService, GetPsychStateRequest),
+    ("psych", "tick_psych", PsychMechanicsService, TickPsychRequest),
+    (
+        "psych",
+        "capability_query",
+        PsychMechanicsService,
+        CapabilityQueryRequest,
+    ),
+    ("psych", "calm_down", PsychMechanicsService, CalmDownRequest),
+    ("psych", "desensitize", PsychMechanicsService, DesensitizeRequest),
+    # discovery (WAVE0-2/6-ROUTES, STATEFUL — the internal ledger
+    # mutates when records is omitted, discovery IN
+    # _STATEFUL_SEGMENTS on its own segment; has-discovered binds a
+    # route-local model; the discovery_progress alias omitted)
+    (
+        "discovery",
+        "record_discovery",
+        DiscoveryLedgerService,
+        RecordDiscoveryRequest,
+    ),
+    (
+        "discovery",
+        "verify_discovery",
+        DiscoveryLedgerService,
+        VerifyDiscoveryRequest,
+    ),
+    (
+        "discovery",
+        "get_discoveries",
+        DiscoveryLedgerService,
+        ListDiscoveriesRequest,
+    ),
+    (
+        "discovery",
+        "has_discovered",
+        DiscoveryLedgerService,
+        _DiscoveryHasDiscoveredRequest,
+    ),
+    (
+        "discovery",
+        "completeness",
+        DiscoveryLedgerService,
+        DiscoveryProgressRequest,
+    ),
+    # vehicles-combat (WAVE0-2/6-ROUTES, STATEFUL — owned combat-
+    # vehicle registry, vehicles-combat IN _STATEFUL_SEGMENTS on its
+    # own segment (vehicles/apply-damage already belongs to the
+    # drivable-vehicle facade); reset_state excluded, test helper)
+    (
+        "vehicles-combat",
+        "create_combat_vehicle",
+        VehicleCombatMechanicsService,
+        CreateCombatVehicleRequest,
+    ),
+    (
+        "vehicles-combat",
+        "vehicle_state",
+        VehicleCombatMechanicsService,
+        VehicleStateRequest,
+    ),
+    (
+        "vehicles-combat",
+        "apply_damage",
+        VehicleCombatMechanicsService,
+        VehicleApplyDamageRequest,
+    ),
+    (
+        "vehicles-combat",
+        "tick_vehicle",
+        VehicleCombatMechanicsService,
+        VehicleTickRequest,
+    ),
+    (
+        "vehicles-combat",
+        "resolve_attack",
+        VehicleCombatMechanicsService,
+        VehicleResolveAttackRequest,
+    ),
 )
 
 
@@ -1522,8 +2107,33 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # no ``__init__``, no instance mutation beyond the static ``_run``
 # helper; manifest dict(s) are threaded by the caller and deep-copied
 # per call, evaluation is pure over them.
+# Wave 0-2/6 segments (WAVE0-2/6-ROUTES) are present — each facade
+# owns instance state its sequence depends on (save store, event bus,
+# physiology/psych profile stores, security network registry, crowd
+# agents, hunting world, law world, faction-system holder, discovery
+# ledger, combat-vehicle registry). ``inventory`` is verified
+# stateless (no ``__init__``; state dict threaded by the caller) and
+# stays absent.
 # See module docstring.
-_STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
+_STATEFUL_SEGMENTS = frozenset(
+    {
+        "collaboration",
+        "crowd",
+        "discovery",
+        "events",
+        "factions",
+        "hunting",
+        "law",
+        "minigames",
+        "psych",
+        "save",
+        "security",
+        "survival",
+        "vehicles",
+        "vehicles-combat",
+        "economy",
+    }
+)
 _SERVICE_SINGLETONS: dict[type, Any] = {}
 
 
