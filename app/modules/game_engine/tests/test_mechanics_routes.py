@@ -80,9 +80,18 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # (EXP-P2-12; codex entries / rumours dict-threaded by the caller) /
     # equipment scale-build (EXP-P2-17); cosmetics / quests / equipment
     # are NOT stateful (no __init__ / no instance-state assignment).
+    # + 7 L2-ROUTES-05 rows: combat martial-economy-hud (EXP-P2-18;
+    # stateless — no __init__, state/defense dicts parsed per call) /
+    # character set-saved-outfit-favourite + assign-loadout-slot +
+    # clear-loadout-slot + loadout-view (EXP-P2-19; __init__ stores
+    # only the delegate, loadout methods run pure expansions2 fns over
+    # copied wardrobe dicts threaded by the caller) / llm-dialogue
+    # assemble-context + generate-template-line (EXP-P2-25; new kebab
+    # segment, stateless — no __init__, packet dict threaded by the
+    # caller); none of combat / character / llm-dialogue is stateful.
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 226
-    assert len(router.routes) == 226
+    assert len(post_routes) == 233
+    assert len(router.routes) == 233
 
 
 def test_rpg_compute_stats_200_shape(client):

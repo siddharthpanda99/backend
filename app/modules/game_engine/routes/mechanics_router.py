@@ -64,7 +64,16 @@ EXP-P2-13), the 4 lore rows on the existing ``quests`` segment
 ``surface-rumour``, EXP-QUEST-05 / EXP-P2-12) and ``scale-build`` on
 the existing ``equipment`` segment over ``WeaponCustomizationService``
 (EXP-EQUIP-08 / EXP-P2-17) — 7 methods, no other service_api methods
-for these slices lack routes.
+for these slices lack routes. L2-ROUTES-05 adds 7 rows (226 -> 233
+routes): ``martial-economy-hud`` on the existing ``combat`` segment
+over ``CombatMechanicsService`` (EXP-MART-04 / EXP-P2-18), the 4
+loadout rows on the existing ``character`` segment over
+``CharacterMechanicsService`` (``set-saved-outfit-favourite`` /
+``assign-loadout-slot`` / ``clear-loadout-slot`` / ``loadout-view``,
+EXP-CHAR-07 / EXP-P2-19) and the 2 rows on the new ``llm-dialogue``
+segment over ``LlmDialogueMechanicsService`` (``assemble-context`` /
+``generate-template-line``, EXP-P2-25) — 7 methods, no other
+service_api methods for these slices lack routes.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -134,7 +143,23 @@ threaded by the caller between POSTs, EXP-P2-12; and
 ``WeaponCustomizationService`` likewise defines no ``__init__`` and
 no method assigns instance state — ``scale_build`` resolves purely
 from its args over module-level catalogue data, EXP-P2-17), so none
-of those three segments is in ``_STATEFUL_SEGMENTS``. ``economy``
+of those three segments is in ``_STATEFUL_SEGMENTS``. ``combat`` /
+``character`` / ``llm-dialogue`` likewise stay per-request after
+L2-ROUTES-05 (verified as-read in their ``service_api.py`` files:
+``CombatMechanicsService`` defines no ``__init__`` and no method
+assigns instance state — only the static ``_run`` logging helper
+uses ``self`` — and ``martial_economy_hud`` parses the caller's
+``state`` / ``defense`` dicts fresh per call, EXP-P2-18;
+``CharacterMechanicsService.__init__`` stores only the optional
+delegate (itself holding only optional def config), and the 4
+loadout methods never touch the delegate — they run the pure
+``expansions2`` functions over a copy of the caller's wardrobe dict
+and return ``resulting_state`` for the caller to thread, EXP-P2-19;
+``LlmDialogueMechanicsService`` defines no ``__init__`` and no method
+assigns instance state — only the static ``_run`` logging helper
+uses ``self`` — with the assembled packet dict threaded by the
+caller into ``generate_template_line``, EXP-P2-25), so none of those
+segments is in ``_STATEFUL_SEGMENTS``. ``economy``
 needs no new decision for its ``vendor-price-breakdown`` row: the
 segment is already stateful for the ledger rows (see above) and
 sharing that singleton is harmless for this row — the breakdown
@@ -240,9 +265,13 @@ from common_lib.modules.game_engine.mechanics.camera.service_api import (
 )
 from common_lib.modules.game_engine.mechanics.character.service_api import (
     ApplyEquipRequest,
+    AssignLoadoutRequest,
     CharacterMechanicsService,
+    ClearLoadoutRequest,
     DyeResolveRequest,
     ListOutfitCatalogueRequest,
+    LoadoutViewRequest,
+    SetSavedOutfitFavouriteRequest,
     ValidateWardrobeRequest,
 )
 from common_lib.modules.game_engine.mechanics.collaboration.service_api import (
@@ -269,6 +298,7 @@ from common_lib.modules.game_engine.mechanics.combat.service_api import (
     InputBufferDrainRequest,
     InputBufferFlushRequest,
     InputBufferPushRequest,
+    MartialEconomyHudRequest,
     ResolveMartialHitRequest,
     ResolveWeaponHitRequest,
     TagAssistCooldownRemainingRequest,
@@ -358,6 +388,11 @@ from common_lib.modules.game_engine.mechanics.food_web.service_api import (
     EcosystemStepRequest,
     FoodWebMechanicsService,
     KeystoneRemovalRequest,
+)
+from common_lib.modules.game_engine.mechanics.llm_dialogue.service_api import (
+    AssembleContextRequest,
+    GenerateTemplateLineRequest,
+    LlmDialogueMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.loot.service_api import (
     ExpectedValueRequest,
@@ -680,6 +715,15 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("combat", "input_buffer_push", CombatMechanicsService, InputBufferPushRequest),
     ("combat", "input_buffer_drain", CombatMechanicsService, InputBufferDrainRequest),
     ("combat", "input_buffer_flush", CombatMechanicsService, InputBufferFlushRequest),
+    # martial economy HUD (L2-ROUTES-05 / EXP-P2-18; stateless —
+    # CombatMechanicsService has no __init__ / instance state, combat
+    # NOT in _STATEFUL_SEGMENTS; state/defense dicts parsed per call)
+    (
+        "combat",
+        "martial_economy_hud",
+        CombatMechanicsService,
+        MartialEconomyHudRequest,
+    ),
     # stealth
     ("stealth", "sample_perception", StealthMechanicsService, SamplePerceptionRequest),
     ("stealth", "tick_awareness", StealthMechanicsService, TickAwarenessRequest),
@@ -1100,6 +1144,30 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ),
     ("character", "apply_equip", CharacterMechanicsService, ApplyEquipRequest),
     ("character", "dye_resolve", CharacterMechanicsService, DyeResolveRequest),
+    # wardrobe favourite / loadout slots (L2-ROUTES-05 / EXP-P2-19;
+    # stateless — __init__ stores only the delegate, the loadout
+    # methods run pure expansions2 fns over a copy of the caller's
+    # wardrobe dict and return resulting_state to thread; character
+    # NOT in _STATEFUL_SEGMENTS)
+    (
+        "character",
+        "set_saved_outfit_favourite",
+        CharacterMechanicsService,
+        SetSavedOutfitFavouriteRequest,
+    ),
+    (
+        "character",
+        "assign_loadout_slot",
+        CharacterMechanicsService,
+        AssignLoadoutRequest,
+    ),
+    (
+        "character",
+        "clear_loadout_slot",
+        CharacterMechanicsService,
+        ClearLoadoutRequest,
+    ),
+    ("character", "loadout_view", CharacterMechanicsService, LoadoutViewRequest),
     # collaboration (INT-3g, STATEFUL — module-level singleton, see docstring)
     (
         "collaboration",
@@ -1145,6 +1213,23 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("vehicles", "create_vehicle", VehiclesMechanicsService, CreateVehicleRequest),
     ("vehicles", "step_vehicle", VehiclesMechanicsService, StepVehicleRequest),
     ("vehicles", "apply_damage", VehiclesMechanicsService, ApplyDamageRequest),
+    # llm-dialogue (L2-ROUTES-05 / EXP-P2-25; new kebab segment —
+    # legacy underscore segments ai_agents/food_web keep their URLs;
+    # stateless — LlmDialogueMechanicsService has no __init__ /
+    # instance state, the assembled packet dict is threaded by the
+    # caller; NOT in _STATEFUL_SEGMENTS)
+    (
+        "llm-dialogue",
+        "assemble_context",
+        LlmDialogueMechanicsService,
+        AssembleContextRequest,
+    ),
+    (
+        "llm-dialogue",
+        "generate_template_line",
+        LlmDialogueMechanicsService,
+        GenerateTemplateLineRequest,
+    ),
 )
 
 
@@ -1167,6 +1252,12 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # (cosmetics/quests beyond the static ``_run`` helper); packs /
 # codex-entries / rumours lists are threaded by the caller, and
 # ``scale_build`` is pure over module-level catalogue data.
+# ``combat`` (L2-ROUTES-05 martial row), ``character`` (L2-ROUTES-05
+# loadout rows) and the new ``llm-dialogue`` segment are likewise
+# deliberately absent — no instance mutation (combat/llm-dialogue
+# beyond the static ``_run`` helper; character stores only the
+# delegate and its loadout methods bypass it); state/defense,
+# wardrobe and packet dicts are threaded by the caller.
 # ``economy`` is already present (ledger rows); its pure
 # ``vendor_price_breakdown`` row simply shares that singleton.
 # See module docstring.
