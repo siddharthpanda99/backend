@@ -61,7 +61,7 @@ _CONTEXT = {
     "prior_hits": 5,
     "is_final_round": True,
 }
-_FINISH..._HIGH = {
+_FINISHER_HIGH = {
     "id": "f1",
     "inputs": ["F", "B"],
     "gore_min_level": "high",
@@ -238,7 +238,7 @@ def test_brutality_and_finisher_gates_smoke(client):
 
     gore_gate = client.post(
         f"{BASE}/combat/finisher-gore-gate",
-        json={"finisher": _FINISH..._HIGH, "gore_level": "low"},
+        json={"finisher": _FINISHER_HIGH, "gore_level": "low"},
     )
     assert gore_gate.status_code == 200
     assert gore_gate.json()["result"]["allowed"] is False
@@ -246,7 +246,7 @@ def test_brutality_and_finisher_gates_smoke(client):
 
     pack = client.post(
         f"{BASE}/combat/finisher-cosmetic-pack",
-        json={"finisher": _FINISH..._HIGH, "gore_level": "low"},
+        json={"finisher": _FINISHER_HIGH, "gore_level": "low"},
     )
     assert pack.status_code == 200
     assert pack.json()["result"]["unlocked"] is False
@@ -255,7 +255,7 @@ def test_brutality_and_finisher_gates_smoke(client):
     gated = client.post(
         f"{BASE}/combat/gated-finish-check",
         json={
-            "finisher": _FINISH..._HIGH,
+            "finisher": _FINISHER_HIGH,
             "context": {"dist_m": 0.5},
             "gore_level": "low",
         },
@@ -267,7 +267,7 @@ def test_brutality_and_finisher_gates_smoke(client):
     allowed = client.post(
         f"{BASE}/combat/gated-finish-check",
         json={
-            "finisher": _FINISH..._HIGH,
+            "finisher": _FINISHER_HIGH,
             "context": {"dist_m": 0.5},
             "gore_level": "high",
         },
