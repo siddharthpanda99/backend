@@ -63,6 +63,7 @@ async def _collect_turn_async(
         reasoning_mode=bool(params.get("reasoning_mode", False)),
         reasoning_plan_id=params.get("reasoning_plan_id"),
         reasoning_level=str(params.get("reasoning_level") or "brief"),
+        tool_ids=params.get("tool_ids") or None,
     )
     transcript: list[dict[str, Any]] = []
     final_answer: str = ""

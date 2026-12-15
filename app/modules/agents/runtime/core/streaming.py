@@ -316,6 +316,7 @@ async def _stream_agent_generator_inner(
     reasoning_plan_id: Optional[str] = None,
     reasoning_level: str = "brief",
     trace_id_override: str | None = None,
+    tool_ids: Optional[list[str]] = None,
 ) -> AsyncGenerator[str, None]:
     """
     Stream LangGraph ``astream_events`` as SSE-formatted trace events.
@@ -346,8 +347,20 @@ async def _stream_agent_generator_inner(
     current_provider = active_session.get("provider")
     current_model = active_session.get("model")
 
-    if (req_provider and req_provider != current_provider) or (
-        req_model and req_model != current_model
+    # FLOWVERIF: effective tool_ids (chat settings merged with usecase
+    # launch tools_allow globs by apply_settings_to_request) reload the
+    # agent when they differ from the active whitelist. Empty/None keeps
+    # legacy behaviour (active whitelist reused, no reload on this alone).
+    _effective_tool_ids = (
+        list(tool_ids) if tool_ids else active_session.get("whitelist")
+    )
+    _tool_ids_changed = bool(tool_ids) and set(tool_ids) != set(
+        active_session.get("whitelist") or []
+    )
+    if (
+        (req_provider and req_provider != current_provider)
+        or (req_model and req_model != current_model)
+        or _tool_ids_changed
     ):
         logger.info(
             f"[Streaming] Hot-swapping agent model/provider: "
@@ -360,7 +373,7 @@ async def _stream_agent_generator_inner(
             provider=req_provider or "vllm",
             agent_id=agent_id or active_session.get("agent_id", "master_agent"),
             agent_display_name=active_session.get("agent", "Master Agent"),
-            tool_ids=active_session.get("whitelist"),
+            tool_ids=_effective_tool_ids,
             system_prompt=system_prompt or active_session.get("system_prompt"),
             use_mcp_discovery=active_session.get("use_mcp_discovery", False),
             global_search_enabled=active_session.get("global_search_enabled", False),
@@ -1748,6 +1761,7 @@ async def stream_agent_generator(
     request_headers: Any = None,
     headers: Any = None,
     traceparent: str | None = None,
+    tool_ids: Optional[list[str]] = None,
 ) -> AsyncGenerator[str, None]:
     """Public SSE generator (F2): continue the caller's trace for the stream.
 
@@ -1837,6 +1851,7 @@ async def stream_agent_generator(
         reasoning_plan_id=reasoning_plan_id,
         reasoning_level=reasoning_level,
         trace_id_override=span_trace_id,
+        tool_ids=tool_ids,
     )
     span_error = False
     try:

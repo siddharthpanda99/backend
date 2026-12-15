@@ -391,6 +391,9 @@ async def stream(req: StreamRequest, request: Request):
             reasoning_mode=bool(merged.get("reasoning_mode", False)),
             reasoning_plan_id=req.reasoning_plan_id,
             reasoning_level=str(merged.get("reasoning_level") or "brief"),
+            # FLOWVERIF: effective tool_ids (settings + launch tools_allow
+            # globs merged by apply_settings_to_request); None = legacy.
+            tool_ids=merged.get("tool_ids") or None,
             # F2: continue the caller's W3C trace for the SSE duration.
             request_headers=dict(request.headers),
         ),
@@ -470,6 +473,7 @@ async def submit_stream_job(req: StreamRequest):
             "reasoning_mode": bool(merged.get("reasoning_mode", False)),
             "reasoning_plan_id": req.reasoning_plan_id,
             "reasoning_level": str(merged.get("reasoning_level") or "brief"),
+            "tool_ids": merged.get("tool_ids") or None,
         },
         timeout=float(AGENT_TURN_TIMEOUT),
     )
