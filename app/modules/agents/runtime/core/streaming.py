@@ -9,6 +9,7 @@ All state is read via getters from agent_loader — no module globals here.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import traceback
@@ -23,6 +24,106 @@ from app.modules.agents.runtime.utils.logging import get_logger
 logger = get_logger(__name__)
 
 VERSION_ID = "2.0.0"
+
+# ── INSW live instructions: one shared watcher + SSE subscriber fan-out ──
+# The watcher core lives in common_lib (cli.runtime.instruction_watch);
+# Backend imports it lazily (transport layer may import common_lib) and
+# fails open to no-op when unavailable. Each active stream registers one
+# asyncio.Queue; publish fans out non-blocking (full queues drop — a
+# notice is never worth back-pressuring a turn). Streams drain their
+# queue at turn start and between graph events (cooperative yield).
+_INSTRUCTIONS_SUBSCRIBERS: set[asyncio.Queue] = set()
+_SHARED_INSTRUCTIONS_WATCHER: Any = None
+_INSTRUCTIONS_POLLER_TASK: asyncio.Task | None = None
+_INSTRUCTIONS_WATCHER_FAILED = False
+
+
+def register_instructions_subscriber(queue: asyncio.Queue) -> None:
+    _INSTRUCTIONS_SUBSCRIBERS.add(queue)
+
+
+def unregister_instructions_subscriber(queue: asyncio.Queue) -> None:
+    _INSTRUCTIONS_SUBSCRIBERS.discard(queue)
+
+
+def publish_instructions_update(payload: dict) -> int:
+    """Fan one instructions_updated payload out to active streams."""
+    delivered = 0
+    for queue in list(_INSTRUCTIONS_SUBSCRIBERS):
+        try:
+            queue.put_nowait(payload)
+            delivered += 1
+        except asyncio.QueueFull:
+            pass
+    return delivered
+
+
+def get_shared_instruction_watcher() -> Any | None:
+    """The process-wide watcher (baselined once), or None when unavailable."""
+    global _SHARED_INSTRUCTIONS_WATCHER, _INSTRUCTIONS_WATCHER_FAILED
+    if _SHARED_INSTRUCTIONS_WATCHER is not None:
+        return _SHARED_INSTRUCTIONS_WATCHER
+    if _INSTRUCTIONS_WATCHER_FAILED:
+        return None
+    try:
+        from pathlib import Path as _Path
+
+        from common_lib.modules.cli.runtime.instruction_watch import (
+            watcher_from_config,
+        )
+
+        base = _Path.cwd()
+        for parent in [base, *base.parents]:
+            if (parent / "AGENTS.md").is_file():
+                base = parent
+                break
+        watcher = watcher_from_config(None, base_dir=base)
+        watcher.set_baseline(watcher.snapshot_now())
+        _SHARED_INSTRUCTIONS_WATCHER = watcher
+        return watcher
+    except Exception as exc:  # noqa: BLE001 — watching must never break streaming
+        _INSTRUCTIONS_WATCHER_FAILED = True
+        logger.warning("[Streaming] instruction watcher unavailable: %s", exc)
+        return None
+
+
+def poll_instructions_now() -> dict | None:
+    """Force one watcher poll; publish + return the SSE payload on change."""
+    watcher = get_shared_instruction_watcher()
+    if watcher is None:
+        return None
+    try:
+        update = watcher.check_now()
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[Streaming] instructions poll failed: %s", exc)
+        return None
+    if update is None or watcher.pending_choice is not None:
+        return None
+    payload = update.to_sse_payload()
+    publish_instructions_update(payload)
+    return payload
+
+
+async def _instructions_poller_loop() -> None:
+    watcher = get_shared_instruction_watcher()
+    interval = float(getattr(watcher, "poll_interval_s", 1.0) or 1.0)
+    while True:
+        await asyncio.sleep(interval)
+        poll_instructions_now()
+
+
+def ensure_instructions_poller_task() -> None:
+    """Start the shared background poller once (no-op without a loop)."""
+    global _INSTRUCTIONS_POLLER_TASK
+    if get_shared_instruction_watcher() is None:
+        return
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _INSTRUCTIONS_POLLER_TASK is None or _INSTRUCTIONS_POLLER_TASK.done():
+        _INSTRUCTIONS_POLLER_TASK = asyncio.create_task(_instructions_poller_loop())
+
 
 ALLOWED_NODES = {
     "preprocess_input",
@@ -273,6 +374,18 @@ async def _stream_agent_generator_inner(
     agent_id = active_session.get("agent_id", "unknown")
     provider = active_session.get("provider", "unknown")
     model_name = active_session.get("model", "unknown")
+
+    # INSW: subscribe this stream to instructions_updated fan-out.
+    _instructions_queue: asyncio.Queue | None = None
+    try:
+        _instructions_queue = asyncio.Queue(maxsize=64)
+        register_instructions_subscriber(_instructions_queue)
+        ensure_instructions_poller_task()
+    except Exception as _instr_err:  # noqa: BLE001 — never break the stream
+        logger.debug(
+            "[Streaming] instructions subscription unavailable: %s", _instr_err
+        )
+        _instructions_queue = None
 
     # Loop breaker (shared sensor, rules-driven policy via integration.core).
     # Replaces the former hard-kill-8 logic: max_steps=8 preserves the
@@ -710,6 +823,13 @@ async def _stream_agent_generator_inner(
             "transition", f"▶ Agent started ({VERSION_ID})", f'Input: "{message}"'
         )
 
+        # INSW: turn-boundary poll — a confirmed change publishes to all
+        # active streams (incl. this one); drain ours before graph events.
+        poll_instructions_now()
+        if _instructions_queue is not None:
+            while not _instructions_queue.empty():
+                yield _enc(_instructions_queue.get_nowait())
+
         # ── Reasoning Mode: load (or derive) the requirement plan and emit
         # brief `reasoning` SSE events while the agent works through it. ----
         reasoning_state: Optional[Dict[str, Any]] = None
@@ -838,6 +958,10 @@ async def _stream_agent_generator_inner(
 
         event_count = 0
         async for ev in stream:
+            # INSW: cooperative drain between graph events (never mid-call).
+            if _instructions_queue is not None:
+                while not _instructions_queue.empty():
+                    yield _enc(_instructions_queue.get_nowait())
             kind = ev.get("event", "")
             name = ev.get("name", "")
             event_count += 1
@@ -1538,6 +1662,9 @@ async def _stream_agent_generator_inner(
             agent_id=agent_id,
             correlation_id=correlation_id,
         )
+    finally:
+        if _instructions_queue is not None:
+            unregister_instructions_subscriber(_instructions_queue)
 
 
 def _normalize_trace_carrier(
