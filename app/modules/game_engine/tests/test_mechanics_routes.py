@@ -130,10 +130,17 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # Wave 0-2/6 mechanics facades; all eleven stateful segments join
     # _STATEFUL_SEGMENTS except inventory, which is stateless with a
     # caller-threaded state dict).
+    # + 15 WAVE0-2/6-ROUTES-R2 rows (mining 11 over
+    # MiningMechanicsService / cosmos 4 over CosmosMechanicsService —
+    # the round-2 facades; both segments are STATEFUL and join
+    # _STATEFUL_SEGMENTS: mining owns its deposit/cell/survey/packet/
+    # lot registries, cosmos its system registry + surface cache;
+    # cosmos gates on TERRAFORGE_COSMOS_ENABLED inside the service;
+    # the system_at_tick alias and clear_registry helper excluded).
     # Count measured live from the imported router 2026-12-15 (255),
-    # updated for WAVE0-2/6-ROUTES (+89 = 344).
-    assert len(post_routes) == 344
-    assert len(router.routes) == 344
+    # updated for WAVE0-2/6-ROUTES (+89 = 344) and R2 (+15 = 359).
+    assert len(post_routes) == 359
+    assert len(router.routes) == 359
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -283,7 +290,7 @@ def test_wave0_2_6_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 344 == len(router.routes)
+    assert len(post_paths) == 359 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WAVE0_2_6_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -450,3 +457,149 @@ def test_vehicles_combat_flag_off_names_subflag(client, monkeypatch):
     detail = resp.json()["detail"]
     assert "GAME_MECHANICS_VEHICLES_ENABLED" in detail["error"]
     assert detail["details"] == {"flag": "GAME_MECHANICS_VEHICLES_ENABLED"}
+
+
+# ----------------------------------------------------------------------
+# WAVE0-2/6-ROUTES-R2: mining / cosmos registrations (15 rows,
+# 344 -> 359). Both facades are stateful; mining binds its service
+# request models verbatim, cosmos atmosphere-query binds the
+# route-local model (its service model declares planet_id, which the
+# method does not accept — clients send planet + system_id).
+# ----------------------------------------------------------------------
+
+MINING_COSMOS_SEGMENT_COUNTS = {
+    "mining": 11,
+    "cosmos": 4,
+}
+
+
+def test_mining_cosmos_registered_counts_and_stateful(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 359 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    for segment, expected in MINING_COSMOS_SEGMENT_COUNTS.items():
+        actual = {p for p in paths if p.startswith(f"/{segment}/")}
+        assert len(actual) == expected, segment
+    # Singleton decisions: both round-2 facades own instance registries
+    # their op sequences depend on between POSTs.
+    assert {"mining", "cosmos"} <= set(_STATEFUL_SEGMENTS)
+    # Exclusions: the system_at_tick alias and the clear_registry
+    # test-isolation helper get no route (ephemeris / reset_state
+    # precedents); the canonical get-system-at-tick does.
+    assert "/cosmos/system-at-tick" not in paths
+    assert "/cosmos/clear-registry" not in paths
+    assert "/cosmos/get-system-at-tick" in paths
+
+
+def test_mining_generate_get_extract_continuity(client):
+    # Stateful segment: deposits seeded in one POST stay addressable
+    # (and extractable) in later POSTs on the one shared instance.
+    generated = client.post(
+        f"{BASE}/mining/generate-deposits",
+        json={
+            "seed": 7,
+            "cells": [{"cell_id": "r2-c0", "x": 0.0, "y": 0.0}],
+            "zone_id": "zone_r2",
+            "veins_per_cell": 1,
+        },
+    )
+    assert generated.status_code == 200, generated.text
+    gbody = generated.json()
+    assert gbody["status"] == "ok"
+    assert gbody["count"] >= 1
+    deposit_id = gbody["deposits"][0]["deposit_id"]
+    assert deposit_id
+
+    got = client.post(f"{BASE}/mining/get-deposit", json={"deposit_id": deposit_id})
+    assert got.status_code == 200, got.text
+    assert got.json()["status"] == "ok"
+    assert got.json()["deposit"]["deposit_id"] == deposit_id
+
+    extracted = client.post(
+        f"{BASE}/mining/extract",
+        json={"deposit_id": deposit_id, "tool_tier": 3, "roll": 0.9, "tick": 5.0},
+    )
+    assert extracted.status_code == 200, extracted.text
+    ebody = extracted.json()
+    assert ebody["status"] == "ok"
+    assert ebody["packet"]["packet_id"]
+
+
+def test_cosmos_generate_tick_surface_atmosphere_continuity(client):
+    # Stateful segment: the system registered in one POST resolves in
+    # later POSTs (tick / surface / atmosphere) on the one instance.
+    generated = client.post(
+        f"{BASE}/cosmos/generate-star-system",
+        json={"seed": 42, "params": {"planet_count": 2}},
+    )
+    assert generated.status_code == 200, generated.text
+    gbody = generated.json()
+    assert gbody["status"] == "ok"
+    assert gbody["planet_count"] == 2
+    system_id = gbody["system_id"]
+    assert system_id
+
+    ticked = client.post(
+        f"{BASE}/cosmos/get-system-at-tick",
+        json={"system_id": system_id, "tick_years": 0.25},
+    )
+    assert ticked.status_code == 200, ticked.text
+    tbody = ticked.json()
+    assert tbody["status"] == "ok"
+    assert len(tbody["positions"]) == 2
+
+    surfaced = client.post(
+        f"{BASE}/cosmos/generate-planet-surface",
+        json={"system_id": system_id, "planet_id": "planet_1", "resolution": 4},
+    )
+    assert surfaced.status_code == 200, surfaced.text
+    sbody = surfaced.json()
+    assert sbody["status"] == "ok"
+    assert sbody["vertex_count"] == 6 * 16 + 2
+
+    # Route-local model: planet addressed as the id string the method
+    # accepts (no planet_id field on this route — see router docstring).
+    atm = client.post(
+        f"{BASE}/cosmos/atmosphere-query",
+        json={"planet": "planet_1", "system_id": system_id, "altitude_m": 1000.0},
+    )
+    assert atm.status_code == 200, atm.text
+    abody = atm.json()
+    assert abody["status"] == "ok"
+    assert abody["planet_id"] == "planet_1"
+    assert abody["altitude_m"] == pytest.approx(1000.0)
+
+
+def test_mining_flag_off_503_typed(client, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/mining/generate-deposits",
+        json={
+            "seed": 7,
+            "cells": [{"cell_id": "r2-flag-off", "x": 0.0, "y": 0.0}],
+        },
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+def test_cosmos_flag_off_names_subflag(client, monkeypatch):
+    # cosmos gates on TERRAFORGE_COSMOS_ENABLED (parent-chained to the
+    # disabled master) inside the service — the vehicles-combat pattern.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/cosmos/generate-star-system",
+        json={"seed": 42, "params": {"planet_count": 1}},
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "TERRAFORGE_COSMOS_ENABLED" in detail["error"]
+    assert detail["details"] == {"flag": "TERRAFORGE_COSMOS_ENABLED"}

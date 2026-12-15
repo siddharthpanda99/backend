@@ -135,6 +135,18 @@ facade to bind (``character/combat`` bullet-time verbs,
 ``combat/customization`` pure catalogue fns — weapon/vehicle
 customization proper already lives on ``customization_router`` and
 the ``equipment`` segment, never duplicated here).
+WAVE0-2/6-ROUTES-R2 adds 15 rows (344 -> 359 routes) registering the
+round-2 facades: ``mining`` (11 rows over ``MiningMechanicsService``,
+``mechanics/mining/service_api.py``) and ``cosmos`` (4 rows over
+``CosmosMechanicsService``, ``terraforge/cosmos/service_api.py`` —
+star systems/orbits, cube-sphere surfaces, atmospheres; gated inside
+the service by ``TERRAFORGE_COSMOS_ENABLED``, parent-chained to
+``GAME_ENGINE_ENABLED``, like every other segment's service-level
+gate). Excluded deliberately (see Signature deviations): the
+``cosmos.system_at_tick`` alias of ``get_system_at_tick`` (the
+ephemeris precedent) and ``cosmos.clear_registry`` (a test-isolation
+helper, the ``reset_state`` precedent — no @node either); mining has
+no alias/helper surface to exclude — all 11 public methods bind.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -306,6 +318,18 @@ takes the inventory ``state`` dict in and returns a fresh one to
 thread (``add_item`` / ``remove_item`` / ``get_encumbrance`` /
 ``movement_stats`` / ``can_carry`` / ``transfer_to``), so it stays
 per-request and out of ``_STATEFUL_SEGMENTS``.
+``mining`` and ``cosmos`` (WAVE0-2/6-ROUTES-R2) are stateful the same
+way — verified as-read in their ``service_api.py`` files:
+``MiningMechanicsService.__init__`` owns the ``_deposits`` / ``_cells``
+/ ``_surveyed`` / ``_packets`` / ``_lots`` registries plus the
+packet/lot sequence counters its prospect -> extract -> refine flow
+depends on between POSTs (its ``nodes.py`` likewise keeps a module
+singleton), and ``CosmosMechanicsService.__init__`` owns the
+``_systems`` registry plus the ``_surfaces`` mesh cache keyed by
+(system, planet, resolution, amplitude, flattening) — so both join
+``_STATEFUL_SEGMENTS`` (router-local singletons per service class,
+distinct instances from the facades' ``get_default_*``/``_SERVICE``
+@node singletons, the WAVE0-2/6 mechanism).
 The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -415,6 +439,36 @@ edits — out of scope for this router):
   ``GAME_MECHANICS_VEHICLES_ENABLED`` (parent-chained to
   ``GAME_ENGINE_ENABLED``) inside the service, like every other
   segment's service-level gate; the router adds no second gate.
+- ``cosmos.atmosphere_query`` (WAVE0-2/6-ROUTES-R2): the service
+  request model ``AtmosphereQueryRequest`` declares a ``planet_id``
+  field the method does not accept (the method takes ``planet`` — a
+  planet profile/dict, an atmosphere profile/dict, or a planet-id
+  string resolved inside ``system``/``system_id`` — plus
+  ``altitude_m``), so the generated kwargs handler passing
+  ``request.model_dump()`` wholesale would raise ``TypeError``;
+  route-local ``_CosmosAtmosphereQueryRequest`` mirrors the method
+  signature verbatim (``planet`` / ``altitude_m`` / ``system_id`` /
+  ``system``) — the hunting/vendor-price-breakdown pattern. Clients
+  address a planet by id via ``planet`` (string) + ``system_id`` (or
+  ``system``), never via a separate ``planet_id`` field.
+- ``cosmos.generate_planet_surface`` (WAVE0-2/6-ROUTES-R2): binds
+  ``GeneratePlanetSurfaceRequest`` verbatim — its missing ``system``
+  field is harmless (the method's ``system`` defaults to ``None`` and
+  resolves through the ``system_id`` alias), and a client-sent
+  ``system`` rides the service model's ``extra="allow"`` pass-through
+  (the survival/psych ``profile_id`` precedent).
+  ``cosmos.get_system_at_tick`` likewise binds ``SystemAtTickRequest``
+  verbatim (``system`` / ``system_id`` alias resolution lives in the
+  method). The ``system_at_tick`` alias method gets no second route
+  (the ``ephemeris`` precedent) and ``clear_registry`` — the
+  documented test-isolation helper — gets no route (the
+  ``reset_state`` precedent).
+- ``cosmos`` (WAVE0-2/6-ROUTES-R2) is gated by
+  ``TERRAFORGE_COSMOS_ENABLED`` (parent-chained to
+  ``GAME_ENGINE_ENABLED``) inside the service, like
+  ``vehicles-combat``; the router adds no second gate. Every
+  ``mining`` request-model field is accepted by its method verbatim
+  (audited; no route-local mining model was needed).
 """
 
 from __future__ import annotations
@@ -674,6 +728,20 @@ from common_lib.modules.game_engine.mechanics.minigames.service_api import (
     MinigamesMechanicsService,
     SettleSessionRequest,
 )
+from common_lib.modules.game_engine.mechanics.mining.service_api import (
+    AdvanceDepositRequest,
+    ExtractRequest,
+    GenerateDepositsRequest,
+    GetDepositRequest,
+    GetSurveyRequest,
+    MergePacketsRequest,
+    MiningMechanicsService,
+    ProspectRequest,
+    RefineRequest,
+    RegisterDepositRequest,
+    SplitPacketRequest,
+    VerifyProvenanceRequest,
+)
 from common_lib.modules.game_engine.mechanics.mods.service_api import (
     ModsMechanicsService,
     ProfileRoundtripRequest,
@@ -903,6 +971,12 @@ from common_lib.modules.game_engine.mechanics.vfx.service_api import (
     VfxMechanicsService,
     WaterDepthColorRequest,
 )
+from common_lib.modules.game_engine.terraforge.cosmos.service_api import (
+    CosmosMechanicsService,
+    GeneratePlanetSurfaceRequest,
+    GenerateStarSystemRequest,
+    SystemAtTickRequest,
+)
 from common_lib.modules.game_engine.terraforge.networks.service_api import (
     BuildRoadGraphRequest,
     DelineateBasinsRequest,
@@ -1067,6 +1141,25 @@ class _HuntingHarvestRequest(BaseModel):
 
     carcass: Any = ""
     tool_skill: float | None = None
+    tenant_id: str | None = None
+
+
+class _CosmosAtmosphereQueryRequest(BaseModel):
+    """Route-local model for ``cosmos.atmosphere_query`` (mirrors signature).
+
+    The service model ``AtmosphereQueryRequest`` declares a
+    ``planet_id`` field the method does not accept; the method takes
+    ``planet`` (id string / planet dict / atmosphere-profile dict)
+    plus ``system`` / ``system_id`` — see module docstring, Signature
+    deviations.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    planet: Any = None
+    altitude_m: float = 0.0
+    system_id: str | None = None
+    system: Any = None
     tenant_id: str | None = None
 
 
@@ -2055,6 +2148,69 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         VehicleCombatMechanicsService,
         VehicleResolveAttackRequest,
     ),
+    # mining (WAVE0-2/6-ROUTES-R2, STATEFUL — owned deposits/cells/
+    # surveyed/packets/lots registries, mining IN _STATEFUL_SEGMENTS;
+    # every service request model binds verbatim, audited)
+    (
+        "mining",
+        "generate_deposits",
+        MiningMechanicsService,
+        GenerateDepositsRequest,
+    ),
+    (
+        "mining",
+        "register_deposit",
+        MiningMechanicsService,
+        RegisterDepositRequest,
+    ),
+    ("mining", "get_deposit", MiningMechanicsService, GetDepositRequest),
+    ("mining", "prospect", MiningMechanicsService, ProspectRequest),
+    ("mining", "get_survey", MiningMechanicsService, GetSurveyRequest),
+    (
+        "mining",
+        "advance_deposit",
+        MiningMechanicsService,
+        AdvanceDepositRequest,
+    ),
+    ("mining", "extract", MiningMechanicsService, ExtractRequest),
+    ("mining", "refine", MiningMechanicsService, RefineRequest),
+    ("mining", "split_packet", MiningMechanicsService, SplitPacketRequest),
+    ("mining", "merge_packets", MiningMechanicsService, MergePacketsRequest),
+    (
+        "mining",
+        "verify_provenance",
+        MiningMechanicsService,
+        VerifyProvenanceRequest,
+    ),
+    # cosmos (WAVE0-2/6-ROUTES-R2, STATEFUL — owned system registry +
+    # surface cache, cosmos IN _STATEFUL_SEGMENTS; gated by
+    # TERRAFORGE_COSMOS_ENABLED inside the service; atmosphere-query
+    # binds the route-local model, system_at_tick alias and the
+    # clear_registry test helper excluded — see module docstring)
+    (
+        "cosmos",
+        "generate_star_system",
+        CosmosMechanicsService,
+        GenerateStarSystemRequest,
+    ),
+    (
+        "cosmos",
+        "get_system_at_tick",
+        CosmosMechanicsService,
+        SystemAtTickRequest,
+    ),
+    (
+        "cosmos",
+        "generate_planet_surface",
+        CosmosMechanicsService,
+        GeneratePlanetSurfaceRequest,
+    ),
+    (
+        "cosmos",
+        "atmosphere_query",
+        CosmosMechanicsService,
+        _CosmosAtmosphereQueryRequest,
+    ),
 )
 
 
@@ -2114,10 +2270,14 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # ledger, combat-vehicle registry). ``inventory`` is verified
 # stateless (no ``__init__``; state dict threaded by the caller) and
 # stays absent.
+# ``mining`` / ``cosmos`` (WAVE0-2/6-ROUTES-R2) are likewise present —
+# mining owns its deposit/cell/survey/packet/lot registries + sequence
+# counters, cosmos owns its system registry + surface cache.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset(
     {
         "collaboration",
+        "cosmos",
         "crowd",
         "discovery",
         "events",
@@ -2125,6 +2285,7 @@ _STATEFUL_SEGMENTS = frozenset(
         "hunting",
         "law",
         "minigames",
+        "mining",
         "psych",
         "save",
         "security",
