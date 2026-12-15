@@ -23,15 +23,13 @@ Authored workflows (``templates/workflows/executable/lca/``):
    (``calculation_id`` = LCACalculation id, ``result_id`` = LCAResult id),
    both supplied from a prior ``lca.calculate`` run.
 
-Pinned pre-existing defect (outside this change's edit scope — service
-code was not modified): ``lca.explain_result`` currently always returns
+Fixed pre-existing defect: ``lca.explain_result`` used to always return
 an ``lca_internal_error`` envelope (``KeyError: 'calculation_id'`` at
-``life_cycle_assessment/service.py`` ``explain_result`` — it indexes the
+``life_cycle_assessment/service.py`` ``explain_result`` — it indexed the
 calculation spec by ``calculation_id``, but ``LCACalculation`` specs are
-column-keyed and carry ``id``). The L-16 test therefore pins the
-reproducibility verdict (the workflow's primary end product) and pins
-the explain envelope as-is, so fixing the service defect will fail this
-test loudly and the pin can be lifted.
+column-keyed and carry ``id``). The lookup now uses ``calculation["id"]``,
+and the L-16 test asserts the real explanation (model/method/stages/
+sources/provenance), not the former error envelope.
 
 Safety: tmp engines only, DB ports monkeypatched to the tmp engine, LCA
 flags env-enabled per-test, no live LLM, no dev-DB writes, no commits.
@@ -346,15 +344,23 @@ class TestReproduceWorkflow:
     def test_reproduce_demo_calculation_is_reproducible(self, lca_tmp_engine):
         """Calculate the demo system first (real calculation + result
         rows), then run the workflow on its ids: the verdict must be
-        reproducible=True with matching hashes.
-
-        The explain step currently returns the pinned
-        ``lca_internal_error``/``KeyError: 'calculation_id'`` envelope
-        (pre-existing service defect, see module docstring) — pinned
-        here so the fix is forced to update this test."""
+        reproducible=True with matching hashes, and the explain step
+        must return the real stored-provenance explanation (model,
+        method, per-stage drivers, sources, provenance) — not the
+        former ``lca_internal_error``/``KeyError: 'calculation_id'``
+        envelope (fixed service defect, see module docstring)."""
         from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
             calculate,
         )
+
+        # Give the demo system a source so explain's ``which_sources``
+        # citation is exercised end to end (neither demo row carries one).
+        with Session(lca_tmp_engine) as session:
+            system_row = session.get(M.LCAProductSystem, DEMO_SYSTEM_ID)
+            assert system_row is not None
+            system_row.source_id = "src_daytoday_demo"
+            session.add(system_row)
+            session.commit()
 
         calculated = calculate(
             {
@@ -387,5 +393,19 @@ class TestReproduceWorkflow:
         explained = next(
             o for o in outputs if "reproducible" not in o and o is not verdict
         )
-        assert explained.get("error") == "lca_internal_error", explained
-        assert "calculation_id" in explained.get("message", ""), explained
+        assert "error" not in explained, explained
+        assert explained["result_id"] == result_id
+        assert explained["what_was_calculated"]
+        assert explained["from_which_model"]["product_system_id"] == DEMO_SYSTEM_ID
+        # Drivers: the stored entity versions + per-stage metadata cite
+        # what produced the number.
+        assert explained["from_which_model"]["entity_versions"]
+        stages = explained["stages"]
+        assert stages, explained
+        assert any(s.get("warnings") or s.get("details") for s in stages), stages
+        assert explained["which_method"]["impact_method_id"] == DEMO_METHOD_ID
+        # Sources: the demo system's source_id, cited via explain.
+        assert explained["which_sources"] == ["src_daytoday_demo"]
+        assert explained["inputs_hash"] == verdict["stored_inputs_hash"]
+        assert explained["provenance"]["inputs_hash"] == verdict["stored_inputs_hash"]
+        assert explained["engine_version"]
