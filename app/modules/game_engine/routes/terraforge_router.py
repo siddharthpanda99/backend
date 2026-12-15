@@ -234,7 +234,10 @@ from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
     MARKER_ICONS,
     template_catalog,
 )
-from common_lib.modules.game_engine.terraforge.two_d.biomes import biome_dict
+from common_lib.modules.game_engine.terraforge.two_d.biomes import (
+    biome_dict,
+    biome_materials_catalogue,
+)
 from common_lib.modules.game_engine.terraforge.two_d.globe_texture import (
     GLOBE_TEXTURE_WIDTH_MAX,
 )
@@ -400,6 +403,7 @@ def get_catalogues() -> CataloguesResponse:
             marker_icons=dict(MARKER_ICONS),
             burg_icons=dict(BURG_ICONS),
             terrain_characters=[character.value for character in TerrainCharacter],
+            biome_materials=biome_materials_catalogue(),
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
