@@ -51,19 +51,20 @@ deviations from the brief's assumed semantics, pinned by tests):
 4. **Exposure payload is strict-kwargs.** Extra keys (e.g. ``counterparty``)
    or a missing ``mtm`` in ``etrm.credit.calculate_exposure`` return an
    ``etrm_internal_error`` envelope — the pack documents this constraint.
-5. **FLOW: the credit subflow errors inside the workflow engine** (same
-   defect class as Wave-1 finding 2, unfixed for credit): the engine injects
+5. **FLOW credit defect — FIXED (post-E3 follow-up).** Previously the
+   credit subflow errored inside the workflow engine: the engine injects
    ``context=`` into every ``**kwargs`` handler
-   (``workflows/standard/execution/core.py``), the credit wrapper merges it
-   into the payload, and the strict ``calculate_exposure(**payload)`` raises
-   ``TypeError: unexpected keyword 'context'`` -> ``etrm_internal_error``.
-   The stage still pauses at its checkpoint and the limits/capture stages
-   run, so the gate mechanics are verifiable, but no exposure is harvested
-   in FLOW. The one-line-class fix (declared-param allowlist in
-   ``credit_nodes.py``, mirroring ``valuation_nodes.py``) is outside this
-   wave's new-files-only scope — reported, not applied. FLOW tests pin the
-   credit stage's ``error`` result and take breach evidence from the
-   limits-stage echo payload (``exposure_after`` vs ``limit``).
+   (``workflows/standard/execution/core.py``), the credit wrapper merged it
+   into the payload, and the strict ``calculate_exposure(**payload)`` raised
+   ``TypeError: unexpected keyword 'context'`` -> ``etrm_internal_error``,
+   so no exposure was harvested in FLOW. ``credit_nodes.py`` now forwards
+   only the declared kwargs of ``calculate_exposure`` /
+   ``calculate_net_exposure`` (mirroring the Wave-1 ``valuation_nodes.py``
+   pattern; payload-origin keys still forward untouched, preserving
+   finding 4's strict payload contract). FLOW tests now assert the credit
+   stage completes and ``context.exposure.gross_exposure`` is harvested
+   in-engine; breach evidence is corroborated by the limits-stage echo
+   payload (``exposure_after`` vs ``limit``).
 """
 
 from __future__ import annotations
@@ -448,11 +449,9 @@ def test_e3_pack_registered_and_composes_existing_subflows(etrm_flags_on):
 def test_e3_flow_pack_walk_pass_captures_trade(seeded_engine, monkeypatch):
     """Pass walk: approvals advance credit -> limits -> capture to completed.
 
-    FINDING 5 pinned: the credit stage result is ``error``
-    (``etrm_internal_error`` from the engine ``context`` leak) and no
-    exposure is harvested into the context; the checkpoint still pauses and
-    an approval still advances the run (the runtime does not gate approval
-    on subflow status).
+    FINDING 5 (fixed): the credit stage completes in-engine and harvests
+    ``context.exposure`` (engine ``context=`` filtered by the wrapper);
+    the checkpoint still pauses and an approval still advances the run.
     """
     svc, reviews = _stage_service(monkeypatch)
 
@@ -466,9 +465,11 @@ def test_e3_flow_pack_walk_pass_captures_trade(seeded_engine, monkeypatch):
     assert run["run"]["current_stage"] == "credit"
 
     staged = _stages_by_id(run)
-    assert staged["credit"]["result"]["status"] == "error", staged["credit"]["result"]
-    assert staged["credit"]["result"]["error"] == "etrm_internal_error"
-    assert "exposure" not in run["context"]
+    assert staged["credit"]["result"]["status"] == "completed", staged["credit"][
+        "result"
+    ]
+    assert staged["credit"]["result"]["error"] is None
+    assert str(run["context"]["exposure"]["gross_exposure"]) == "3600000.00"
 
     run = svc.decide(
         run["run"]["id"], "credit", "approved", "RiskReviewer", "within limit"
@@ -494,10 +495,10 @@ def test_e3_flow_pack_walk_pass_captures_trade(seeded_engine, monkeypatch):
 def test_e3_flow_block_rejecting_limits_stops_capture(seeded_engine, monkeypatch):
     """Block outcome via the checkpoint: breach -> reject -> capture never runs.
 
-    FINDING 5 applies here too: the credit stage errors in FLOW and has
-    no harvested exposure, so the reviewer evidence is the limits-stage
-    echo payload (``exposure_after`` 9,900,000 vs ``limit`` 5,000,000),
-    corroborated by the direct-node exposure in NODE mode.
+    FINDING 5 (fixed): the credit stage completes in FLOW and harvests the
+    breaching exposure into ``context.exposure``; the reviewer evidence is
+    that harvested gross exposure (9,900,000 vs ``limit`` 5,000,000),
+    corroborated by the limits-stage echo payload and NODE mode.
     """
     svc, reviews = _stage_service(monkeypatch)
 
@@ -508,8 +509,9 @@ def test_e3_flow_block_rejecting_limits_stops_capture(seeded_engine, monkeypatch
         ),
     )
     staged = _stages_by_id(run)
-    assert staged["credit"]["result"]["status"] == "error"
-    assert "exposure" not in run["context"]
+    assert staged["credit"]["result"]["status"] == "completed"
+    assert staged["credit"]["result"]["error"] is None
+    assert str(run["context"]["exposure"]["gross_exposure"]) == "9900000.00"
 
     run = svc.decide(
         run["run"]["id"], "credit", "approved", "RiskReviewer", "see limits"
