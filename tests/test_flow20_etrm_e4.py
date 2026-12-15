@@ -32,16 +32,18 @@ Modes verified (no live LLM, no live dev DB; tmp SQLite only):
 Findings encoded honestly (probed 2026-12-15, tmp SQLite, fake
 observability backend/serializer, no live dev-DB writes, no live LLM):
 
-1. **Settlement FLOW is blocked by the ``context`` kwarg leak.**
-   ``etrm.settlement.calculate`` merges ``**kwargs`` into payload and
-   spreads every non-``trade`` key into ``settlement.calculate()``; the
-   workflow engine injects ``context`` into every ``**kwargs`` node
-   (``execution/core.py``), so in-engine the node returns an
-   ``etrm_internal_error`` envelope ("unexpected keyword argument
-   'context'") while the workflow still completes. The direct NODE call
-   (no engine injection) is real: gross/net $3,600,000.00. Same defect
-   class as the Wave-1 valuation allowlist fix; the node fix is out of
-   this wave's edit scope (YAML + tests only), so it is asserted as-is.
+1. **Settlement FLOW ``context`` kwarg leak — FIXED (FLOWVERIF sweep).**
+   ``etrm.settlement.calculate`` previously merged ``**kwargs`` into
+   payload and spread every non-``trade`` key into
+   ``settlement.calculate()``; the workflow engine injects ``context``
+   into every ``**kwargs`` node (``execution/core.py``), so in-engine
+   the node returned an ``etrm_internal_error`` envelope ("unexpected
+   keyword argument 'context'") while the workflow still completed.
+   The wrapper now forwards only ``settlement.calculate``'s declared
+   kwargs (mirroring the Wave-1 valuation allowlist) and filters
+   engine/tracing keys out of the kwargs merge, so in-engine the node
+   returns the real gross/net $3,600,000.00 (asserted in the FLOW pass
+   case below).
 2. **``etrm_invoice`` subflow cannot be ``workflow_ref``-composed.** Its
    edges reference a non-existent ``transition_invoice`` node (real node
    id is ``draft_invoice``): inlining cannot forward the ref payload to
@@ -537,9 +539,9 @@ def test_flow_yaml_discovered_with_required_chain_shape(etrm_flags_on):
 
 def test_flow_pass_case_issued_invoice_and_recon_scaffolds(seeded_engine, monkeypatch):
     """Pass case: draft->validated->issued (real), recon scaffolds echo the
-    matched records, settlement calculate is the finding-1 error envelope
-    (its real $3,600,000.00 result is proven at NODE level above). Break
-    list for the pass case is empty at the pure-engine level (NODE test)."""
+    matched records, settlement calculate returns its real $3,600,000.00
+    result in-engine (finding 1 fixed). Break list for the pass case is
+    empty at the pure-engine level (NODE test)."""
     result = _run_e4_flow(monkeypatch, _flow_inputs(_EXPECTED_NET), "e4_flow_pass")
     types, outputs = result["types"], result["outputs"]
 
@@ -547,10 +549,15 @@ def test_flow_pass_case_issued_invoice_and_recon_scaffolds(seeded_engine, monkey
     assert "workflow.failed" not in types
     assert "tool.execution.failed" not in types
 
-    # Finding 1: settlement.calculate blocked in-engine by context leak.
+    # Finding 1 FIXED: no context leak — real settlement result in-engine.
     settlement = outputs["etrm.settlement.calculate"]
-    assert settlement["error"] == "etrm_internal_error", settlement
-    assert "unexpected keyword argument 'context'" in settlement["message"]
+    assert "error" not in settlement, settlement
+    assert settlement["gross_amount"] == _EXPECTED_NET, settlement
+    assert settlement["net_amount"] == _EXPECTED_NET, settlement
+    assert settlement["currency"] == "USD"
+    assert settlement["lineage"] == [_TRADE_ID]
+    assert settlement["immutable_original"] is True
+    assert settlement["kind"] == "financial_settlement"
 
     # Invoice chain is real and propagates validated -> issued.
     assert outputs["etrm.invoice.draft"]["invoice"]["invoice_state"] == "draft"
