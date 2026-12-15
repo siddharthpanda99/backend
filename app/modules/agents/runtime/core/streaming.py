@@ -171,6 +171,276 @@ def _build_approved_action(decision: Dict[str, Any]) -> Dict[str, Any]:
     return approved
 
 
+# ── Cross-turn session hydration ─────────────────────────────────────────
+# Every ``stream_agent_generator`` call used to start from a fresh initial
+# state (``conversation_history=""``, ``structured_state={}``), so a fact
+# stored on turn 1 (e.g. via the ``remember_info`` builtin) was invisible
+# on turn 2 of the same session — the model correctly reported a "new
+# session" (FLOW20_CHAT_LITMUS_LCA layer 4 / ETL §memory). The production
+# UI sends only ``message`` + ``session_id`` per turn (no history), so
+# hydration must happen server-side here.
+#
+# Hydration sources, in priority order (per field; explicit caller wins):
+#   1. Caller-supplied ``conversation_history`` / ``structured_state``
+#      (``None`` = not supplied = hydrate; any supplied value wins verbatim).
+#   2. The LangGraph checkpoint values already fetched in the session-load
+#      section (``existing``) — correct whenever a checkpointer is active.
+#      Note: the production compile currently passes ``checkpointer=None``
+#      (the lazy ``_get_checkpointer()`` is never called on the load path),
+#      so this source alone is NOT sufficient today.
+#   3. The trace store (``TraceRecorder`` over the shared memory store) —
+#      the one durable per-session store streaming itself writes every
+#      turn: ``conversation_history`` payloads ({user_message,
+#      final_answer} per turn) rebuild the transcript, and ``tool_call``
+#      payloads / ``tool_start`` events for ``remember_info`` rebuild the
+#      structured facts. (The ``remember_info`` builtin itself is a stub
+#      that mutates no state; the trace rows are where its arguments
+#      actually persist. Chat-settings metadata is not written by it.)
+#   4. Chat-settings session metadata (``metadata.conversation_history`` /
+#      ``metadata.structured_state`` via ``ChatSettingsService``) — a
+#      caller-persisted fallback, consulted only when 2+3 yielded nothing.
+#
+# Gated by the fail-open platform flag ``orchestration.session_hydration``
+# (unregistered ⇒ enabled; an ini leaf ``orchestration.session_hydration =
+# false`` disables it without a code change).
+
+_SESSION_HYDRATION_FLAG = "orchestration.session_hydration"
+_SESSION_HYDRATION_MAX_TURNS = 20
+_SESSION_HYDRATION_MAX_HISTORY_CHARS = 12000
+
+
+def _session_hydration_enabled() -> bool:
+    """Kill-switch for cross-turn hydration (fail-open on any error)."""
+    try:
+        from common_lib.modules.orchestration.feature_flags import is_enabled
+
+        return bool(is_enabled(_SESSION_HYDRATION_FLAG))
+    except Exception:  # noqa: BLE001 — flag machinery must never break a turn
+        return True
+
+
+def _parse_remember_info_input(raw: Any) -> tuple[str, Any] | None:
+    """Extract ``(key, value)`` from a recorded ``remember_info`` input.
+
+    Accepts the shapes the trace store actually holds: a dict, a JSON
+    string (``tool_call`` payloads / ``tool_start`` events), or a string
+    containing such JSON. Anything else yields ``None`` (skip the fact).
+    """
+    candidate: Any = raw
+    if isinstance(candidate, str):
+        text = candidate.strip()
+        if not text:
+            return None
+        try:
+            candidate = json.loads(text)
+        except (ValueError, TypeError):
+            return None
+    if not isinstance(candidate, dict):
+        return None
+    if "key" not in candidate and "input" in candidate:
+        # Payload rows wrap the input: {"tool_name": ..., "input": {...}|"json"}
+        return _parse_remember_info_input(candidate.get("input"))
+    key = candidate.get("key")
+    if not isinstance(key, str) or not key.strip():
+        return None
+    return key.strip(), candidate.get("value")
+
+
+def _remembered_facts_from_trace_store(
+    trace_recorder: Any, session_id: str
+) -> dict[str, Any]:
+    """Rebuild ``remember_info`` facts for a session from the trace store.
+
+    Chronological order, later writes win. Prefers ``tool_call`` payloads
+    (written when ``TRACE_FULL_PAYLOADS`` is on); falls back to
+    ``tool_start`` events, which are recorded unconditionally.
+    """
+    facts: dict[str, Any] = {}
+    try:
+        payloads = (
+            trace_recorder.get_payloads_for_session(
+                session_id,
+                limit=200,
+                payload_types=["tool_call"],
+            )
+            or []
+        )
+    except Exception as exc:  # noqa: BLE001 — hydration must never break a turn
+        logger.debug("[Streaming] session hydration payload read failed: %s", exc)
+        payloads = []
+    # Payloads arrive newest-first; replay oldest-first so later writes win.
+    for row in reversed(payloads):
+        if not isinstance(row, dict):
+            continue
+        if row.get("tool_name") != "remember_info" and row.get("payload_name") not in (
+            "tool_remember_info_input",
+        ):
+            # payload_name is the reliable marker when tool_name is absent.
+            if "remember_info" not in str(row.get("payload_name") or ""):
+                continue
+        parsed_payload: Any = row.get("payload_json")
+        if isinstance(parsed_payload, str):
+            try:
+                parsed_payload = json.loads(parsed_payload)
+            except (ValueError, TypeError):
+                parsed_payload = None
+        parsed = _parse_remember_info_input(parsed_payload)
+        if parsed is not None:
+            facts[parsed[0]] = parsed[1]
+    if facts:
+        return facts
+    # Fallback: tool_start events (tool_input truncated to 1000 chars at
+    # record time — a truncated JSON input simply fails to parse and is
+    # skipped rather than guessed at).
+    try:
+        events = (
+            trace_recorder.get_session_trace(
+                session_id, limit=200, event_types=["tool_start"]
+            )
+            or []
+        )
+    except Exception as exc:  # noqa: BLE001 — hydration must never break a turn
+        logger.debug("[Streaming] session hydration event read failed: %s", exc)
+        return facts
+    for row in events:  # already oldest-first
+        if not isinstance(row, dict) or row.get("tool_name") != "remember_info":
+            continue
+        parsed = _parse_remember_info_input(row.get("tool_input"))
+        if parsed is not None:
+            facts[parsed[0]] = parsed[1]
+    return facts
+
+
+def _conversation_history_from_trace_store(trace_recorder: Any, session_id: str) -> str:
+    """Rebuild the ``user:/assistant:`` transcript from trace payloads.
+
+    Uses the per-turn ``conversation_history`` payloads streaming records
+    at turn end (``{user_message, final_answer}``), bounded to the most
+    recent turns / characters so a long session cannot blow the prompt.
+    """
+    try:
+        payloads = (
+            trace_recorder.get_payloads_for_session(
+                session_id,
+                limit=200,
+                payload_types=["conversation_history"],
+            )
+            or []
+        )
+    except Exception as exc:  # noqa: BLE001 — hydration must never break a turn
+        logger.debug("[Streaming] session hydration history read failed: %s", exc)
+        return ""
+    turns: list[str] = []
+    for row in reversed(payloads):  # newest-first → oldest-first
+        if not isinstance(row, dict):
+            continue
+        parsed: Any = row.get("payload_json")
+        if isinstance(parsed, str):
+            try:
+                parsed = json.loads(parsed)
+            except (ValueError, TypeError):
+                continue
+        if not isinstance(parsed, dict):
+            continue
+        user_message = str(parsed.get("user_message") or "").strip()
+        final_answer = str(parsed.get("final_answer") or "").strip()
+        if user_message:
+            turns.append(f"user: {user_message}")
+        if final_answer:
+            turns.append(f"assistant: {final_answer}")
+    turns = turns[-(_SESSION_HYDRATION_MAX_TURNS * 2) :]
+    history = "\n".join(turns)
+    if len(history) > _SESSION_HYDRATION_MAX_HISTORY_CHARS:
+        history = history[-_SESSION_HYDRATION_MAX_HISTORY_CHARS:]
+    return history
+
+
+def _session_state_from_chat_settings(
+    session_id: str,
+) -> tuple[str, dict[str, Any]]:
+    """Caller-persisted history/state from chat-settings metadata (read-only).
+
+    Reads ``metadata.conversation_history`` / ``metadata.structured_state``
+    through the chat-settings service. Best-effort: any failure (no DB,
+    no service) degrades to empty — hydration from trace/checkpoint has
+    already been attempted by the caller.
+    """
+    try:
+        from common_lib.modules.agents.chat_settings.service import (
+            get_chat_settings_service,
+        )
+
+        svc = get_chat_settings_service()
+        if svc is None:
+            return "", {}
+        persisted = svc.get_session_state(session_id)
+        if not isinstance(persisted, dict):
+            return "", {}
+        history = persisted.get("conversation_history")
+        structured = persisted.get("structured_state")
+        return (
+            history if isinstance(history, str) else "",
+            structured if isinstance(structured, dict) else {},
+        )
+    except Exception as exc:  # noqa: BLE001 — fallback source, never fatal
+        logger.debug("[Streaming] chat-settings session state unavailable: %s", exc)
+        return "", {}
+
+
+def _hydrate_session_state(
+    session_id: str,
+    trace_recorder: Any,
+    existing: dict[str, Any],
+    caller_history: str | None,
+    caller_structured: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Resolve ``(conversation_history, structured_state)`` for a new turn.
+
+    Per field: an explicitly supplied caller value (not ``None``) wins
+    verbatim. Otherwise the LangGraph checkpoint values (``existing``)
+    win, with trace-store facts merged underneath (the ``remember_info``
+    builtin mutates no graph state, so its facts only exist in the trace
+    store). Chat-settings metadata is the last resort, consulted only
+    when nothing above produced a value.
+    """
+    if not _session_hydration_enabled():
+        return (
+            caller_history if caller_history is not None else "",
+            dict(caller_structured) if caller_structured is not None else {},
+        )
+
+    checkpoint_history = existing.get("conversation_history") if existing else None
+    checkpoint_structured = existing.get("structured_state") if existing else None
+
+    if caller_history is not None:
+        history = caller_history
+    elif isinstance(checkpoint_history, str) and checkpoint_history.strip():
+        history = checkpoint_history
+    else:
+        history = _conversation_history_from_trace_store(trace_recorder, session_id)
+
+    if caller_structured is not None:
+        structured: dict[str, Any] = dict(caller_structured)
+    else:
+        structured = _remembered_facts_from_trace_store(trace_recorder, session_id)
+        if isinstance(checkpoint_structured, dict) and checkpoint_structured:
+            structured.update(checkpoint_structured)
+
+    if (
+        caller_history is None
+        and caller_structured is None
+        and not history
+        and not structured
+    ):
+        settings_history, settings_structured = _session_state_from_chat_settings(
+            session_id
+        )
+        history = history or settings_history
+        structured = structured or settings_structured
+
+    return history, structured
+
+
 def _token_counts_from_usage(raw: Any) -> tuple[int | None, int | None]:
     """(input_tokens, output_tokens) from any usage shape, else (None, None).
 
@@ -438,6 +708,8 @@ async def _stream_agent_generator_inner(
     reasoning_level: str = "brief",
     trace_id_override: str | None = None,
     tool_ids: Optional[list[str]] = None,
+    conversation_history: str | None = None,
+    structured_state: Optional[Dict[str, Any]] = None,
 ) -> AsyncGenerator[str, None]:
     """
     Stream LangGraph ``astream_events`` as SSE-formatted trace events.
@@ -445,6 +717,12 @@ async def _stream_agent_generator_inner(
     Args:
         message:    The user's input message.
         session_id: Persistent thread ID for checkpointing.
+        conversation_history: Explicit prior transcript. ``None`` (the
+            default) hydrates from the persisted session (checkpoint /
+            trace store / chat settings) for this ``session_id``; any
+            supplied value — including ``""`` — wins verbatim.
+        structured_state: Explicit structured state, same rule as
+            ``conversation_history``. ``None`` hydrates.
 
     Yields:
         ``data: <json>\\n\\n`` strings (Server-Sent Events).
@@ -598,9 +876,16 @@ async def _stream_agent_generator_inner(
             "intermediate_steps": [],
             # --- Provide defaults for ALL ReActState keys so LangGraph does not
             # silently reject the input on the first call to a fresh thread_id.
-            "conversation_history": "",
+            # conversation_history / structured_state start from the caller's
+            # explicit values (if any) and are replaced by the hydrated
+            # session state in the session-load section below.
+            "conversation_history": (
+                conversation_history if conversation_history is not None else ""
+            ),
             "agent_outcome": None,
-            "structured_state": {},
+            "structured_state": (
+                dict(structured_state) if structured_state is not None else {}
+            ),
             "hints": [],
             "operational_metadata": {},
             "context_metrics": {},
@@ -790,6 +1075,32 @@ async def _stream_agent_generator_inner(
             list(existing.keys()) if existing else "[]",
             len(existing.get("intermediate_steps", [])),
             type(existing.get("agent_outcome")).__name__,
+        )
+
+        # ── Cross-turn session hydration ────────────────────────────────
+        # Without this, every turn started from the fresh initial state
+        # above (``""`` / ``{}``) and clobbered any checkpointed state:
+        # turn-1 ``remember_info`` facts were unreachable on turn 2 of the
+        # same session. Explicit caller values win verbatim; otherwise
+        # hydrate from checkpoint -> trace store -> chat-settings metadata
+        # (see ``_hydrate_session_state``). Logs keys/lengths only.
+        _hydrated_history, _hydrated_structured = _hydrate_session_state(
+            session_id,
+            trace_recorder,
+            existing,
+            conversation_history,
+            structured_state,
+        )
+        initial["conversation_history"] = _hydrated_history
+        initial["structured_state"] = _hydrated_structured
+        logger.info(
+            "[Streaming] Session hydration session=%s history_chars=%d "
+            "structured_keys=%s caller_history=%s caller_structured=%s",
+            session_id,
+            len(_hydrated_history),
+            sorted(_hydrated_structured.keys()),
+            conversation_history is not None,
+            structured_state is not None,
         )
 
         # Reset stale execution state so the graph runs fresh on each new message.
@@ -1883,6 +2194,8 @@ async def stream_agent_generator(
     headers: Any = None,
     traceparent: str | None = None,
     tool_ids: Optional[list[str]] = None,
+    conversation_history: str | None = None,
+    structured_state: Optional[Dict[str, Any]] = None,
 ) -> AsyncGenerator[str, None]:
     """Public SSE generator (F2): continue the caller's trace for the stream.
 
@@ -1973,6 +2286,8 @@ async def stream_agent_generator(
         reasoning_level=reasoning_level,
         trace_id_override=span_trace_id,
         tool_ids=tool_ids,
+        conversation_history=conversation_history,
+        structured_state=structured_state,
     )
     span_error = False
     try:
