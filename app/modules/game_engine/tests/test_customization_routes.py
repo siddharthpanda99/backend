@@ -450,3 +450,85 @@ def test_asset_upload_route_dedup_and_caps(client, morph_route_service):
         data={"kind": "shader_material"},
     )
     assert big.status_code == 413
+
+
+# ----------------------------------------------------------------------
+# Outfit fit (compute-only conform transfer)
+# ----------------------------------------------------------------------
+
+
+def _cylinder_flat(
+    radius: float, n_rings: int = 5, n_sectors: int = 10, height: float = 1.2
+):
+    import math as _math
+
+    positions: list[float] = []
+    for r in range(n_rings):
+        y = height * r / (n_rings - 1)
+        for s in range(n_sectors):
+            a = 2.0 * _math.pi * s / n_sectors
+            positions.extend([radius * _math.cos(a), y, radius * _math.sin(a)])
+    indices: list[int] = []
+    for r in range(n_rings - 1):
+        for s in range(n_sectors):
+            a0 = r * n_sectors + s
+            a1 = r * n_sectors + (s + 1) % n_sectors
+            b0 = (r + 1) * n_sectors + s
+            b1 = (r + 1) * n_sectors + (s + 1) % n_sectors
+            indices.extend([a0, b0, a1, a1, b0, b1])
+    return positions, indices
+
+
+def _outfit_fit_payload(**overrides) -> dict:
+    outfit_pos, outfit_idx = _cylinder_flat(0.36)
+    base_pos, base_idx = _cylinder_flat(0.3)
+    payload = {
+        "outfit_positions": outfit_pos,
+        "outfit_indices": outfit_idx,
+        "base_positions": base_pos,
+        "base_indices": base_idx,
+        "kind": "tight",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_outfit_fit_route_200_exact_keys(client, morph_route_service):
+    resp = client.post(f"{BASE}/character/outfits/fit", json=_outfit_fit_payload())
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body.keys()) == {"vertexCount", "baseIndices", "weights", "offsets"}
+    assert body["vertexCount"] == 50
+    assert len(body["baseIndices"]) == 50
+    assert len(body["weights"][0]) == 3
+    assert len(body["offsets"][0]) == 3
+
+
+def test_outfit_fit_route_bad_kind_400_typed(client, morph_route_service):
+    resp = client.post(
+        f"{BASE}/character/outfits/fit", json=_outfit_fit_payload(kind="baggy")
+    )
+    assert resp.status_code == 400, resp.text
+    detail = resp.json()["detail"]
+    assert detail["details"]["field"] == "kind"
+    assert detail["details"]["reason"] == "invalid_kind"
+
+
+def test_outfit_fit_route_flag_off_503(client, morph_route_service):
+    from common_lib.modules.game_engine.feature_flags import (
+        GAME_ENGINE_TEXT_TO_3D_GENERATION,
+        clear_flag_override,
+        set_flag_override,
+    )
+
+    tenant = "outfit-fit-route-tenant"
+    set_flag_override(tenant, GAME_ENGINE_TEXT_TO_3D_GENERATION.name, False)
+    try:
+        resp = client.post(
+            f"{BASE}/character/outfits/fit",
+            json=_outfit_fit_payload(tenant_id=tenant),
+        )
+    finally:
+        clear_flag_override(tenant)
+    assert resp.status_code == 503, resp.text
+    assert "GAME_ENGINE_TEXT_TO_3D_GENERATION" in resp.json()["detail"]["error"]

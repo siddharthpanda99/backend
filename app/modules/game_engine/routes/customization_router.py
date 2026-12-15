@@ -48,6 +48,7 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     DuplicateViewerWorkspaceRequest,
     ExportMorphedRequest,
     FitMorphTargetRequest,
+    FitOutfitGarmentRequest,
     GenerateCharacterRequest,
     ImportAnimationClipRequest,
     ImportFromRunRequest,
@@ -69,6 +70,12 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     UpsertCharacterAssetRequest,
     ValidateMorphRequest,
     WorkspaceRestoreReportRequest,
+)
+from common_lib.modules.game_engine.mechanics.character.morph_library.clips import (
+    MorphIntegrationError,
+)
+from common_lib.modules.game_engine.mechanics.character.morph_library.outfit_conform import (
+    OutfitConformError,
 )
 from common_lib.modules.game_engine.mechanics.character.morph_library.service import (
     MorphLibraryService,
@@ -158,6 +165,7 @@ def _http_error(exc: Exception) -> HTTPException:
         (
             InvalidArgumentError,
             MorphValidationError,
+            OutfitConformError,
             PresetCodeError,
             CharacterMechanicsError,
             WardrobeError,
@@ -166,6 +174,8 @@ def _http_error(exc: Exception) -> HTTPException:
         ),
     ):
         return HTTPException(status_code=400, detail=detail)
+    if isinstance(exc, MorphIntegrationError):
+        return HTTPException(status_code=500, detail=detail)
     if isinstance(exc, GameEngineError):
         return HTTPException(status_code=500, detail=detail)
     return HTTPException(status_code=500, detail={"error": str(exc)})
@@ -294,6 +304,33 @@ def dye_resolve(request: DyeResolveRequest) -> dict[str, Any]:
             request.dye,
             outfit_defs=request.outfit_defs,
             tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/outfits/fit")
+def fit_outfit_garment(request: FitOutfitGarmentRequest) -> dict[str, Any]:
+    """Contour-fit a garment onto a base body (compute-only, no persistence).
+
+    Returns ``FitResult.to_dict()`` verbatim at top level —
+    ``{vertexCount, baseIndices, weights, offsets}``. Validation
+    failures are typed 400s with ``details.field``; the generation
+    flag chain (``GAME_ENGINE_TEXT_TO_3D_GENERATION``) gates the fit
+    (503 when off).
+    """
+    try:
+        return _morph_service().fit_outfit_garment(
+            request.outfit_positions,
+            request.outfit_indices,
+            request.base_positions,
+            request.base_indices,
+            kind=request.kind,
+            clearance=request.clearance,
+            adherence=request.adherence,
+            smooth_iters=request.smooth_iters,
+            tenant_id=request.tenant_id,
+            operator_id=request.operator_id,
         )
     except Exception as exc:
         raise _http_error(exc) from exc
