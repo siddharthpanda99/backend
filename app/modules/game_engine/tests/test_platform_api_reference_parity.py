@@ -69,10 +69,21 @@ def _live_routes() -> set[tuple[str, str]]:
     app.include_router(terraforge_router, prefix=PREFIX)
     live: set[tuple[str, str]] = set()
     for route in app.routes:
-        if not isinstance(route, APIRoute):
+        if isinstance(route, APIRoute):
+            for method in sorted((route.methods or set()) - {"HEAD", "OPTIONS"}):
+                live.add((method, route.path))
             continue
-        for method in sorted((route.methods or set()) - {"HEAD", "OPTIONS"}):
-            live.add((method, route.path))
+        # GENQ-11D: newer FastAPI wraps included routers in an
+        # ``_IncludedRouter`` (no ``APIRoute`` members on ``app.routes``),
+        # which made this guard see an empty live set for every route.
+        # Unwrap via ``original_router`` and re-prefix its relative paths.
+        original = getattr(route, "original_router", None)
+        if original is not None:
+            for sub in original.routes:
+                if not isinstance(sub, APIRoute):
+                    continue
+                for method in sorted((sub.methods or set()) - {"HEAD", "OPTIONS"}):
+                    live.add((method, PREFIX + sub.path))
     return live
 
 

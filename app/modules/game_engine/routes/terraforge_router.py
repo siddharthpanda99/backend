@@ -78,6 +78,8 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     GenerateWorldResponse,
     GoodCatalogSpec,
     HealthResponse,
+    LandscapeIslandRequest,
+    LandscapeIslandResponse,
     LandmassType,
     ProjectFile,
     ProjectSaveResponse,
@@ -204,6 +206,9 @@ from common_lib.modules.game_engine.terraforge.voxel.sculpt_service import (
 )
 from common_lib.modules.game_engine.terraforge.voxel.deform_service import (
     VoxelDeformService,
+)
+from common_lib.modules.game_engine.terraforge.landscape_service import (
+    TerraForgeLandscapeService,
 )
 from common_lib.modules.game_engine.terraforge.three_d.tiling import extent_pixels
 from common_lib.modules.game_engine.terraforge.runtime.tile_stream import (
@@ -4499,6 +4504,58 @@ def voxel_extract_heightfield(request: VoxelTerrainRequest) -> dict[str, Any]:
     try:
         return _voxel_deform_service().extract_heightfield(
             request.terrain,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# GENQ-11D per-island landscaping facade (thin; stateless posted grid)
+# ----------------------------------------------------------------------
+#
+# Additive section at the END of this router (GENQ-11D, sole owner this
+# wave). Sibling-relative path under the terraforge prefix (mounted at
+# ``/api/v1/game-engine/terraforge``):
+#
+# - ``POST /landscape-island`` -> ``{status, heights_m, cell_size_m,
+#   sea_level_m, masks: {flow_m, wear_m, deposition_m}, stats:
+#   {land_cells, steep_share_before, steep_share_after,
+#   changed_cells}}`` runs the GENQ-11A thermal→pipe→thermal sandwich
+#   island-locally (4-connected land components ≥ ``min_cells``,
+#   bbox+pad-2 crops, feathered blend-back; ocean and specks
+#   byte-identical) over one posted metres heightfield.
+#
+# Stateless like the TF-VOX-03 voxel-deform section above: the handler
+# calls ONE ``TerraForgeLandscapeService`` method, instantiated per call
+# through ``_landscape_service`` (the ``_voxel_deform_service``
+# precedent). Request/response shapes are the ``terraforge.schemas``
+# ``LandscapeIslandRequest`` / ``LandscapeIslandResponse`` models
+# verbatim (rule 15). Flag gate reuses
+# ``GAME_MECHANICS_VOXEL_MESH_ENABLED`` exactly per the voxel-deform
+# precedent (``voxel/deform_service.py``: the facade mints no flag of
+# its own, parent-chained to ``GAME_ENGINE_ENABLED``): off ->
+# ``FeatureDisabledError`` -> 503 via ``_http_error`` (details carry
+# ``flag``); invalid heights/cell/sea/precip/params -> typed
+# ``InvalidArgumentError`` -> 400 via ``_http_error`` (``details.field``
+# names the offender). Nothing is persisted between calls. Pipeline
+# cell mask fields on generated worlds are a GENQ-11E follow-up.
+
+
+def _landscape_service() -> TerraForgeLandscapeService:
+    return TerraForgeLandscapeService()
+
+
+@router.post("/landscape-island", response_model=LandscapeIslandResponse)
+def landscape_island(request: LandscapeIslandRequest) -> dict[str, Any]:
+    """Landscape every qualifying island in a posted metres heightfield."""
+    try:
+        return _landscape_service().landscape_island(
+            request.heights_m,
+            request.cell_size_m,
+            sea_level_m=request.sea_level_m,
+            precip_m=request.precip_m,
+            params=request.params,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
