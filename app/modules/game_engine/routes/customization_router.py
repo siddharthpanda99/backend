@@ -51,8 +51,10 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     GenerateCharacterRequest,
     ImportAnimationClipRequest,
     ImportFromRunRequest,
+    PatchPipelineConfigRequest,
     PublishMorphsRequest,
     RegisterBaseBodyRequest,
+    RegisterSculptMorphRequest,
     RegisterExistingAssetRequest,
     RegisterGeneratedArtifactRequest,
     RegisterShapeFromGeneratedRequest,
@@ -60,8 +62,10 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     RescanCharacterAssetsRequest,
     ResumeGeneratedCharacterRequest,
     RunGeneratedStageRequest,
+    SavePipelineConfigRequest,
     UpdateGeneratedCharacterRequest,
     UpdateViewerWorkspaceRequest,
+    ValidatePipelineConfigRequest,
     UpsertCharacterAssetRequest,
     ValidateMorphRequest,
     WorkspaceRestoreReportRequest,
@@ -601,6 +605,158 @@ def export_morphed(request: ExportMorphedRequest) -> dict[str, Any]:
 
 
 # ----------------------------------------------------------------------
+# Character Body Builder: sculpted morphs + named pipeline configs
+# ----------------------------------------------------------------------
+
+
+@router.post("/character/morph-library/sculpt-morphs")
+def register_sculpt_morph(request: RegisterSculptMorphRequest) -> dict[str, Any]:
+    """Register a browser-sculpted sparse morph (dedupe by content sha; 409 on id conflict)."""
+    try:
+        return _morph_service().register_sculpt_morph(
+            request.base_body_id,
+            request.morph_id,
+            request.indices,
+            request.deltas,
+            tenant_id=request.tenant_id,
+            operator_id=request.operator_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/sculpt-morphs")
+def list_sculpt_morphs(
+    base_body_id: str | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """List registered sculpt morphs (by base body when given; unknown base is a typed 404)."""
+    try:
+        return _morph_service().list_sculpt_morphs(
+            base_body_id=base_body_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/pipeline-configs")
+def save_pipeline_config(request: SavePipelineConfigRequest) -> dict[str, Any]:
+    """Save a named immutable pipeline config (validated; sha-deduped per tenant)."""
+    try:
+        return _morph_service().save_pipeline_config(
+            name=request.name,
+            config=request.config,
+            config_yaml=request.config_yaml,
+            tags=request.tags,
+            tenant_id=request.tenant_id,
+            operator_id=request.operator_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/pipeline-configs")
+def list_pipeline_configs(
+    include_archived: bool = False,
+    tag: str | None = None,
+    q: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """List named pipeline configs (archived excluded unless asked)."""
+    try:
+        return _morph_service().list_pipeline_configs(
+            tenant_id=tenant_id,
+            include_archived=include_archived,
+            tag=tag,
+            q=q,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/pipeline-configs/{config_id}")
+def get_pipeline_config(config_id: str, tenant_id: str | None = None) -> dict[str, Any]:
+    """Get one named pipeline config (archived rows stay gettable by id)."""
+    try:
+        return _morph_service().get_pipeline_config(config_id, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.patch("/character/morph-library/pipeline-configs/{config_id}")
+def patch_pipeline_config(
+    config_id: str, request: PatchPipelineConfigRequest
+) -> dict[str, Any]:
+    """Patch name/tags/archive only — config content is immutable."""
+    try:
+        return _morph_service().patch_pipeline_config(
+            config_id,
+            name=request.name,
+            tags=request.tags,
+            archived=request.archived,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/pipeline-configs/{config_id}/download")
+def download_pipeline_config(
+    config_id: str, tenant_id: str | None = None
+) -> FileResponse:
+    """Download the canonical YAML for one named pipeline config (typed 404)."""
+    try:
+        path = _morph_service().resolve_pipeline_config_file(
+            config_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+    return FileResponse(path, filename=path.name, media_type="text/yaml")
+
+
+@router.post("/character/pipeline-runs/validate")
+def validate_pipeline_config(request: ValidatePipelineConfigRequest) -> dict[str, Any]:
+    """Zero-row validation: generation resolution echo (200 advisory on invalid, like weapons validate).
+
+    Flag-off stays a typed 503; config shape errors return
+    ``{status:"ok", valid:false, errors:[{message, field, details}]}``
+    so callers can render the server error list without parsing
+    exception envelopes.
+    """
+    try:
+        return _morph_service().validate_pipeline_config(
+            config=request.config,
+            config_yaml=request.config_yaml,
+            intent=request.intent,
+            input_mode=request.input_mode,
+            quality_preset=request.quality_preset,
+            seed=request.seed,
+            pose_preset=request.pose_preset,
+            stop_after_stage=request.stop_after_stage,
+            breakpoints=request.breakpoints,
+            count=request.count,
+            seeds=request.seeds,
+            tenant_id=request.tenant_id,
+        )
+    except MorphValidationError as exc:
+        details = exc.details if isinstance(exc.details, dict) else {}
+        return {
+            "status": "ok",
+            "valid": False,
+            "errors": [
+                {
+                    "message": exc.message,
+                    "field": details.get("field"),
+                    "details": details,
+                }
+            ],
+            "resolved_config": None,
+            "plan": [],
+        }
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
 # Character Body Builder: animation clips
 # ----------------------------------------------------------------------
 
@@ -1110,6 +1266,7 @@ def generate_character(request: GenerateCharacterRequest) -> dict[str, Any]:
             operator_id=request.operator_id,
             inputs=request.inputs,
             config=request.config,
+            config_id=request.config_id,
             stop_after_stage=request.stop_after_stage,
             breakpoints=request.breakpoints or None,
             count=request.count,
