@@ -2,7 +2,9 @@
 
 The synthetic fixture (``hospital_management.tests.fixtures.
 synthetic_rule_set``) was extended from 8 to 35 dose rules (rule-set
-``0.2.0-synthetic``) so that **every** drug in
+``0.3.0-synthetic``; the dose coverage landed in ``0.2.0-synthetic`` and
+``0.3.0-synthetic`` adds the synthetic demo allergy classes of FLOWVERIF
+#3 — demo semantics only, not clinical guidance) so that **every** drug in
 ``hospital_management.workflows.catalog`` now has a dose rule. The 27 new
 values are derived from the catalogued scenario doses on disk only:
 
@@ -267,7 +269,7 @@ class TestAnticoagulationH4:
         assert gate["action"] == "allow"
         assert gate["risk_level"] == "low"
         assert gate["rules_checked"] == 4
-        assert gate["rule_set_version"] == "0.2.0-synthetic"
+        assert gate["rule_set_version"] == "0.3.0-synthetic"
         assert gate["findings"] == []
         assert ctx["order"]["data"]["status"] == "active"
 
@@ -368,14 +370,27 @@ class TestAnticoagulationH4:
 
 
 class TestSyntheticHonestyAndLoader:
-    def test_fixture_is_test_only_synthetic_0_2(self) -> None:
-        assert synthetic_rule_set.RULE_SET_VERSION == "0.2.0-synthetic"
-        assert synthetic_rule_set.SYNTHETIC_RULE_SET.version == "0.2.0-synthetic"
+    def test_fixture_is_test_only_synthetic_0_3(self) -> None:
+        assert synthetic_rule_set.RULE_SET_VERSION == "0.3.0-synthetic"
+        assert synthetic_rule_set.SYNTHETIC_RULE_SET.version == "0.3.0-synthetic"
         assert synthetic_rule_set.SYNTHETIC_RULE_SET.approved is True
         assert synthetic_rule_set.SYNTHETIC_RULE_SET is not rules.EMPTY_RULE_SET
         assert synthetic_rule_set.SOURCE.startswith(
             "HOSPITAL_MANAGEMENT_S2_RULE_REVIEW.md"
         )
+        # 0.3.0-synthetic (FLOWVERIF #3): one synthetic demo class grouping
+        # two fixture substances only — demo semantics, not clinical guidance.
+        assert synthetic_rule_set.ALLERGY_CLASSES == {
+            "penicillin": ("penicillin", "amoxicillin")
+        }
+        members = {
+            member
+            for members in synthetic_rule_set.ALLERGY_CLASSES.values()
+            for member in members
+        }
+        assert members <= {rule.drug for rule in synthetic_rule_set.DOSE_RULES} | {
+            "penicillin"
+        }
 
     def test_loader_default_still_empty_fail_closed(
         self, monkeypatch: pytest.MonkeyPatch
@@ -388,6 +403,7 @@ class TestSyntheticHonestyAndLoader:
         assert loaded.version == "none"
         assert loaded.dose_rules == ()
         assert loaded.interaction_rules == ()
+        assert loaded.allergy_classes == {}
 
     def test_no_new_interaction_rules_catalog_encodes_no_pair(self) -> None:
         """The catalog encodes no specific interaction pair (single-drug

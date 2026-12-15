@@ -50,14 +50,21 @@ CHAT mode (no LLM) checks the ``flow20`` preset resolution and
 Clinical-semantics honesty notes (behaviour as implemented, not as a
 clinician would wish):
 
-* Allergy matching is EXACT-SUBSTANCE (normalised case): the penicillin-
-  allergic HM-SYN-0002 blocks only on penicillin itself (critical,
-  first check). Amoxicillin for the same patient is ALLOWED — there is
-  no beta-lactam cross-reactivity class in the gate. Both pinned.
+* Allergy matching is exact-substance first (normalised case), then the
+  rule set's declared substance classes. Since synthetic rule-set
+  ``0.3.0-synthetic`` (FLOWVERIF #3) the fixture declares one demo-only
+  class grouping two fixture substances, so the penicillin-allergic
+  HM-SYN-0002 now BLOCKS on amoxicillin too (critical, first check,
+  ``allergy_match`` citing the class) — including the intact catalogue
+  scenario-02 row. Honest boundary: that grouping is synthetic demo
+  semantics invented from fixture substances only, NOT clinical
+  cross-reactivity guidance. Exact-substance blocking and non-class
+  allergies are unchanged. All pinned below.
 * **Uncovered-drug caveat (superseded by FLOWVERIF H4):** the synthetic
   set originally carried dose rules for only 8 drugs, so uncovered
   catalog drugs passed with an informational ``no_dose_rule`` finding.
-  Since rule-set ``0.2.0-synthetic`` every catalogued drug (34) has a
+  Since rule-set ``0.2.0-synthetic`` (retained in ``0.3.0-synthetic``)
+  every catalogued drug (34) has a
   dose rule derived from the catalogued scenario doses, and intact
   catalogued scenarios no longer emit ``no_dose_rule`` (pinned on
   azithromycin scenario-03). The ``no_dose_rule`` path is still pinned
@@ -359,14 +366,18 @@ class TestAntibioticReviewH2:
         assert ctx["audit"]["evidence"][0]["rule_id"] == "allergy_match"
         assert ctx["audit"]["evidence"][0]["result"] == "block"
 
-    def test_amoxicillin_same_allergy_patient_allowed_no_cross_reactivity(
+    def test_amoxicillin_same_allergy_patient_blocked_by_synthetic_class(
         self, synthetic_service
     ) -> None:
-        """The honest counterpart: penicillin ≠ amoxicillin for the gate.
+        """FLOWVERIF #3 flip: penicillin-allergic patient → amoxicillin BLOCKS.
 
-        Exact-substance matching only — no beta-lactam cross-reactivity.
-        A clinically cautious gate would flag this; this one allows it, and
-        this test pins that implemented behaviour rather than the wish.
+        Synthetic rule set ``0.3.0-synthetic`` declares a demo-only allergy
+        class grouping the two fixture substances, so exact-substance
+        matching is no longer the whole story for this pair: the gate blocks
+        at check #1 with ``allergy_match`` citing the class. Honest boundary:
+        the grouping is synthetic demo semantics invented from fixture
+        substances only — NOT clinical cross-reactivity guidance, and this
+        pin asserts only the demo mechanism, never real-world advice.
         """
         ctx = synthetic_service.run(
             {
@@ -389,16 +400,29 @@ class TestAntibioticReviewH2:
             for a in allergies
         )
         assert ctx["order"]["data"]["drug_code"] == "amoxicillin"
-        assert ctx["order"]["data"]["status"] == "active"
-        assert ctx["gate"]["decision"]["action"] == "allow"
-        assert "allergy_match" not in _codes(ctx)
+        assert ctx["order"]["data"]["status"] == "blocked"
+        gate = ctx["gate"]["decision"]
+        assert gate["action"] == "block"
+        assert gate["allowed"] is False
+        assert gate["risk_level"] == "critical"
+        assert gate["rules_checked"] == 1
+        assert _codes(ctx) == ["allergy_match"]
+        finding = _finding(ctx, "allergy_match")
+        assert finding["details"]["drug"] == "amoxicillin"
+        assert finding["details"]["substance"] == "penicillin"
+        assert finding["details"]["allergy_class"] == "penicillin"
+        assert finding["details"]["cross_reactivity"] == "synthetic"
+        assert "synthetic" in finding["message"]
 
-    def test_scenario02_intact_875mg_warns_above_usual_not_allergy(
+    def test_scenario02_intact_875mg_blocked_by_synthetic_class_allergy(
         self, synthetic_service
     ) -> None:
-        """Intact catalogue row: amoxicillin 875 mg twice-daily for the
-        penicillin-allergic patient — allowed-with-warning on dose-usual
-        (875 > usual_max 500), still no allergy finding."""
+        """FLOWVERIF #3 flip of the intact catalogue row: amoxicillin 875 mg
+        twice-daily for the penicillin-allergic patient now BLOCKS at the
+        allergy check (synthetic demo class, check #1) before the dose-usual
+        warning (875 > usual_max 500) is ever reached — the dose rule is
+        unchanged, allergy simply fires first. The synthetic class semantics
+        are demo-only, not clinical guidance."""
         ctx = synthetic_service.run(
             {"workflow": "antibiotic_review", "scenario": "scenario-02"}
         )
@@ -406,13 +430,15 @@ class TestAntibioticReviewH2:
         gate = ctx["gate"]["decision"]
         assert ctx["patient"]["data"]["mrn"] == "HM-SYN-0002"
         assert ctx["order"]["data"]["dose_amount"] == 875
-        assert gate["action"] == "warn"
-        assert gate["risk_level"] == "medium"
-        assert gate["allowed"] is True
-        assert _codes(ctx) == ["dose_above_usual"]
-        assert _finding(ctx, "dose_above_usual")["rule_id"] == "dose-amoxicillin-oral"
-        assert "allergy_match" not in _codes(ctx)
-        assert ctx["order"]["data"]["status"] == "active"
+        assert gate["action"] == "block"
+        assert gate["risk_level"] == "critical"
+        assert gate["allowed"] is False
+        assert gate["rules_checked"] == 1
+        assert _codes(ctx) == ["allergy_match"]
+        assert (
+            _finding(ctx, "allergy_match")["details"]["allergy_class"] == "penicillin"
+        )
+        assert ctx["order"]["data"]["status"] == "blocked"
 
     def test_antibiotic_scenario03_azithromycin_now_covered_by_h4(
         self, synthetic_service
@@ -430,7 +456,7 @@ class TestAntibioticReviewH2:
         assert gate["action"] == "allow"
         assert gate["risk_level"] == "low"
         assert gate["rules_checked"] == 4
-        assert gate["rule_set_version"] == "0.2.0-synthetic"
+        assert gate["rule_set_version"] == "0.3.0-synthetic"
         assert _codes(ctx) == []
         assert "no_dose_rule" not in _codes(ctx)
         assert ctx["order"]["data"]["status"] == "active"
@@ -725,7 +751,7 @@ class TestFlowMode:
         driver_ctx = run["context"]["driver"]
         assert driver_ctx["run"]["workflow"] == "pain_management"
         assert driver_ctx["gate"]["decision"]["action"] == "warn"
-        assert driver_ctx["gate"]["decision"]["rule_set_version"] == "0.2.0-synthetic"
+        assert driver_ctx["gate"]["decision"]["rule_set_version"] == "0.3.0-synthetic"
         assert [f["code"] for f in driver_ctx["gate"]["decision"]["findings"]] == [
             "dose_requires_review"
         ]
