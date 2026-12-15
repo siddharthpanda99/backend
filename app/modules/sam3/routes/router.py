@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from app.modules.common.types.index import APIResponse
 from common_lib.modules.image_processing.sam3.service import (
+    Sam3InputError,
     get_sam3_service,
     check_sam3_status,
 )
@@ -374,31 +375,138 @@ async def list_features():
 
 
 # ---------------------------------------------------------------------------
-# Wave B1 path-alignment aliases (execution stays on HOLD — owner directive)
+# One-shot segmentation endpoint (FU-27: Wave B1 HOLD lifted)
 #
-# The AIStudio hooks POST to the bare SAM3 root (``/api/v1/sam3``,
-# ``API_CONFIG.SAM3``). This router is mounted at ``/sam3``, so a root POST
-# alias aligns the path without changing any execution behaviour: SAM3
-# segmentation is NOT invoked here. When the HOLD is lifted, replace these
-# aliases with a delegate to the session API below (``POST /session/create``
-# + ``/session/action``); frontend hooks should then repoint there (Wave B2).
+# The former Wave B1 path-alignment aliases returned 501 HOLD and never
+# invoked segmentation. FU-27 lifts that hold for the flagship
+# auto-decompose path: both ``POST /api/v1/sam3/segment`` and the bare-root
+# ``POST /api/v1/sam3`` now delegate (thin-router pattern, G1) to
+# ``Sam3SessionService.segment_image`` in common_lib, which runs SAM3
+# auto/text/interactive segmentation synchronously and returns contract
+# layers + a synthesized background layer.
+#
+# Request:
+#   {image_base64, mode?: "auto"|"text"|"interactive"|"click",
+#    prompt?, points?: [{x,y,label}] | [[x,y]], labels?: number[],
+#    threshold?, max_detections?}
+# Response (APIResponse.data):
+#   {layers: [{id, name, label, kind, type, bbox, bounds, category,
+#              confidence?, image_base64, rgba_base64, mask_base64,
+#              is_background, provenance}],
+#    background: {same shape, kind "background", no confidence},
+#    count, original_width, original_height, mode, session_id}
+# ``kind`` follows the teardown entity model (§4/§11): this service
+# evidences only image_object/background (no OCR — text elements stay
+# image_objects until FU-29). Confidence is present only when the
+# segmentation produced a score.
 # ---------------------------------------------------------------------------
 
-_SAM3_HOLD_DETAIL = (
-    "SAM3 execution is on HOLD (owner directive, Wave B1). The bare-root "
-    "segment alias does not run segmentation; use the session API "
-    "(POST /sam3/session/create, POST /sam3/session/action) once the HOLD "
-    "is lifted."
-)
+
+class SegmentImageRequest(BaseModel):
+    image_base64: Optional[str] = None
+    image: Optional[str] = None
+    mode: str = "auto"
+    prompt: Optional[str] = None
+    points: Optional[Any] = None
+    labels: Optional[List[int]] = None
+    threshold: float = 0.4
+    max_detections: int = 20
 
 
-@router.post("")
+def _normalize_segment_points(
+    points: Any, labels: Optional[List[int]] = None
+) -> Optional[List[Dict[str, int]]]:
+    """Normalize point inputs to ``[{x, y, label}]`` (transport parsing only)."""
+    if not points:
+        return None
+    normalized: List[Dict[str, int]] = []
+    for index, point in enumerate(points):
+        fallback_label = (
+            int(labels[index]) if labels is not None and index < len(labels) else 1
+        )
+        if isinstance(point, dict):
+            normalized.append(
+                {
+                    "x": int(point.get("x", 0)),
+                    "y": int(point.get("y", 0)),
+                    "label": int(point.get("label", fallback_label)),
+                }
+            )
+        elif isinstance(point, (list, tuple)) and len(point) >= 2:
+            normalized.append(
+                {"x": int(point[0]), "y": int(point[1]), "label": fallback_label}
+            )
+    return normalized or None
+
+
+async def _run_segment(req: SegmentImageRequest) -> Dict[str, Any]:
+    """Thin delegate: parse -> Sam3SessionService.segment_image -> shape."""
+    image_base64 = req.image_base64 or req.image
+    if not image_base64:
+        raise HTTPException(status_code=400, detail="image_base64 is required")
+    logger.info(
+        "sam3.segment.started mode=%s threshold=%s max_detections=%s",
+        req.mode,
+        req.threshold,
+        req.max_detections,
+    )
+    try:
+        svc = get_sam3_service()
+        result = svc.segment_image(
+            image_base64=image_base64,
+            mode=req.mode,
+            prompt=req.prompt,
+            points=_normalize_segment_points(req.points, req.labels),
+            threshold=req.threshold,
+            max_detections=req.max_detections,
+        )
+    except Sam3InputError as e:
+        # FU-28 typed input rejection: structured detail {code, message,
+        # limit} so the panel can surface the message and the limit.
+        raise HTTPException(status_code=400, detail=e.to_detail())
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RuntimeError as e:
+        logger.error(f"SAM3 segmentation unavailable: {e}")
+        raise HTTPException(status_code=503, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"SAM3 segmentation failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    logger.info(
+        "sam3.segment.completed mode=%s layers=%s",
+        result.get("mode") if isinstance(result, dict) else req.mode,
+        result.get("count") if isinstance(result, dict) else "?",
+    )
+    return result
+
+
+@router.post("/segment", response_model=APIResponse)
+async def sam3_segment(req: SegmentImageRequest):
+    """``POST /api/v1/sam3/segment`` — one-shot SAM3 segmentation (FU-27)."""
+    result = await _run_segment(req)
+    return APIResponse(
+        status="success", message="SAM3 segmentation completed", data=result
+    )
+
+
+@router.post("", response_model=APIResponse)
 async def sam3_segment_root_alias(payload: Dict[str, Any] | None = Body(default=None)):
-    """Bare-root alias for ``POST /api/v1/sam3`` — path alignment only (HOLD)."""
-    raise HTTPException(status_code=501, detail=_SAM3_HOLD_DETAIL)
-
-
-@router.post("/segment")
-async def sam3_segment_alias(payload: Dict[str, Any] | None = Body(default=None)):
-    """``POST /api/v1/sam3/segment`` alias — path alignment only (HOLD)."""
-    raise HTTPException(status_code=501, detail=_SAM3_HOLD_DETAIL)
+    """Bare-root alias for ``POST /api/v1/sam3`` — delegates to ``/segment``."""
+    body = payload or {}
+    req = SegmentImageRequest(
+        image_base64=body.get("image_base64") or body.get("image"),
+        mode=body.get("mode") or "auto",
+        prompt=body.get("prompt"),
+        points=body.get("points"),
+        labels=body.get("labels"),
+        threshold=float(body.get("threshold") or 0.4),
+        max_detections=int(body.get("max_detections") or 20),
+    )
+    result = await _run_segment(req)
+    return APIResponse(
+        status="success", message="SAM3 segmentation completed", data=result
+    )

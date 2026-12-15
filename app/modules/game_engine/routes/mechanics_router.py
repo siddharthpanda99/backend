@@ -42,7 +42,17 @@ surfaces. L2-ROUTES-02 adds the 24 ``social`` expansion rows
 ``repay-loan`` / ``forgive-loan`` / ``debt-forgiveness-event`` /
 ``apply-debt-forgiveness`` / ``gossip-tick`` / ``eligible-greetings`` /
 ``pick-greeting`` / ``pick-greeting-for-edge``, 180 -> 204 routes)
-exposing the L2-EXPOSE-03 social expansions surface.
+exposing the L2-EXPOSE-03 social expansions surface. L2-ROUTES-03
+adds the 15 fighting rows on the existing ``combat`` segment
+(``evaluate-brutality`` / ``evaluate-brutalities`` / ``brutality-gate`` /
+``finisher-gore-gate`` / ``finisher-cosmetic-pack`` /
+``gated-finish-check`` / ``fatal-blow-spend-result`` /
+``fatal-blow-gain`` / ``fatal-blow-try-spend`` / ``tag-call-assist`` /
+``tag-resolve-tag`` / ``tag-assist-cooldown-remaining`` /
+``input-buffer-push`` / ``input-buffer-drain`` /
+``input-buffer-flush``, 204 -> 219 routes) exposing the
+L2-EXPOSE-04 fighting surface (brutality predicate + finisher gore
+gates, Fatal Blow meter, extended tag tracker, decoder input buffer).
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -94,7 +104,14 @@ instance state — the only ``self`` use is the static ``_run`` logging
 helper; the store state plus the ``loans`` / ``bonds`` / ``gossip`` /
 ``lifecycle`` ledgers are plain dicts/lists threaded by the caller and
 rebuilt fresh per call, L2-EXPOSE-03), so ``social`` is deliberately
-*not* in ``_STATEFUL_SEGMENTS``. The
+*not* in ``_STATEFUL_SEGMENTS``. ``combat`` likewise stays per-request
+after L2-ROUTES-03 (verified as-read in ``combat/service_api.py``:
+``CombatMechanicsService`` defines no ``__init__`` and no method assigns
+instance state — the only ``self`` use is the static ``_run`` logging
+helper; the Fatal Blow ``meter_state``, extended tag ``tag_state`` and
+input ``buffer`` threaded dicts are rebuilt fresh per call from the
+caller's dict and returned fresh from every op, L2-EXPOSE-04), so
+``combat`` is deliberately *not* in ``_STATEFUL_SEGMENTS``. The
 data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -203,11 +220,26 @@ from common_lib.modules.game_engine.mechanics.collaboration.service_api import (
 )
 from common_lib.modules.game_engine.mechanics.combat.service_api import (
     ApplyGoreDamageRequest,
+    BrutalityGateRequest,
     CombatMechanicsService,
     DecodeSequenceRequest,
+    EvaluateBrutalitiesRequest,
+    EvaluateBrutalityRequest,
+    FatalBlowGainRequest,
+    FatalBlowSpendResultRequest,
+    FatalBlowTrySpendRequest,
     FinishTransitionRequest,
+    FinisherCosmeticPackRequest,
+    FinisherGoreGateRequest,
+    GatedFinishCheckRequest,
+    InputBufferDrainRequest,
+    InputBufferFlushRequest,
+    InputBufferPushRequest,
     ResolveMartialHitRequest,
     ResolveWeaponHitRequest,
+    TagAssistCooldownRemainingRequest,
+    TagCallAssistRequest,
+    TagResolveTagRequest,
 )
 from common_lib.modules.game_engine.mechanics.cosmetics.service_api import (
     CatalogueListRequest,
@@ -542,6 +574,49 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("combat", "decode_sequence", CombatMechanicsService, DecodeSequenceRequest),
     ("combat", "finish_transition", CombatMechanicsService, FinishTransitionRequest),
     ("combat", "apply_gore_damage", CombatMechanicsService, ApplyGoreDamageRequest),
+    # fighting expansions (L2-ROUTES-03 / L2-EXPOSE-04; stateless —
+    # meter_state / tag_state / buffer dicts threaded by the caller and
+    # rebuilt per call, combat NOT in _STATEFUL_SEGMENTS)
+    ("combat", "evaluate_brutality", CombatMechanicsService, EvaluateBrutalityRequest),
+    (
+        "combat",
+        "evaluate_brutalities",
+        CombatMechanicsService,
+        EvaluateBrutalitiesRequest,
+    ),
+    ("combat", "brutality_gate", CombatMechanicsService, BrutalityGateRequest),
+    ("combat", "finisher_gore_gate", CombatMechanicsService, FinisherGoreGateRequest),
+    (
+        "combat",
+        "finisher_cosmetic_pack",
+        CombatMechanicsService,
+        FinisherCosmeticPackRequest,
+    ),
+    ("combat", "gated_finish_check", CombatMechanicsService, GatedFinishCheckRequest),
+    (
+        "combat",
+        "fatal_blow_spend_result",
+        CombatMechanicsService,
+        FatalBlowSpendResultRequest,
+    ),
+    ("combat", "fatal_blow_gain", CombatMechanicsService, FatalBlowGainRequest),
+    (
+        "combat",
+        "fatal_blow_try_spend",
+        CombatMechanicsService,
+        FatalBlowTrySpendRequest,
+    ),
+    ("combat", "tag_call_assist", CombatMechanicsService, TagCallAssistRequest),
+    ("combat", "tag_resolve_tag", CombatMechanicsService, TagResolveTagRequest),
+    (
+        "combat",
+        "tag_assist_cooldown_remaining",
+        CombatMechanicsService,
+        TagAssistCooldownRemainingRequest,
+    ),
+    ("combat", "input_buffer_push", CombatMechanicsService, InputBufferPushRequest),
+    ("combat", "input_buffer_drain", CombatMechanicsService, InputBufferDrainRequest),
+    ("combat", "input_buffer_flush", CombatMechanicsService, InputBufferFlushRequest),
     # stealth
     ("stealth", "sample_perception", StealthMechanicsService, SamplePerceptionRequest),
     ("stealth", "tick_awareness", StealthMechanicsService, TickAwarenessRequest),
@@ -991,6 +1066,10 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # all three facades are stateless (no ``__init__``, no instance
 # mutation beyond the static ``_run`` helper; ledger/counter/nemesis
 # and loans/bonds/gossip/lifecycle dicts are threaded by the caller).
+# ``combat`` (L2-ROUTES-03) is likewise deliberately absent — no
+# ``__init__``, no instance mutation beyond the static ``_run`` helper;
+# meter_state / tag_state / buffer dicts are threaded by the caller
+# and rebuilt per call.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}

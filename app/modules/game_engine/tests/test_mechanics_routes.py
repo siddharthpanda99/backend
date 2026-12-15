@@ -64,9 +64,17 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # gossip-tick / eligible-greetings / pick-greeting /
     # pick-greeting-for-edge; social is NOT stateful — store state +
     # loans/bonds/gossip/lifecycle dicts are threaded by the caller.
+    # + 15 L2-ROUTES-03 fighting rows on the existing combat segment
+    # over L2-EXPOSE-04: evaluate-brutality / evaluate-brutalities /
+    # brutality-gate / finisher-gore-gate / finisher-cosmetic-pack /
+    # gated-finish-check / fatal-blow-spend-result / fatal-blow-gain /
+    # fatal-blow-try-spend / tag-call-assist / tag-resolve-tag /
+    # tag-assist-cooldown-remaining / input-buffer-push /
+    # input-buffer-drain / input-buffer-flush; combat is NOT stateful —
+    # meter_state / tag_state / buffer dicts are threaded by the caller.
     # Count measured live from the imported router 2026-12-15.
-    assert len(post_routes) == 204
-    assert len(router.routes) == 204
+    assert len(post_routes) == 219
+    assert len(router.routes) == 219
 
 
 def test_rpg_compute_stats_200_shape(client):
