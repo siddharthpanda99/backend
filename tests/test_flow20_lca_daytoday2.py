@@ -32,14 +32,16 @@ Authored workflows (``templates/workflows/executable/lca/``):
    test therefore reads a tiny CSV from a tmp file and passes
    ``{"flows": <text>}``.
 
-Known pre-existing defect pinned here (out of this edit scope — existing
-code untouched): ``lca.suggest_mappings`` currently always returns an
-``lca_internal_error`` envelope because its wrapper constructs
-``MappingEngine([])`` positionally while ``MappingEngine.__init__`` is
-keyword-only (``TypeError`` at
-``interop/mapping.py``). The L-17 test asserts the mapping step's output
-honestly: a real candidates report once fixed, or the pinned
-MappingEngine error envelope until then.
+Fixed defect (pinned here earlier, now flipped): ``lca.suggest_mappings``
+used to always return an ``lca_internal_error`` envelope because its wrapper
+constructed ``MappingEngine([])`` positionally while
+``MappingEngine.__init__`` is keyword-only (``TypeError`` at
+``interop/mapping.py``), and never passed the candidate catalogue
+``resolve()`` requires. The wrapper now constructs ``MappingEngine()`` and
+passes the stored flows as candidates. For the L-17 inputs below
+(``CO2`` / CAS 124-38-9 against the demo seed, whose flows carry no CAS
+numbers) the honest result is an empty candidates list with
+``resolved=False`` — a completed no-match report, not an error envelope.
 
 Safety: tmp engines only, DB ports monkeypatched to the tmp engine, LCA
 flags env-enabled per-test (incl. ``IMPORT`` for the interchange gate),
@@ -483,10 +485,9 @@ class TestDatasetImportWorkflow:
         """Write a tiny flows CSV to a tmp file, read its text, and pass
         it as the adapter's section mapping ({flows: text} — probe-verified
         contract; a bare string parses to an empty document). The import
-        step reports flows=2; the mapping step's output is present (real
-        candidates report, or the pinned pre-existing MappingEngine
-        error envelope — see module docstring); validation report is
-        present over the seeded model."""
+        step reports flows=2; the mapping step completes without an error
+        envelope (empty candidates for these inputs — see module
+        docstring); validation report is present over the seeded model."""
         csv_file = tmp_path / "flows.csv"
         csv_file.write_text(
             "name,flow_type,cas_number\n"
@@ -521,17 +522,19 @@ class TestDatasetImportWorkflow:
         assert isinstance(imported["counts"], dict), imported
         assert imported["counts"]["flows"] == 2, imported
 
-        # Mapping report step: output present either way (see docstring
-        # for the pinned pre-existing MappingEngine defect).
+        # Mapping report step: completes without an error envelope. The
+        # demo seed's flows carry no CAS numbers, so CO2/124-38-9 honestly
+        # resolves to no candidates (not an error — see module docstring).
         mapping_outputs = [
             o for o in outputs if "candidates" in o or "resolution" in o or "error" in o
         ]
         assert mapping_outputs, outputs
         mapping = mapping_outputs[0]
-        if "error" in mapping:
-            assert "MappingEngine" in str(mapping.get("message", "")), mapping
-        else:
-            assert isinstance(mapping["candidates"], list)
+        assert "error" not in mapping, mapping
+        assert mapping["candidates"] == [], mapping
+        assert mapping["resolved"] is False, mapping
+        assert mapping["target_id"] is None, mapping
+        assert mapping["source_id"] == "CO2", mapping
 
         validation = next(o for o in outputs if "error_count" in o)
         assert "error" not in validation, validation
