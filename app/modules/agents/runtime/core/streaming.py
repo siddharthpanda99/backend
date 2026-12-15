@@ -263,6 +263,127 @@ def _extract_token_usage(output: Any) -> tuple[int | None, int | None]:
     return None, None
 
 
+def _content_to_text(content: Any) -> str:
+    """Flatten any LangChain message-content shape to plain text.
+
+    Shapes seen on the openai-compatible path: a plain string, a list of
+    content blocks (``{"type": "text", "text": ...}`` dicts or block
+    objects), or a single block dict. Non-text blocks contribute nothing.
+    """
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, (list, tuple)):
+        return "".join(_content_to_text(item) for item in content)
+    if isinstance(content, dict):
+        for key in ("text", "content", "thinking", "reasoning_content", "reasoning"):
+            value = content.get(key)
+            if value is None:
+                continue
+            text = value if isinstance(value, str) else _content_to_text(value)
+            if text:
+                return text
+        return ""
+    for attr in ("text", "content"):
+        value = getattr(content, attr, None)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, (list, tuple)):
+            text = _content_to_text(value)
+            if text:
+                return text
+    return ""
+
+
+def _message_text(message: Any) -> str:
+    """Assistant text carried by one message object/dict.
+
+    ``content`` wins; reasoning-style providers (gpt-oss class) may leave
+    ``content`` empty and carry the text in ``additional_kwargs``
+    (``reasoning_content``/``reasoning``) — mirror the openai_compat
+    normalizer's fallback so that text is not lost.
+    """
+    if message is None:
+        return ""
+    if isinstance(message, str):
+        return message
+    if isinstance(message, dict):
+        text = _content_to_text(message.get("content"))
+        if text:
+            return text
+        for key in ("text", "reasoning_content", "reasoning"):
+            text = _content_to_text(message.get(key))
+            if text:
+                return text
+        kwargs = message.get("additional_kwargs")
+        if isinstance(kwargs, dict):
+            for key in ("reasoning_content", "reasoning", "content", "text"):
+                text = _content_to_text(kwargs.get(key))
+                if text:
+                    return text
+        return ""
+    text = _content_to_text(getattr(message, "content", None))
+    if text:
+        return text
+    kwargs = getattr(message, "additional_kwargs", None)
+    if isinstance(kwargs, dict):
+        for key in ("reasoning_content", "reasoning", "content", "text"):
+            text = _content_to_text(kwargs.get(key))
+            if text:
+                return text
+    for attr in ("reasoning_content", "reasoning", "text"):
+        text = _content_to_text(getattr(message, attr, None))
+        if text:
+            return text
+    return ""
+
+
+def _extract_llm_response_text(output: Any) -> str:
+    """Assistant text from an ``on_chat_model_end`` output payload.
+
+    LangGraph v2 yields an ``AIMessage`` object or a ``ChatResult``
+    (``generations[0][0].message``), not only the legacy
+    ``{"messages": [...]}`` dict — the dict-only read recorded every
+    ``llm_response`` payload as ``""`` despite real output tokens.
+    """
+    if output is None:
+        return ""
+    if isinstance(output, str):
+        return output
+    candidates: list[Any] = []
+    if isinstance(output, dict):
+        messages = output.get("messages")
+        if isinstance(messages, list):
+            candidates.extend(reversed(messages))
+        generations = output.get("generations")
+    else:
+        generations = getattr(output, "generations", None)
+    if generations:
+        flat: list[Any] = []
+        for group in generations:
+            if isinstance(group, (list, tuple)):
+                flat.extend(group)
+            elif group is not None:
+                flat.append(group)
+        for gen in flat:
+            message = (
+                gen.get("message", gen)
+                if isinstance(gen, dict)
+                else getattr(gen, "message", gen)
+            )
+            candidates.append(message)
+            candidates.append(
+                gen.get("text") if isinstance(gen, dict) else getattr(gen, "text", None)
+            )
+    candidates.append(output)
+    for candidate in candidates:
+        text = _message_text(candidate)
+        if text:
+            return text
+    return ""
+
+
 def _resolve_hitl_choice_from_decision(
     decision: Dict[str, Any], session_id: str
 ) -> None:
@@ -1112,12 +1233,19 @@ async def _stream_agent_generator_inner(
 
             elif kind == "on_chat_model_stream":
                 chunk = ev.get("data", {}).get("chunk")
-                content = getattr(chunk, "content", None) or ""
+                # Content may be a str or a list of content blocks — flatten
+                # via the shared extractor (``accum += <list>`` crashed and
+                # ``str(<list>)`` emitted repr noise as the thought text).
+                content = _message_text(chunk)
                 if content:
                     accum += content
                     yield _enc({"event_type": "thought", "content": str(content)})
 
             elif kind == "on_chat_model_end":
+                # Capture streamed text BEFORE clearing ``accum`` — it is
+                # the fallback llm_response content when the end-of-message
+                # output carries its text in a shape we cannot read.
+                _streamed_text = accum
                 if accum:
                     yield trace("think", "💭 Model reasoning", accum.strip())
                     accum = ""
@@ -1127,9 +1255,6 @@ async def _stream_agent_generator_inner(
                 # object, dict, usage_metadata and flat/nested metadata
                 # shapes. None = provider reported no usage.
                 result = ev.get("data", {}).get("output", {})
-                msg_list = (
-                    result.get("messages", []) if isinstance(result, dict) else []
-                )
                 _in_tokens, _out_tokens = _extract_token_usage(result)
                 input_tokens = _in_tokens or 0
                 output_tokens = _out_tokens or 0
@@ -1168,20 +1293,16 @@ async def _stream_agent_generator_inner(
                 )
                 # Emit full LLM response payload to trace payloads table (if enabled)
                 if TRACE_FULL_PAYLOADS:
-                    # Capture the model's response content (assistant message)
-                    response_content = ""
-                    if msg_list:
-                        last_msg = (
-                            msg_list[-1] if isinstance(msg_list, list) else msg_list
-                        )
-                        if hasattr(last_msg, "content"):
-                            response_content = (
-                                last_msg.content
-                                if isinstance(last_msg.content, str)
-                                else str(last_msg.content or "")
-                            )
-                        elif isinstance(last_msg, dict):
-                            response_content = str(last_msg.get("content", ""))
+                    # Capture the model's response content (assistant
+                    # message). The output is an AIMessage/ChatResult
+                    # object on the real provider path — the former
+                    # dict-only ``messages`` read recorded "" for every
+                    # call despite real output tokens. Fall back to the
+                    # text streamed for this call when the final output
+                    # object yields nothing readable.
+                    response_content = _extract_llm_response_text(result)
+                    if not response_content:
+                        response_content = _streamed_text
                     trace_recorder.record_payload(
                         session_id=session_id,
                         trace_id=trace_id,
@@ -2103,9 +2224,8 @@ def _prompt_messages(ev: dict) -> list:
     for msgs in inputs.get("messages", []):
         lst = msgs if isinstance(msgs, list) else [msgs]
         for m in lst:
-            c = getattr(m, "content", None) or (
-                m.get("content", "") if isinstance(m, dict) else ""
-            )
+            # List-of-blocks content flattens to text (never its repr).
+            c = _message_text(m)
             if not c:
                 continue
             if hasattr(m, "type"):
