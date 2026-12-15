@@ -13,7 +13,8 @@ terraforge_router ``_http_error`` pattern):
 ``CharacterMechanicsError``, wardrobe ``WardrobeError``, vehicle
 ``CustomizationError``, equipment ``EquipmentError``) -> 400 with
 ``{"error", "details"}`` (preset errors also carry ``reason``);
-anything else -> 500.
+``MorphQuotaError`` -> 429 (generation dispatch quota); anything else
+-> 500.
 
 Mounted at prefix ``/game-engine/customization`` by
 ``ROUTER_DEFINITIONS`` (effective path
@@ -35,6 +36,7 @@ from common_lib.modules.game_engine.exceptions import (
     MorphNotFoundError,
     MorphNotYetImplementedError,
     MorphPayloadTooLargeError,
+    MorphQuotaError,
     MorphValidationError,
 )
 from common_lib.modules.game_engine.mechanics.character.morph_library.schemas import (
@@ -46,6 +48,7 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     DuplicateViewerWorkspaceRequest,
     ExportMorphedRequest,
     FitMorphTargetRequest,
+    GenerateCharacterRequest,
     ImportAnimationClipRequest,
     ImportFromRunRequest,
     PublishMorphsRequest,
@@ -55,6 +58,8 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     RegisterShapeFromGeneratedRequest,
     RegisterShapeRequest,
     RescanCharacterAssetsRequest,
+    ResumeGeneratedCharacterRequest,
+    RunGeneratedStageRequest,
     UpdateGeneratedCharacterRequest,
     UpdateViewerWorkspaceRequest,
     UpsertCharacterAssetRequest,
@@ -99,6 +104,7 @@ from common_lib.modules.game_engine.mechanics.vehicles.customization_api import 
 )
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +147,8 @@ def _http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code=501, detail=detail)
     if isinstance(exc, MorphPayloadTooLargeError):
         return HTTPException(status_code=413, detail=detail)
+    if isinstance(exc, MorphQuotaError):
+        return HTTPException(status_code=429, detail=detail)
     if isinstance(
         exc,
         (
@@ -670,7 +678,7 @@ def clip_apply_report(clip_id: str, request: ClipApplyReportRequest) -> dict[str
 def convert_animation_clip(
     clip_id: str, request: ConvertAnimationClipRequest
 ) -> dict[str, Any]:
-    """Clip extract/convert lane (typed P2 stub in P1)."""
+    """Clip extract/convert lane (canonical_json; clip id, asset id, or source_file)."""
     try:
         return _morph_service().convert_animation_clip(
             clip_id,
@@ -747,6 +755,19 @@ def get_character_asset_thumbnail(
     except Exception as exc:
         raise _http_error(exc) from exc
     return FileResponse(path, filename=path.name)
+
+
+@router.get("/character/character-assets/{asset_id}/capabilities")
+def get_character_asset_capabilities(
+    asset_id: str, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Thin-contract capabilities probe {asset_id, sha256, kind, probe, urls, capabilities, preview_status} (typed 404 when unknown)."""
+    try:
+        return _morph_service().get_character_asset_capabilities(
+            asset_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
 
 
 @router.post("/character/character-assets")
@@ -1070,6 +1091,74 @@ def register_shape_from_generated(
         raise _http_error(exc) from exc
 
 
+@router.post("/character/generated-characters/generate", status_code=202)
+def generate_character(request: GenerateCharacterRequest) -> dict[str, Any]:
+    """Dispatch async character generation (202 queued; poll the lineage GET)."""
+    try:
+        return _morph_service().dispatch_generation(
+            input_mode=request.input_mode,
+            prompt=request.prompt,
+            negative_prompt=request.negative_prompt,
+            image_asset_id=request.image_asset_id,
+            seed=request.seed,
+            quality_preset=request.quality_preset,
+            intent=request.intent,
+            sex=request.sex,
+            base_body_id=request.base_body_id,
+            pose_preset=request.pose_preset,
+            tenant_id=request.tenant_id,
+            operator_id=request.operator_id,
+            inputs=request.inputs,
+            config=request.config,
+            stop_after_stage=request.stop_after_stage,
+            breakpoints=request.breakpoints or None,
+            count=request.count,
+            seeds=request.seeds,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post(
+    "/character/generated-characters/{generated_character_id}/run-stage",
+    status_code=202,
+)
+def run_generated_stage(
+    generated_character_id: str, request: RunGeneratedStageRequest
+) -> dict[str, Any]:
+    """Run one plan stage async on a lineage (202 queued job)."""
+    try:
+        return _morph_service().dispatch_run_stage(
+            generated_character_id,
+            stage=request.stage,
+            params=request.params,
+            tenant_id=request.tenant_id,
+            breakpoint_after=request.breakpoint_after,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post(
+    "/character/generated-characters/{generated_character_id}/resume",
+    status_code=202,
+)
+def resume_generated_character(
+    generated_character_id: str, request: ResumeGeneratedCharacterRequest
+) -> dict[str, Any]:
+    """Resume a paused stage plan with selections (202 queued job)."""
+    try:
+        return _morph_service().dispatch_resume(
+            generated_character_id,
+            stop_after_stage=request.stop_after_stage,
+            selections=request.selections,
+            config=request.config,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
 # ----------------------------------------------------------------------
 # Character Body Builder: asset ingest (upload/register/import, §3.7)
 # ----------------------------------------------------------------------
@@ -1167,6 +1256,102 @@ async def fit_morph_target_upload(
             base_body_id=base_body_id,
             height_m=height_m,
             tenant_id=tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: backend lanes (clip extract/convert-file/tracks,
+# preview farm). Request models are router-local (rule 07 API-specific
+# schemas); the morph_library/schemas.py SSOT stays untouched this wave.
+# ----------------------------------------------------------------------
+
+
+class ExtractAnimationClipsRequest(BaseModel):
+    source_asset_id: str = ""
+    clip_name: str | None = None
+    clip_names: list[str] | None = None
+    tenant_id: str | None = None
+
+
+class ConvertAnimationFileRequest(BaseModel):
+    source_asset_id: str = ""
+    target_format: str = "canonical_json"
+    tenant_id: str | None = None
+
+
+class PreviewRequestModel(BaseModel):
+    tenant_id: str | None = None
+    operator_id: str = ""
+
+
+@router.post("/character/animation-clips/extract", status_code=202)
+def extract_animation_clips(request: ExtractAnimationClipsRequest) -> dict[str, Any]:
+    """Extract embedded clips from an indexed asset (sync CPU parse; 202-shaped).
+
+    Runs inline (GLB parse is fast; the result body is the completed
+    extraction). FBX source assets dispatch through the Blender lane
+    inline as well (lane task timeout 180s) — failures are typed with a
+    persisted failed run row, never a fake queue ack.
+    """
+    try:
+        return _morph_service().extract_clips_from_asset(
+            request.source_asset_id,
+            clip_names=request.clip_names,
+            clip_name=request.clip_name,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/animation-clips/convert-file", status_code=202)
+def convert_animation_file(request: ConvertAnimationFileRequest) -> dict[str, Any]:
+    """Convert one indexed clip-source asset file (.bvh/.fbx/.glb/.json) to canonical clips.
+
+    ``.../{clip_id}/convert`` above accepts the same asset id in the
+    clip-id slot (adaptive); this explicit form is the file-lane entry.
+    """
+    try:
+        return _morph_service().convert_clip_file(
+            request.source_asset_id,
+            target_format=request.target_format,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/animation-clips/{clip_id}/tracks")
+def get_animation_clip_tracks(
+    clip_id: str, tenant_id: str | None = None
+) -> FileResponse:
+    """Serve the canonical tracks JSON bytes for one clip (typed 404)."""
+    try:
+        path = _morph_service().resolve_animation_clip_tracks_file(
+            clip_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+    return FileResponse(path, filename=path.name, media_type="application/json")
+
+
+@router.post("/character/character-assets/{asset_id}/preview-request", status_code=202)
+def request_character_asset_preview(
+    asset_id: str, request: PreviewRequestModel
+) -> dict[str, Any]:
+    """Queue a farm preview render (202 pending; poll asset GET / thumbnail).
+
+    Deduped by content sha while pending; global/per-user pending caps
+    return typed 429. The existing thumbnail route serves the farm
+    output once ready (preview_rel_path).
+    """
+    try:
+        return _morph_service().request_asset_preview(
+            asset_id,
+            tenant_id=request.tenant_id,
+            operator_id=request.operator_id,
         )
     except Exception as exc:
         raise _http_error(exc) from exc

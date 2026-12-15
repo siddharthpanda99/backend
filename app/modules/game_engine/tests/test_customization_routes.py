@@ -356,6 +356,77 @@ def test_generated_character_routes_and_seed(client, morph_route_service, tmp_pa
     assert seed.json()["counts"]["by_tier"]["tier1"] == 82
 
 
+def test_generate_and_run_stage_routes_202_and_quota_429(
+    client, morph_route_service, tmp_path
+):
+    from types import SimpleNamespace
+
+    class _FakeJobs:
+        def __init__(self):
+            self.submits = []
+            self._n = 0
+
+        def register_executor(self, *, kind, fn, device="cpu", timeout=300.0, **_kw):
+            self.registered = {
+                "kind": kind,
+                "fn": fn,
+                "device": device,
+                "timeout": timeout,
+            }
+
+        def submit(self, *, kind, params=None, user_id="", timeout=None):
+            self._n += 1
+            job_id = f"job_route_{self._n}"
+            self.submits.append(
+                {"id": job_id, "kind": kind, "params": dict(params or {})}
+            )
+            return SimpleNamespace(id=job_id)
+
+    svc = morph_route_service
+    jobs = _FakeJobs()
+    svc._generation_jobs_service = jobs
+    svc._generation_workdir_root = tmp_path / "gen_work"
+
+    resp = client.post(
+        f"{BASE}/character/generated-characters/generate",
+        json={"input_mode": "prompt", "prompt": "route hero", "seed": 5},
+    )
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert body["status"] == "queued"
+    assert body["generation_status"] == "queued"
+    assert body["job_id"] == jobs.submits[0]["id"]
+    gen_id = body["generated_character_id"]
+
+    polled = client.get(f"{BASE}/character/generated-characters/{gen_id}")
+    assert polled.status_code == 200
+    assert polled.json()["generated_character"]["generation_status"] == "queued"
+
+    stage = client.post(
+        f"{BASE}/character/generated-characters/{gen_id}/run-stage",
+        json={"stage": "texture", "params": {}},
+    )
+    assert stage.status_code == 202, stage.text
+    assert stage.json()["generated_character_id"] == gen_id
+    assert stage.json()["job_id"]
+
+    resume = client.post(
+        f"{BASE}/character/generated-characters/{gen_id}/resume",
+        json={"selections": {}, "stop_after_stage": "shape"},
+    )
+    assert resume.status_code == 202, resume.text
+    assert resume.json()["generated_character_id"] == gen_id
+
+    # Quota: 1 queued lineage above + 4 direct queued rows = 5 active (default tenant).
+    for _ in range(4):
+        svc.create_generated_character(generation_status="queued")
+    over = client.post(
+        f"{BASE}/character/generated-characters/generate",
+        json={"input_mode": "prompt", "prompt": "over quota"},
+    )
+    assert over.status_code == 429, over.text
+
+
 def test_asset_upload_route_dedup_and_caps(client, morph_route_service):
     data = _mini_glb("upload_route")
     up = client.post(
