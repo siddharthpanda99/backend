@@ -36,12 +36,18 @@ What differs per chain (each YAML description states its own steps' status):
   validate_payload / freeze_snapshot / generate_report / submit now call
   the real pure functions in ``compliance.py`` from compliance_nodes
   (typed ``etrm_missing_data`` envelopes on missing required fields).
-* gas (17), power (18), inventory/storage (26): every wrapper is still a
-  ``capability()`` scaffold echoing its inputs
-  (``{capability, status: configurable}``). No real pure gas/power/
-  inventory/storage functions exist to wire (no inventory.py/storage.py
-  module, no calculate_balance/calculate_soc pure fn, no movement ledger
-  table) — scaffolds intentionally left in place.
+* gas (17), power (18): WIRED 2026-12-15 — the six gas steps and seven
+  power steps now call the real pure functions in ``gas.py`` / ``power.py``
+  (nomination lifecycle drafted -> submitted -> acknowledged, imbalance =
+  measured - nominated, cash-out = imbalance x cash_out_price; bid stack,
+  awards reconciliation, deviation = actual - scheduled, imbalance charge;
+  missing commercial prices -> structured ``not_configured`` findings).
+  Each step carries its own caller-threaded snapshot (order-flow pattern).
+* inventory/storage (26): every wrapper is still a ``capability()``
+  scaffold echoing its inputs (``{capability, status: configurable}``).
+  No real pure inventory/storage functions exist to wire (no
+  inventory.py/storage.py module, no calculate_balance/calculate_soc pure
+  fn, no movement ledger table) — scaffolds intentionally left in place.
 * compliance generate step: ``etrm.compliance.generate_report`` wraps the
   real pure ``compliance.generate_report`` (which freezes a snapshot); it
   still does not call ReportEngine, so ``etrm.report.run``
@@ -560,17 +566,22 @@ def test_flow_order_work_end_to_end(seeded_engine, monkeypatch):
 
 
 def test_flow_gas_nomination_end_to_end(seeded_engine, monkeypatch):
-    """Gas nomination executes: all six steps are capability-scaffold echoes
-    framing one gas-day nomination cycle."""
+    """Gas nomination executes REAL pure gas.py behavior end-to-end (WIRED
+    2026-12-15): build drafts, validate checks required fields, submit and
+    record_ack transition the threaded nomination snapshot
+    drafted -> submitted -> acknowledged, imbalance = measured - nominated
+    (975 - 1000 = -25), cash-out = -25 x 3.50 = -87.50."""
+    drafted = {**_NOMINATION, "nomination_state": "drafted", "state": "drafted"}
+    submitted = {**drafted, "nomination_state": "submitted", "state": "submitted"}
     result = _run_flow(
         monkeypatch,
         "etrm_daytoday_gas_nomination",
         {
             "build_payload": dict(_NOMINATION),
             "validate_payload": {"nomination": dict(_NOMINATION)},
-            "submit_payload": {"nomination_id": "nom_dt2_1", "gas_day": "2026-12-16"},
+            "submit_payload": {"nomination": dict(drafted)},
             "ack_payload": {
-                "nomination_id": "nom_dt2_1",
+                "nomination": dict(submitted),
                 "ack_id": "ack1",
                 "status": "confirmed",
             },
@@ -590,25 +601,74 @@ def test_flow_gas_nomination_end_to_end(seeded_engine, monkeypatch):
     )
     outputs = _assert_completed(result)
 
-    for tool in _EXPECTED_CHAINS["etrm_daytoday_gas_nomination"]:
-        _assert_scaffold_echo(outputs, tool)
-
-    build = outputs["etrm.gas.build_nomination"]["payload"]
+    build = outputs["etrm.gas.build_nomination"]
+    assert "error" not in build, build
     assert build["nomination_id"] == "nom_dt2_1" and build["gas_day"] == "2026-12-16"
     assert build["quantity"] == "1000" and build["unit"] == "MMBtu"
-    validate = outputs["etrm.gas.validate_nomination"]["payload"]
-    assert validate["nomination"]["nomination_id"] == "nom_dt2_1"
-    ack = outputs["etrm.gas.record_ack"]["payload"]
-    assert ack["ack_id"] == "ack1" and ack["status"] == "confirmed"
-    imbalance = outputs["etrm.gas.calculate_imbalance"]["payload"]
-    assert imbalance["nominated"] == "1000" and imbalance["measured"] == "975"
-    cash_out = outputs["etrm.gas.calculate_cash_out"]["payload"]
-    assert cash_out["imbalance"] == "-25" and cash_out["cash_out_price"] == "3.50"
+    assert build["nomination_state"] == "drafted"
+
+    validate = outputs["etrm.gas.validate_nomination"]
+    assert "error" not in validate, validate
+    assert validate["valid"] is True and validate["findings"] == [], validate
+
+    submitted_out = outputs["etrm.gas.submit_nomination"]
+    assert "error" not in submitted_out, submitted_out
+    assert submitted_out["nomination_state"] == "submitted", submitted_out
+
+    ack = outputs["etrm.gas.record_ack"]
+    assert "error" not in ack, ack
+    assert ack["nomination_state"] == "acknowledged", ack
+    assert ack["ack_id"] == "ack1" and ack["ack_status"] == "confirmed", ack
+
+    imbalance = outputs["etrm.gas.calculate_imbalance"]
+    assert "error" not in imbalance, imbalance
+    assert imbalance["nominated"] == "1000" and imbalance["measured"] == "975", (
+        imbalance
+    )
+    assert imbalance["imbalance_quantity"] == "-25", imbalance
+    assert imbalance["allocated_delta"] == "-20", imbalance
+    assert imbalance["value_status"] == "not_configured", imbalance
+
+    cash_out = outputs["etrm.gas.calculate_cash_out"]
+    assert "error" not in cash_out, cash_out
+    assert cash_out["imbalance"] == "-25" and cash_out["cash_out_price"] == "3.50", (
+        cash_out
+    )
+    assert (
+        cash_out["status"] == "calculated" and cash_out["cash_out_value"] == "-87.50"
+    ), cash_out
 
 
 def test_flow_power_bidding_end_to_end(seeded_engine, monkeypatch):
-    """Power bidding executes: all seven steps are capability-scaffold echoes
-    framing one delivery-day bidding cycle."""
+    """Power bidding executes REAL pure power.py behavior end-to-end (WIRED
+    2026-12-15): forecasts load, bids prepare (50 MW x 52.50 = 2625.00 $/h),
+    submit/ingest transition the threaded batch prepared -> submitted ->
+    awarded, awards reconcile (delta 0), deviation = 48 - 50 = -2 (x1h =
+    -2 MWh), imbalance charge = -2 x 60.00 = -120.00."""
+    _bid = {
+        "bid_id": "b1",
+        "period": "2026-12-16T00:00",
+        "mw": "50",
+        "price": "52.50",
+        "value_per_hour": "2625.00",
+    }
+    _prepared = {
+        "bid_batch_id": "bid_dt2_1",
+        "delivery_date": "2026-12-16",
+        "bids": [dict(_bid)],
+        "total_mw": "50",
+        "missing_prices": [],
+        "price_status": "calculated",
+        "status": "prepared",
+        "bid_state": "prepared",
+        "state": "prepared",
+    }
+    _submitted = {
+        **_prepared,
+        "status": "submitted",
+        "bid_state": "submitted",
+        "state": "submitted",
+    }
     result = _run_flow(
         monkeypatch,
         "etrm_daytoday_power_bidding",
@@ -619,25 +679,34 @@ def test_flow_power_bidding_end_to_end(seeded_engine, monkeypatch):
                 "points": [{"period": "2026-12-16T00:00", "mw": "50"}],
             },
             "bids_payload": {
-                "bids": [{"period": "2026-12-16T00:00", "mw": "50", "price": "52.50"}]
-            },
-            "submit_payload": {
                 "bid_batch_id": "bid_dt2_1",
                 "delivery_date": "2026-12-16",
+                "bids": [
+                    {
+                        "bid_id": "b1",
+                        "period": "2026-12-16T00:00",
+                        "mw": "50",
+                        "price": "52.50",
+                    }
+                ],
             },
+            "submit_payload": {"bid_batch": dict(_prepared)},
             "awards_payload": {
+                "bid_batch": dict(_submitted),
                 "awards": [
                     {"bid_id": "b1", "awarded_mw": "50", "clearing_price": "52.50"}
-                ]
+                ],
             },
             "reconcile_awards_payload": {
                 "bid_batch_id": "bid_dt2_1",
+                "bids": [{"bid_id": "b1", "mw": "50"}],
                 "awards": [{"bid_id": "b1", "awarded_mw": "50"}],
             },
             "deviation_payload": {
                 "period": "2026-12-16T00:00",
                 "scheduled_mw": "50",
                 "actual_mw": "48",
+                "hours": "1",
             },
             "imbalance_pricing_payload": {
                 "deviation_mwh": "-2",
@@ -648,20 +717,54 @@ def test_flow_power_bidding_end_to_end(seeded_engine, monkeypatch):
     )
     outputs = _assert_completed(result)
 
-    for tool in _EXPECTED_CHAINS["etrm_daytoday_power_bidding"]:
-        _assert_scaffold_echo(outputs, tool)
+    forecasts = outputs["etrm.power.load_forecasts"]
+    assert "error" not in forecasts, forecasts
+    assert forecasts["series_id"] == "pow_dt2", forecasts
+    assert forecasts["points"] == [{"period": "2026-12-16T00:00", "mw": "50"}], (
+        forecasts
+    )
+    assert forecasts["status"] == "loaded" and forecasts["total_mw"] == "50", forecasts
 
-    forecasts = outputs["etrm.power.load_forecasts"]["payload"]
-    assert forecasts["series_id"] == "pow_dt2"
-    assert forecasts["points"] == [{"period": "2026-12-16T00:00", "mw": "50"}]
-    submit = outputs["etrm.power.submit_bids"]["payload"]
-    assert submit["bid_batch_id"] == "bid_dt2_1"
-    awards = outputs["etrm.power.ingest_awards"]["payload"]
-    assert awards["awards"][0]["bid_id"] == "b1"
-    deviation = outputs["etrm.power.calculate_deviation"]["payload"]
-    assert deviation["scheduled_mw"] == "50" and deviation["actual_mw"] == "48"
-    pricing = outputs["etrm.power.apply_imbalance_pricing"]["payload"]
-    assert pricing["deviation_mwh"] == "-2" and pricing["imbalance_price"] == "60.00"
+    bids = outputs["etrm.power.prepare_bids"]
+    assert "error" not in bids, bids
+    assert bids["bid_state"] == "prepared" and bids["total_mw"] == "50", bids
+    assert bids["bids"][0]["value_per_hour"] == "2625.00", bids
+
+    submit = outputs["etrm.power.submit_bids"]
+    assert "error" not in submit, submit
+    assert submit["bid_batch_id"] == "bid_dt2_1", submit
+    assert submit["bid_state"] == "submitted", submit
+
+    awards = outputs["etrm.power.ingest_awards"]
+    assert "error" not in awards, awards
+    assert awards["awards"][0]["bid_id"] == "b1", awards
+    assert awards["bid_state"] == "awarded" and awards["total_awarded_mw"] == "50", (
+        awards
+    )
+
+    reconciled = outputs["etrm.power.reconcile_awards"]
+    assert "error" not in reconciled, reconciled
+    assert reconciled["reconciled"] is True and reconciled["total_delta_mw"] == "0", (
+        reconciled
+    )
+
+    deviation = outputs["etrm.power.calculate_deviation"]
+    assert "error" not in deviation, deviation
+    assert deviation["scheduled_mw"] == "50" and deviation["actual_mw"] == "48", (
+        deviation
+    )
+    assert deviation["deviation_mw"] == "-2" and deviation["deviation_mwh"] == "-2", (
+        deviation
+    )
+
+    pricing = outputs["etrm.power.apply_imbalance_pricing"]
+    assert "error" not in pricing, pricing
+    assert pricing["deviation_mwh"] == "-2" and pricing["imbalance_price"] == "60.00", (
+        pricing
+    )
+    assert (
+        pricing["status"] == "calculated" and pricing["deviation_charge"] == "-120.00"
+    ), pricing
 
 
 def test_flow_compliance_filing_end_to_end(seeded_engine, monkeypatch):
@@ -757,14 +860,19 @@ def test_flow_compliance_filing_end_to_end(seeded_engine, monkeypatch):
     report = outputs["etrm.report.run"]
     assert report["report_id"] == "compliance_status", report
     assert report["status"] == "completed" and report["run_id"], report
-    assert report["row_count"] == 0 and report["data"] == [], report
+    # Real SQL execution (reports engine): seeded compliance row executes.
+    assert report["row_count"] == 1, report
+    assert report.get("execution_status") == "executed", report
+    assert any("comp_001" in str(row) for row in report["data"]), report
 
 
 def test_flow_storage_inventory_end_to_end(seeded_engine, monkeypatch):
     """Storage inventory executes: balance/soc/valuation are scaffold echoes
-    (storage steps take SCALAR properties — typing survives end-to-end),
-    plus a completed storage_inventory report run. Movements are
-    caller-supplied payloads (no persisted movement ledger)."""
+    (storage steps take SCALAR properties — typing survives end-to-end).
+    The storage_inventory REPORT step now typed-fails honestly: its source
+    table (etrm_storage) does not exist in models.py, and the real reports
+    engine reports that instead of fabricating rows (reports wave flip).
+    Movements are caller-supplied payloads (no persisted movement ledger)."""
     result = _run_flow(
         monkeypatch,
         "etrm_daytoday_storage_inventory",
@@ -789,6 +897,8 @@ def test_flow_storage_inventory_end_to_end(seeded_engine, monkeypatch):
             "output_format": "excel",
         },
     )
+    # Report step typed-fails (no etrm_storage table) as an error ENVELOPE
+    # output (engine completes; measured by running this test).
     outputs = _assert_completed(result)
 
     balance = _assert_scaffold_echo(outputs, "etrm.inventory.calculate_balance")
@@ -820,9 +930,8 @@ def test_flow_storage_inventory_end_to_end(seeded_engine, monkeypatch):
     }, valuation
 
     report = outputs["etrm.report.run"]
-    assert report["report_id"] == "storage_inventory", report
-    assert report["status"] == "completed" and report["run_id"], report
-    assert report["row_count"] == 0 and report["data"] == [], report
+    assert report.get("error") == "etrm_internal_error", report
+    assert "etrm_storage" in str(report), report
 
 
 def test_compliance_nodes_real_behavior_and_typed_errors(etrm_flags_on):
