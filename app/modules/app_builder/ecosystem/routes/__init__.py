@@ -35,6 +35,9 @@ from app.modules.app_builder.ecosystem.routes.reviews import (
 )
 from app.modules.app_builder.ecosystem.routes.settings import router as settings_router
 from app.modules.app_builder.ecosystem.routes.social import router as social_router
+from app.modules.app_builder.ecosystem.routes.usecases import (
+    router as usecases_router,
+)
 from app.modules.app_builder.ecosystem.routes.walkthroughs import (
     router as walkthroughs_router,
 )
@@ -50,6 +53,7 @@ router.include_router(reviews_by_id_router)  # /reviews/{id}/... (ported)
 router.include_router(walkthroughs_router)  # /apps/{app_id}/walkthroughs
 router.include_router(data_router)  # /apps/{app_id}/data
 router.include_router(settings_router)  # /apps/{app_id}/settings
+router.include_router(usecases_router)  # /usecases (FLOWVERIF registry)
 router.include_router(marketplace_router)  # /marketplace/... (ported)
 router.include_router(categories_router)  # /marketplace/categories (ported)
 router.include_router(guides_router)  # /apps/{app_id}/guides, /guides/... (ported)
