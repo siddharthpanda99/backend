@@ -125,6 +125,15 @@ def ensure_instructions_poller_task() -> None:
         _INSTRUCTIONS_POLLER_TASK = asyncio.create_task(_instructions_poller_loop())
 
 
+# Q5F: per-pull bound on the post-AgentFinish drain. Once the final
+# answer is captured (agent_thinking chain_end), the remaining graph
+# nodes (auto_extract -> aggregate -> finalize_turn -> END) normally
+# complete in milliseconds; if a finalize/checkpoint step stalls, the
+# drain stops after this timeout per pull and the terminal
+# ``agent_complete`` is emitted with the already-captured answer instead
+# of the SSE stream hanging open forever.
+_POST_FINISH_DRAIN_TIMEOUT_S = 10.0
+
 ALLOWED_NODES = {
     "preprocess_input",
     "agent_thinking",
@@ -957,7 +966,31 @@ async def _stream_agent_generator_inner(
                 )
 
         event_count = 0
-        async for ev in stream:
+        _stream_iter = stream.__aiter__()
+        while True:
+            # Q5F: manual pull so the post-finish drain can be bounded.
+            # Pre-finish pulls are unbounded (identical to the former
+            # ``async for``); once ``final_answer`` is set each pull gets
+            # ``_POST_FINISH_DRAIN_TIMEOUT_S`` — on timeout we stop draining
+            # and emit the terminal agent_complete below with the answer
+            # already captured, instead of hanging the stream open.
+            try:
+                if final_answer is not None:
+                    ev = await asyncio.wait_for(
+                        _stream_iter.__anext__(),
+                        timeout=_POST_FINISH_DRAIN_TIMEOUT_S,
+                    )
+                else:
+                    ev = await _stream_iter.__anext__()
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "[Streaming] post-finish drain timeout (%.0fs) with final_answer "
+                    "set; emitting agent_complete without full graph drain",
+                    _POST_FINISH_DRAIN_TIMEOUT_S,
+                )
+                break
             # INSW: cooperative drain between graph events (never mid-call).
             if _instructions_queue is not None:
                 while not _instructions_queue.empty():
