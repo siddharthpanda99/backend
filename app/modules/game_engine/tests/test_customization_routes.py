@@ -275,3 +275,107 @@ def test_flag_off_503(client, monkeypatch):
     resp = client.get(f"{BASE}/vehicles/catalogue")
     assert resp.status_code == 503
     assert "disabled" in resp.json()["detail"]["error"].lower()
+
+
+# ----------------------------------------------------------------------
+# Body-builder completion: generated characters + asset ingest + seed
+# ----------------------------------------------------------------------
+
+
+def _mini_glb(label: str = "route_mesh") -> bytes:
+    import json as _json
+    import struct as _struct
+
+    js = {
+        "asset": {"version": "2.0"},
+        "meshes": [
+            {
+                "name": label,
+                "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}],
+            }
+        ],
+        "accessors": [{"count": 3, "type": "VEC3"}, {"count": 3}],
+    }
+    raw = _json.dumps(js).encode()
+    raw += b" " * ((4 - len(raw) % 4) % 4)
+    return (
+        _struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(raw))
+        + _struct.pack("<I4s", len(raw), b"JSON")
+        + raw
+    )
+
+
+@pytest.fixture()
+def morph_route_service(tmp_path, monkeypatch):
+    from common_lib.modules.game_engine.mechanics.character.morph_library.service import (
+        MorphLibraryService,
+    )
+
+    svc = MorphLibraryService(
+        db_url=f"sqlite:///{tmp_path / 'morph.db'}", root=tmp_path / "bodies"
+    )
+    import importlib
+
+    customization_router = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+
+    monkeypatch.setattr(customization_router, "_morph_service", lambda: svc)
+    return svc
+
+
+def test_generated_character_routes_and_seed(client, morph_route_service, tmp_path):
+    created = client.post(
+        f"{BASE}/character/generated-characters",
+        json={"prompt": "route hero", "seed": 11},
+    )
+    assert created.status_code == 200
+    gen = created.json()["generated_character"]
+    assert gen["status_axes"]["generation"] == "created"
+
+    mesh = tmp_path / "route_hero.glb"
+    mesh.write_bytes(_mini_glb())
+    art = client.post(
+        f"{BASE}/character/generated-characters/{gen['id']}/artifacts",
+        json={"stage": "shape_glb", "file_path": str(mesh)},
+    )
+    assert art.status_code == 200
+    assert art.json()["artifact"]["vertex_count"] == 3
+
+    val = client.post(f"{BASE}/character/generated-characters/{gen['id']}/validate")
+    assert val.status_code == 200
+    assert val.json()["ok"] is True
+
+    listed = client.get(f"{BASE}/character/generated-characters")
+    assert listed.status_code == 200
+    assert listed.json()["count"] == 1
+
+    seed = client.post(f"{BASE}/character/morph-library/taxonomy/seed")
+    assert seed.status_code == 200
+    assert seed.json()["published"] is False
+    assert seed.json()["counts"]["by_tier"]["tier1"] == 82
+
+
+def test_asset_upload_route_dedup_and_caps(client, morph_route_service):
+    data = _mini_glb("upload_route")
+    up = client.post(
+        f"{BASE}/character/character-assets/upload",
+        files={"file": ("hero.glb", data, "model/gltf-binary")},
+        data={"kind": "mesh", "display_name": "Route Upload"},
+    )
+    assert up.status_code == 200, up.text
+    assert up.json()["asset"]["kind"] == "mesh"
+
+    dupe = client.post(
+        f"{BASE}/character/character-assets/upload",
+        files={"file": ("hero.glb", data, "model/gltf-binary")},
+        data={"kind": "mesh"},
+    )
+    assert dupe.status_code == 409
+
+    big = client.post(
+        f"{BASE}/character/character-assets/upload",
+        files={"file": ("shader.glsl", b"x" * (3 * 1024 * 1024), "text/plain")},
+        data={"kind": "shader_material"},
+    )
+    assert big.status_code == 413

@@ -493,6 +493,111 @@ async def sam3_segment(req: SegmentImageRequest):
     )
 
 
+# ---------------------------------------------------------------------------
+# Batch segmentation endpoint (FU-39A: preset "Auto Layer Segmentation")
+#
+# Preset (BatchPresetMarketplace.ts:268-271): endpoint 'segmentation',
+# params {model: 'sam3', mode: 'magic_layers', threshold: 0.5}. The FE
+# batch path (BatchProcessor.ts) carries per-item inline data URLs
+# ({id, filename, imageData}); items here accept image_data /
+# image_base64 / image (data URL or raw base64) — remote URLs are NOT
+# fetched. Jobs-backed by default (kind sam3.auto_layer_segmentation,
+# poll GET /jobs/{job_id} on this router or /api/v1/jobs/{job_id});
+# pass sync=true to run inline. Per-item failures are isolated in
+# the result (data.status completed/partial/failed), never HTTP
+# errors — only an empty items list is a 400.
+# ---------------------------------------------------------------------------
+
+
+class BatchSegmentItem(BaseModel):
+    id: Optional[str] = None
+    filename: Optional[str] = None
+    image_data: Optional[str] = None
+    image_base64: Optional[str] = None
+    image: Optional[str] = None
+    mode: Optional[str] = None
+    prompt: Optional[str] = None
+    points: Optional[Any] = None
+    threshold: Optional[float] = None
+    max_detections: Optional[int] = None
+
+
+class BatchSegmentRequest(BaseModel):
+    items: List[BatchSegmentItem]
+    mode: str = "auto"
+    prompt: Optional[str] = None
+    threshold: float = 0.5
+    max_detections: int = 20
+    model: Optional[str] = None
+
+
+@router.post("/batch-segment", response_model=APIResponse)
+async def batch_segment(req: BatchSegmentRequest, sync: bool = False):
+    """``POST /api/v1/sam3/batch-segment`` — batch auto-decompose (FU-39A).
+
+    Jobs-backed by default; pass ``sync=true`` to run inline.
+    """
+    if not req.items:
+        raise HTTPException(status_code=400, detail="items must be a non-empty list")
+    items = [item.model_dump(exclude_none=True) for item in req.items]
+    logger.info(
+        "sam3.batch_segment.started items=%s mode=%s sync=%s",
+        len(items),
+        req.mode,
+        sync,
+    )
+    if sync:
+        try:
+            svc = get_sam3_service()
+            result = svc.batch_segment_images(
+                items=items,
+                mode=req.mode,
+                prompt=req.prompt,
+                threshold=req.threshold,
+                max_detections=req.max_detections,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except RuntimeError as e:
+            logger.error(f"SAM3 batch segmentation unavailable: {e}")
+            raise HTTPException(status_code=503, detail=str(e))
+        except Exception as e:
+            logger.error(f"SAM3 batch segmentation failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+        batch_status = str(result.get("status") or "completed")
+        api_status = {
+            "completed": "success",
+            "partial": "partial",
+            "failed": "failed",
+            "cancelled": "cancelled",
+        }.get(batch_status, "success")
+        return APIResponse(
+            status=api_status,
+            message=f"Batch segmentation {batch_status}",
+            data=result,
+        )
+
+    from app.modules.sam3.runtime.job_executors import BATCH_SEGMENTATION_KIND
+
+    timeout = min(300.0 * len(items) + 120.0, 7200.0)
+    record = _ensure_sam3_jobs().submit(
+        BATCH_SEGMENTATION_KIND,
+        params={
+            "items": items,
+            "mode": req.mode,
+            "prompt": req.prompt,
+            "threshold": req.threshold,
+            "max_detections": req.max_detections,
+        },
+        timeout=timeout,
+    )
+    return APIResponse(
+        status="queued",
+        message="Batch segmentation queued",
+        data=_sam3_job_payload(record),
+    )
+
+
 @router.post("", response_model=APIResponse)
 async def sam3_segment_root_alias(payload: Dict[str, Any] | None = Body(default=None)):
     """Bare-root alias for ``POST /api/v1/sam3`` — delegates to ``/segment``."""

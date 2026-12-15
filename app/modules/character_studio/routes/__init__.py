@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.modules.character_studio.routes import (
+    body_builder,
     characters,
     dna,
     identities,
@@ -30,3 +31,6 @@ router.include_router(profiles.router, prefix="", tags=["profiles"])
 router.include_router(workflows.router, prefix="/workflows", tags=["workflows"])
 router.include_router(jobs.router, prefix="/generation-jobs", tags=["jobs"])
 router.include_router(health.router, tags=["health"])
+router.include_router(
+    body_builder.router, prefix="/body-builder", tags=["body-builder"]
+)

@@ -30,6 +30,39 @@ from common_lib.modules.game_engine.exceptions import (
     FeatureDisabledError,
     GameEngineError,
     InvalidArgumentError,
+    MorphConflictError,
+    MorphFeatureDisabledError,
+    MorphNotFoundError,
+    MorphNotYetImplementedError,
+    MorphPayloadTooLargeError,
+    MorphValidationError,
+)
+from common_lib.modules.game_engine.mechanics.character.morph_library.schemas import (
+    ArchiveViewerWorkspaceRequest,
+    ClipApplyReportRequest,
+    ConvertAnimationClipRequest,
+    CreateGeneratedCharacterRequest,
+    CreateViewerWorkspaceRequest,
+    DuplicateViewerWorkspaceRequest,
+    ExportMorphedRequest,
+    FitMorphTargetRequest,
+    ImportAnimationClipRequest,
+    ImportFromRunRequest,
+    PublishMorphsRequest,
+    RegisterBaseBodyRequest,
+    RegisterExistingAssetRequest,
+    RegisterGeneratedArtifactRequest,
+    RegisterShapeFromGeneratedRequest,
+    RegisterShapeRequest,
+    RescanCharacterAssetsRequest,
+    UpdateGeneratedCharacterRequest,
+    UpdateViewerWorkspaceRequest,
+    UpsertCharacterAssetRequest,
+    ValidateMorphRequest,
+    WorkspaceRestoreReportRequest,
+)
+from common_lib.modules.game_engine.mechanics.character.morph_library.service import (
+    MorphLibraryService,
 )
 from common_lib.modules.game_engine.mechanics.character.outfits.schemas import (
     WardrobeError,
@@ -64,7 +97,8 @@ from common_lib.modules.game_engine.mechanics.vehicles.customization_api import 
     VehiclePerformanceIndexRequest,
     VehicleRepairQuoteRequest,
 )
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +117,10 @@ def _vehicle_service() -> VehicleCustomizationService:
     return VehicleCustomizationService()
 
 
+def _morph_service() -> MorphLibraryService:
+    return MorphLibraryService()
+
+
 def _http_error(exc: Exception) -> HTTPException:
     message = getattr(exc, "message", None) or str(exc)
     details = getattr(exc, "details", None)
@@ -93,12 +131,21 @@ def _http_error(exc: Exception) -> HTTPException:
     if exc is not None and hasattr(exc, "reason"):
         detail["details"] = {**detail["details"], "reason": exc.reason}  # type: ignore[attr-defined]
         detail["reason"] = exc.reason  # type: ignore[attr-defined]
-    if isinstance(exc, FeatureDisabledError):
+    if isinstance(exc, (FeatureDisabledError, MorphFeatureDisabledError)):
         return HTTPException(status_code=503, detail=detail)
+    if isinstance(exc, MorphNotFoundError):
+        return HTTPException(status_code=404, detail=detail)
+    if isinstance(exc, MorphConflictError):
+        return HTTPException(status_code=409, detail=detail)
+    if isinstance(exc, MorphNotYetImplementedError):
+        return HTTPException(status_code=501, detail=detail)
+    if isinstance(exc, MorphPayloadTooLargeError):
+        return HTTPException(status_code=413, detail=detail)
     if isinstance(
         exc,
         (
             InvalidArgumentError,
+            MorphValidationError,
             PresetCodeError,
             CharacterMechanicsError,
             WardrobeError,
@@ -349,6 +396,777 @@ def vehicle_repair_quote(request: VehicleRepairQuoteRequest) -> dict[str, Any]:
             request.kind,
             damaged_zones=request.damaged_zones,
             tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: morph library (spec §8.2, P1 foundation)
+# ----------------------------------------------------------------------
+
+
+@router.get("/character/morph-library/base-bodies")
+def list_base_bodies(
+    sex: str | None = None, status: str | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """List registered base bodies."""
+    try:
+        return _morph_service().list_base_bodies(
+            sex=sex, status=status, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/base-bodies")
+def register_base_body(request: RegisterBaseBodyRequest) -> dict[str, Any]:
+    """Register a base body (GLB probed+copied when mesh_file supplied)."""
+    try:
+        return _morph_service().register_base_body(
+            id=request.id,
+            sex=request.sex,
+            display_name=request.display_name,
+            rig_id=request.rig_id,
+            profile_id=request.profile_id,
+            mesh_file=request.mesh_file,
+            mesh_rel_path=request.mesh_rel_path,
+            vertex_count=request.vertex_count,
+            face_count=request.face_count,
+            topology_fingerprint=request.topology_fingerprint,
+            zone_set_id=request.zone_set_id,
+            status=request.status,
+            meta=request.meta,
+            source_generated_character_id=request.source_generated_character_id,
+            source_asset_id=request.source_asset_id,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/profiles/{profile_id}")
+def get_rig_profile(
+    profile_id: str, rev: int | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Published rig-profile snapshot by id+rev (hmn001 fallback)."""
+    try:
+        return _morph_service().get_rig_profile(profile_id, rev, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/profiles/{profile_id}/catalogue")
+def get_morph_catalogue(
+    profile_id: str, rev: int | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Render-space morph catalogue {profile_id, rev, vertexCount, morphs[]} for a published rev (404 typed when missing)."""
+    try:
+        return _morph_service().get_morph_catalogue(
+            profile_id, rev, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/taxonomy")
+def get_morph_taxonomy(tenant_id: str | None = None) -> dict[str, Any]:
+    """Taxonomy seed (partial in P1) with concept map."""
+    try:
+        return _morph_service().get_taxonomy(tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/shapes")
+def list_shapes(
+    base_body_id: str | None = None,
+    status: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """List shape-library entries (failed entries persist as rows)."""
+    try:
+        return _morph_service().list_shapes(
+            base_body_id=base_body_id, status=status, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/shapes/{shape_id}")
+def get_shape(shape_id: str, tenant_id: str | None = None) -> dict[str, Any]:
+    """Get one shape-library entry."""
+    try:
+        return _morph_service().get_shape(shape_id, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/shapes/register")
+def register_shape(request: RegisterShapeRequest) -> dict[str, Any]:
+    """Register a shape from a manual mesh file (prompt mode is a typed P2 stub)."""
+    try:
+        return _morph_service().register_shape_from_generation(
+            display_name=request.display_name,
+            prompt=request.prompt,
+            input_mode=request.input_mode,
+            source_kind=request.source_kind,
+            mesh_file=request.mesh_file,
+            source_mesh_rel_path=request.source_mesh_rel_path,
+            source_generation_ref=request.source_generation_ref,
+            generated_character_id=request.generated_character_id,
+            base_body_id=request.base_body_id,
+            id=request.id,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/shapes/{shape_id}/fit")
+def fit_morph_target(shape_id: str, request: FitMorphTargetRequest) -> dict[str, Any]:
+    """Fit one morph delta (manual correspondence) onto a shape."""
+    try:
+        return _morph_service().fit_morph_target(
+            shape_id,
+            request.morph_id,
+            target_name=request.target_name,
+            region=request.region,
+            concept_id=request.concept_id,
+            base_body_id=request.base_body_id,
+            delta_file=request.delta_file,
+            positions_file=request.positions_file,
+            base_positions_file=request.base_positions_file,
+            method=request.method,
+            height_m=request.height_m,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/shapes/{shape_id}/validate")
+def validate_morph(shape_id: str, request: ValidateMorphRequest) -> dict[str, Any]:
+    """Validate a fitted/direct delta; report persisted on run/shape."""
+    try:
+        return _morph_service().validate_morph(
+            shape_id=shape_id,
+            base_body_id=request.base_body_id,
+            registration_run_id=request.registration_run_id,
+            delta_file=request.delta_file,
+            height_m=request.height_m,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/shapes/{shape_id}/publish")
+def publish_morphs(shape_id: str, request: PublishMorphsRequest) -> dict[str, Any]:
+    """Publish a morph batch as one new profile revision (atomic, approval-gated at node layer)."""
+    try:
+        return _morph_service().publish_morphs(
+            shape_id=shape_id,
+            base_body_id=request.base_body_id,
+            profile_id=request.profile_id,
+            morphs=[m.model_dump(mode="json") for m in request.morphs],
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/export-morphed")
+def export_morphed(request: ExportMorphedRequest) -> dict[str, Any]:
+    """Export morphed weights (JSON authoritative in P1; GLB is a typed stub)."""
+    try:
+        return _morph_service().export_morphed_glb(
+            base_body_id=request.base_body_id,
+            profile_id=request.profile_id,
+            weights=request.weights,
+            profile_rev=request.profile_rev,
+            format=request.format,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: animation clips
+# ----------------------------------------------------------------------
+
+
+@router.get("/character/animation-clips")
+def list_animation_clips(
+    status: str | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """List canonical animation clips."""
+    try:
+        return _morph_service().list_animation_clips(status=status, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/animation-clips/{clip_id}")
+def get_animation_clip(
+    clip_id: str, include_tracks: bool = False, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Get one canonical clip (tracks opt-in)."""
+    try:
+        return _morph_service().get_animation_clip(
+            clip_id, include_tracks=include_tracks, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/animation-clips/import")
+def import_animation_clip(request: ImportAnimationClipRequest) -> dict[str, Any]:
+    """Import canonical-clip JSON (sha-dedup 409 per tenant)."""
+    try:
+        return _morph_service().import_animation_clip(
+            canonical_file=request.canonical_file,
+            display_name=request.display_name,
+            license=request.license,
+            source_kind=request.source_kind,
+            skeleton_profile=request.skeleton_profile,
+            tags=request.tags,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/animation-clips/{clip_id}/archive")
+def archive_animation_clip(
+    clip_id: str, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Archive a canonical clip."""
+    try:
+        return _morph_service().archive_animation_clip(clip_id, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/animation-clips/{clip_id}/apply-report")
+def clip_apply_report(clip_id: str, request: ClipApplyReportRequest) -> dict[str, Any]:
+    """Server dry-run retarget coverage report (client executes)."""
+    try:
+        return _morph_service().clip_apply_report(
+            clip_id,
+            source_bones=request.source_bones,
+            target_bones=request.target_bones,
+            bone_map=request.bone_map,
+            source_family=request.source_family,
+            target_family=request.target_family,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/animation-clips/{clip_id}/convert")
+def convert_animation_clip(
+    clip_id: str, request: ConvertAnimationClipRequest
+) -> dict[str, Any]:
+    """Clip extract/convert lane (typed P2 stub in P1)."""
+    try:
+        return _morph_service().convert_animation_clip(
+            clip_id,
+            target_format=request.target_format,
+            source_file=request.source_file,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: asset index
+# ----------------------------------------------------------------------
+
+
+@router.get("/character/character-assets")
+def list_character_assets(
+    kind: str | None = None,
+    status: str | None = None,
+    source_kind: str | None = None,
+    q: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """Faceted character-asset list (kind/capability/source/status counts)."""
+    try:
+        return _morph_service().list_character_assets(
+            kind=kind,
+            status=status,
+            source_kind=source_kind,
+            q=q,
+            limit=limit,
+            offset=offset,
+            tenant_id=tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/character-assets/{asset_id}")
+def get_character_asset(asset_id: str, tenant_id: str | None = None) -> dict[str, Any]:
+    """Get one indexed character asset."""
+    try:
+        return _morph_service().get_character_asset(asset_id, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/character-assets/{asset_id}/file")
+def get_character_asset_file(
+    asset_id: str, tenant_id: str | None = None
+) -> FileResponse:
+    """Serve the indexed asset file bytes (traversal-guarded; typed 404)."""
+    try:
+        path = _morph_service().resolve_character_asset_file(
+            asset_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+    return FileResponse(path, filename=path.name)
+
+
+@router.get("/character/character-assets/{asset_id}/thumbnail")
+def get_character_asset_thumbnail(
+    asset_id: str, tenant_id: str | None = None
+) -> FileResponse:
+    """Serve the indexed preview image, else a structured typed 404."""
+    try:
+        path = _morph_service().resolve_character_asset_thumbnail(
+            asset_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+    return FileResponse(path, filename=path.name)
+
+
+@router.post("/character/character-assets")
+def upsert_character_asset(request: UpsertCharacterAssetRequest) -> dict[str, Any]:
+    """Upsert one character-asset index row (kind/sha/path immutable)."""
+    try:
+        return _morph_service().upsert_character_asset_index(
+            id=request.id,
+            kind=request.kind,
+            display_name=request.display_name,
+            source_kind=request.source_kind,
+            rel_path=request.rel_path,
+            sha256=request.sha256,
+            size_bytes=request.size_bytes,
+            license=request.license,
+            provenance=request.provenance,
+            tags=request.tags,
+            spec=request.spec,
+            favorite=request.favorite,
+            status=request.status,
+            skeleton_profile_id=request.skeleton_profile_id,
+            skeleton_rig_asset_id=request.skeleton_rig_asset_id,
+            base_body_id=request.base_body_id,
+            generated_character_id=request.generated_character_id,
+            character_id=request.character_id,
+            preset_id=request.preset_id,
+            clip_name=request.clip_name,
+            duration_s=request.duration_s,
+            fps=request.fps,
+            bone_count=request.bone_count,
+            rig_family=request.rig_family,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/character-assets/rescan")
+def rescan_character_assets(request: RescanCharacterAssetsRequest) -> dict[str, Any]:
+    """Incremental GLB rescan of allowlisted roots (failure rows persisted)."""
+    try:
+        return _morph_service().rescan_character_assets(
+            roots=request.roots, tenant_id=request.tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: viewer workspaces
+# ----------------------------------------------------------------------
+
+
+@router.post("/character/viewer-workspaces")
+def create_viewer_workspace(request: CreateViewerWorkspaceRequest) -> dict[str, Any]:
+    """Create a server-named viewer workspace (revision-guarded)."""
+    try:
+        return _morph_service().create_viewer_workspace(
+            name=request.name,
+            layout=request.layout,
+            user_id=request.user_id,
+            schema_version=request.schema_version,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/viewer-workspaces")
+def list_viewer_workspaces(
+    user_id: str | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """List viewer workspaces for a tenant/user."""
+    try:
+        return _morph_service().list_viewer_workspaces(
+            user_id=user_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/viewer-workspaces/{workspace_id}")
+def get_viewer_workspace(
+    workspace_id: str, user_id: str = "anonymous", tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Get one workspace (cross-owner access is 404)."""
+    try:
+        return _morph_service().get_viewer_workspace(
+            workspace_id, user_id=user_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.put("/character/viewer-workspaces/{workspace_id}")
+def update_viewer_workspace(
+    workspace_id: str, request: UpdateViewerWorkspaceRequest
+) -> dict[str, Any]:
+    """Revision-guarded workspace update (409 on stale revision)."""
+    try:
+        return _morph_service().update_viewer_workspace(
+            workspace_id,
+            revision=request.revision,
+            layout=request.layout,
+            name=request.name,
+            user_id=request.user_id,
+            schema_version=request.schema_version,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.patch("/character/viewer-workspaces/{workspace_id}/archive")
+def archive_viewer_workspace(
+    workspace_id: str, request: ArchiveViewerWorkspaceRequest
+) -> dict[str, Any]:
+    """Archive a viewer workspace."""
+    try:
+        return _morph_service().archive_viewer_workspace(
+            workspace_id,
+            user_id=request.user_id,
+            revision=request.revision,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/viewer-workspaces/{workspace_id}/duplicate")
+def duplicate_viewer_workspace(
+    workspace_id: str, request: DuplicateViewerWorkspaceRequest
+) -> dict[str, Any]:
+    """Duplicate a viewer workspace under a fresh unique name."""
+    try:
+        return _morph_service().duplicate_viewer_workspace(
+            workspace_id,
+            user_id=request.user_id,
+            name=request.name,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/viewer-workspaces/{workspace_id}/restore-report")
+def workspace_restore_report(
+    workspace_id: str, request: WorkspaceRestoreReportRequest
+) -> dict[str, Any]:
+    """Restore report comparing saved shas/revs against current assets."""
+    try:
+        return _morph_service().workspace_restore_report(
+            workspace_id, user_id=request.user_id, tenant_id=request.tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: generated characters (spec §3.3/§5.1, P1.5)
+# ----------------------------------------------------------------------
+
+
+@router.post("/character/morph-library/taxonomy/seed")
+def seed_morph_taxonomy(tenant_id: str | None = None) -> dict[str, Any]:
+    """Validate the names-only taxonomy seed (publishes nothing)."""
+    try:
+        return _morph_service().seed_taxonomy(tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/generated-characters")
+def create_generated_character(
+    request: CreateGeneratedCharacterRequest,
+) -> dict[str, Any]:
+    """Create a generated-character lineage anchor (no dispatch)."""
+    try:
+        return _morph_service().create_generated_character(
+            id=request.id,
+            operator_id=request.operator_id,
+            prompt=request.prompt,
+            negative_prompt=request.negative_prompt,
+            seed=request.seed,
+            quality_preset=request.quality_preset,
+            shape_model=request.shape_model,
+            reference_image_ref=request.reference_image_ref,
+            reference_image_sha256=request.reference_image_sha256,
+            pipeline_name=request.pipeline_name,
+            pipeline_version=request.pipeline_version,
+            backend=request.backend,
+            generation_job_id=request.generation_job_id,
+            generation_status=request.generation_status,
+            qa_status=request.qa_status,
+            rig_status=request.rig_status,
+            projection_status=request.projection_status,
+            character_id=request.character_id,
+            prompt_source_preset_id=request.prompt_source_preset_id,
+            stage_params=request.stage_params,
+            environment=request.environment,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/generated-characters")
+def list_generated_characters(
+    status: str | None = None,
+    generation_status: str | None = None,
+    qa_status: str | None = None,
+    character_id: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """List generated-character lineage rows (failed rows included)."""
+    try:
+        return _morph_service().list_generated_characters(
+            status=status,
+            generation_status=generation_status,
+            qa_status=qa_status,
+            character_id=character_id,
+            limit=limit,
+            offset=offset,
+            tenant_id=tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/generated-characters/{generated_character_id}")
+def get_generated_character(
+    generated_character_id: str, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Get one generated lineage with artifact child rows."""
+    try:
+        return _morph_service().get_generated_character(
+            generated_character_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.patch("/character/generated-characters/{generated_character_id}")
+def update_generated_character(
+    generated_character_id: str, request: UpdateGeneratedCharacterRequest
+) -> dict[str, Any]:
+    """Patch status axes / character link / QA report on a lineage row."""
+    try:
+        updates = request.model_dump(exclude_unset=True)
+        tenant_id = updates.pop("tenant_id", None)
+        return _morph_service().update_generated_character(
+            generated_character_id, tenant_id=tenant_id, **updates
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/generated-characters/{generated_character_id}/validate")
+def validate_generated_character(
+    generated_character_id: str, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """QA-validate artifacts (sha/probe); persists qa_status + qa_report."""
+    try:
+        return _morph_service().validate_generated_character(
+            generated_character_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/generated-characters/{generated_character_id}/artifacts")
+def register_generated_artifact(
+    generated_character_id: str, request: RegisterGeneratedArtifactRequest
+) -> dict[str, Any]:
+    """Record one per-stage artifact file (sha/size/GLB probe counts)."""
+    try:
+        return _morph_service().register_generated_artifact(
+            generated_character_id,
+            stage=request.stage,
+            file_path=request.file_path,
+            rel_path=request.rel_path,
+            status=request.status,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/generated-characters/{generated_character_id}/artifacts")
+def list_generated_artifacts(
+    generated_character_id: str, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """List artifact child rows for a generated lineage."""
+    try:
+        return _morph_service().list_generated_artifacts(
+            generated_character_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/generated-characters/{generated_character_id}/register-shape")
+def register_shape_from_generated(
+    generated_character_id: str, request: RegisterShapeFromGeneratedRequest
+) -> dict[str, Any]:
+    """Register a shape from this lineage's mesh artifact (manual path)."""
+    try:
+        return _morph_service().register_shape_from_generated_character(
+            generated_character_id,
+            display_name=request.display_name,
+            base_body_id=request.base_body_id,
+            mesh_file=request.mesh_file,
+            artifact_id=request.artifact_id,
+            stage=request.stage,
+            id=request.id,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: asset ingest (upload/register/import, §3.7)
+# ----------------------------------------------------------------------
+
+
+@router.post("/character/character-assets/upload")
+async def upload_character_asset(
+    file: UploadFile = File(...),
+    kind: str = Form("mesh"),
+    display_name: str = Form(""),
+    license: str = Form(""),
+    tenant_id: str | None = Form(None),
+) -> dict[str, Any]:
+    """Multipart upload: sha dedup 409, per-kind caps 413, sha-addressed store."""
+    try:
+        data = await file.read()
+        return _morph_service().upload_character_asset(
+            data=data,
+            filename=file.filename or "",
+            kind=kind,
+            display_name=display_name,
+            license=license,
+            tenant_id=tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/character-assets/register-existing")
+def register_existing_character_asset(
+    request: RegisterExistingAssetRequest,
+) -> dict[str, Any]:
+    """Register an existing allowlisted file in place (no copy)."""
+    try:
+        return _morph_service().register_existing_character_asset(
+            rel_path=request.rel_path,
+            kind=request.kind,
+            display_name=request.display_name,
+            license=request.license,
+            tags=request.tags,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/character-assets/import-from-run")
+def import_character_assets_from_run(request: ImportFromRunRequest) -> dict[str, Any]:
+    """Import GLBs from a run dir bound by manifest.json (sha-verified)."""
+    try:
+        return _morph_service().import_character_assets_from_run(
+            run_dir=request.run_dir,
+            manifest_path=request.manifest_path,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Character Body Builder: any-mesh morph plumbing (browser fit-upload)
+# ----------------------------------------------------------------------
+
+
+@router.post("/character/morph-library/shapes/{shape_id}/fit/upload")
+async def fit_morph_target_upload(
+    shape_id: str,
+    file: UploadFile = File(...),
+    morph_id: str = Form(...),
+    target_name: str = Form(""),
+    region: str = Form("body"),
+    concept_id: str | None = Form(None),
+    base_body_id: str | None = Form(None),
+    height_m: float | None = Form(None),
+    tenant_id: str | None = Form(None),
+) -> dict[str, Any]:
+    """Multipart sparse-delta fit (any-mesh): JSON ``{indices, deltas[flat xyz], normalDeltas?[flat xyz]}`` (<=25MB).
+
+    The client filename is ignored (server-generated work file under
+    GENERATED_CONTENT); all fit gates and the response shape are the
+    existing ``.../fit`` manual-correspondence lane's. Oversize -> 413,
+    malformed/structural JSON -> 400, gate failures -> 400 with the
+    persisted failed registration run in the error details.
+    """
+    try:
+        data = await file.read()
+        return _morph_service().fit_morph_target_from_upload(
+            shape_id,
+            morph_id,
+            data=data,
+            filename=file.filename or "",
+            target_name=target_name,
+            region=region,
+            concept_id=concept_id,
+            base_body_id=base_body_id,
+            height_m=height_m,
+            tenant_id=tenant_id,
         )
     except Exception as exc:
         raise _http_error(exc) from exc

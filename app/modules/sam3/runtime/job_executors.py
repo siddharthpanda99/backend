@@ -26,6 +26,16 @@ SESSION_CREATE_KIND = "sam3.session_create"
 SESSION_CREATE_DEVICE = "gpu"
 SESSION_CREATE_TIMEOUT = 120.0
 
+# FU-39A batch decompose: preset "Auto Layer Segmentation"
+# (BatchPresetMarketplace.ts:268-271, endpoint 'segmentation',
+# mode 'magic_layers'). Job kind follows the sam3.* prefix so
+# GET /sam3/jobs (kind_prefix="sam3.") and GET /jobs?kind= find it.
+BATCH_SEGMENTATION_KIND = "sam3.auto_layer_segmentation"
+BATCH_SEGMENTATION_DEVICE = "gpu"
+# Fallback spec timeout for submitters that pass none; the router
+# scales the submit timeout per item count (300s/item + 120s, capped).
+BATCH_SEGMENTATION_TIMEOUT = 1800.0
+
 
 # ---------------------------------------------------------------------------
 # Small helpers
@@ -75,7 +85,11 @@ def _finish(
             refs.append(save_artifact(job_id, filename, file_bytes))
     clean: dict[str, Any] = dict(payload)
     clean["artifact_files"] = [r for r in refs if not r.endswith("result.json")]
-    refs.append(save_artifact(job_id, "result.json", json.dumps(clean, default=str).encode("utf-8")))
+    refs.append(
+        save_artifact(
+            job_id, "result.json", json.dumps(clean, default=str).encode("utf-8")
+        )
+    )
     return {"result_refs": refs, "status": status}
 
 
@@ -113,7 +127,9 @@ def session_create_executor(
         return _cancelled_result()
     report_progress(90.0)
 
-    return _finish(job_id, {"status": "success", "message": "Session created", "data": result})
+    return _finish(
+        job_id, {"status": "success", "message": "Session created", "data": result}
+    )
 
 
 def session_action_executor(
@@ -133,7 +149,9 @@ def session_action_executor(
     action_params = params.get("params", {})
 
     if not session_id or not action:
-        return _finish(job_id, {"error": "Missing session_id or action"}, status="error")
+        return _finish(
+            job_id, {"error": "Missing session_id or action"}, status="error"
+        )
 
     report_progress(20.0)
     if check_cancel():
@@ -154,7 +172,91 @@ def session_action_executor(
         return _cancelled_result()
     report_progress(90.0)
 
-    return _finish(job_id, {"status": "success", "message": f"Action '{action}' completed", "data": {"result": result}})
+    return _finish(
+        job_id,
+        {
+            "status": "success",
+            "message": f"Action '{action}' completed",
+            "data": {"result": result},
+        },
+    )
+
+
+def batch_segmentation_executor(
+    record: Any,
+    check_cancel: Callable[[], bool],
+    report_progress: Callable[[float], None],
+) -> Any:
+    """Blocking executor for ``sam3.auto_layer_segmentation`` jobs (FU-39A).
+
+    Params: ``items`` (non-empty list of per-item dicts with inline
+    ``image_data``/``image_base64``/``image``), ``mode`` (preset
+    ``magic_layers`` accepted), ``prompt``, ``threshold``,
+    ``max_detections``. Delegates to
+    ``Sam3SessionService.batch_segment_images`` — per-item failures
+    are isolated inside the result, so a finished batch (even
+    all-items-failed) is a completed job whose ``result.json``
+    ``data.status`` is ``completed``/``partial``/``failed``; pollers
+    must read ``data`` per item, not just the job status. Progress
+    maps item completions onto 10%..95%; cooperative cancellation is
+    checked between items (partial results are discarded on cancel,
+    matching the session executors above).
+    """
+    job_id: str = _record_id(record)
+    params: dict[str, Any] = _record_params(record)
+    report_progress(10.0)
+    if check_cancel():
+        return _cancelled_result()
+
+    items = params.get("items")
+    if not isinstance(items, list) or not items:
+        return _finish(
+            job_id, {"error": "Missing items (non-empty list required)"}, status="error"
+        )
+
+    try:
+        threshold = float(params.get("threshold", 0.5))
+    except (TypeError, ValueError):
+        threshold = 0.5
+    try:
+        max_detections = int(params.get("max_detections", 20))
+    except (TypeError, ValueError):
+        max_detections = 20
+
+    from common_lib.modules.image_processing.sam3.service import get_sam3_service
+
+    svc = get_sam3_service()
+    total = len(items)
+
+    def _on_item(completed: int, _total: int, _item_result: dict[str, Any]) -> None:
+        report_progress(10.0 + 85.0 * (float(completed) / float(total)))
+
+    result = svc.batch_segment_images(
+        items=items,
+        mode=str(params.get("mode") or "auto"),
+        prompt=params.get("prompt"),
+        threshold=threshold,
+        max_detections=max_detections,
+        on_item=_on_item,
+        should_cancel=check_cancel,
+    )
+
+    if result.get("status") == "cancelled" or check_cancel():
+        return _cancelled_result()
+    report_progress(97.0)
+
+    data = {"kind": BATCH_SEGMENTATION_KIND, **result}
+    return _finish(
+        job_id,
+        {
+            "status": "success",
+            "message": (
+                f"Batch segmentation {data['status']}: "
+                f"{data['succeeded']}/{data['total']} succeeded"
+            ),
+            "data": data,
+        },
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -162,8 +264,24 @@ def session_action_executor(
 # ---------------------------------------------------------------------------
 
 _EXECUTORS: tuple[tuple[str, Callable[..., Any], str, float], ...] = (
-    (SESSION_CREATE_KIND, session_create_executor, SESSION_CREATE_DEVICE, SESSION_CREATE_TIMEOUT),
-    (SESSION_ACTION_KIND, session_action_executor, SESSION_ACTION_DEVICE, SESSION_ACTION_TIMEOUT),
+    (
+        SESSION_CREATE_KIND,
+        session_create_executor,
+        SESSION_CREATE_DEVICE,
+        SESSION_CREATE_TIMEOUT,
+    ),
+    (
+        SESSION_ACTION_KIND,
+        session_action_executor,
+        SESSION_ACTION_DEVICE,
+        SESSION_ACTION_TIMEOUT,
+    ),
+    (
+        BATCH_SEGMENTATION_KIND,
+        batch_segmentation_executor,
+        BATCH_SEGMENTATION_DEVICE,
+        BATCH_SEGMENTATION_TIMEOUT,
+    ),
 )
 
 
@@ -182,12 +300,16 @@ def ensure_sam3_executors_registered() -> bool:
 
 
 __all__ = [
+    "BATCH_SEGMENTATION_DEVICE",
+    "BATCH_SEGMENTATION_KIND",
+    "BATCH_SEGMENTATION_TIMEOUT",
     "SESSION_ACTION_DEVICE",
     "SESSION_ACTION_KIND",
     "SESSION_ACTION_TIMEOUT",
     "SESSION_CREATE_DEVICE",
     "SESSION_CREATE_KIND",
     "SESSION_CREATE_TIMEOUT",
+    "batch_segmentation_executor",
     "ensure_sam3_executors_registered",
     "session_action_executor",
     "session_create_executor",

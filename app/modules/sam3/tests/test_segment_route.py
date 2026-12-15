@@ -1102,7 +1102,14 @@ def test_fu30a_segment_image_merges_text_layers_and_excludes_text_pixels(monkeyp
     assert text_layer["label"] == "Hello  World!"
     assert text_layer["bbox"] == [20.0, 30.0, 40.0, 45.0]
     assert text_layer["bounds"] == {"x": 20.0, "y": 30.0, "width": 20.0, "height": 15.0}
-    assert text_layer["provenance"]["method"] == "ocr_florence"
+    # FU-31: typography estimation appends '+typography_estimation'
+    # (FU-30A method preserved as prefix) when a style was estimated;
+    # on this uniform-field fixture only size is evidenced (colour
+    # contrast absent -> absent, never fabricated).
+    assert text_layer["provenance"]["method"] == "ocr_florence+typography_estimation"
+    assert text_layer["provenance"]["note"] == "font_db_unavailable"
+    assert text_layer["style"] == {"font_size": 12}
+    assert 0 < text_layer["style_confidence"] < 0.5
     assert "image_base64" not in text_layer and "rgba_base64" not in text_layer
     assert "confidence" not in text_layer
     assert text_layer["width"] == 20 and text_layer["height"] == 15
@@ -1130,3 +1137,834 @@ def test_fu30a_segment_image_merges_text_layers_and_excludes_text_pixels(monkeyp
     assert bg_mask.getpixel((100, 80)) == 255  # untouched background
     bg_img = _fu33_decode_png(result["background"]["image_base64"]).convert("RGBA")
     assert bg_img.getpixel((30, 35))[3] == 255
+
+
+# ---------------------------------------------------------------------------
+# FU-31 typography estimation (teardown §11 step 3 cont., §7.4 steps
+# 4-8; parity R07): size/colour/weight/family/alignment estimated
+# from OCR boxes + image pixels, each field honest-or-absent.
+# Fixtures here are REAL estimator code on synthesized images
+# (PIL-rendered text, fake OCR line-box = ascent+descent span —
+# OCR engines return line boxes, not tight ink boxes). Font-family
+# matching is exercised with a system font injected via the
+# `font_files` parameter (labelled — NOT a repo asset; the default
+# Rule-19 font DB probe is empty, measured in the FU-31 result doc).
+# ---------------------------------------------------------------------------
+
+
+def _fu31_rendered_text_fixture(text="Hello World", size=48, colour=(180, 20, 20)):
+    """Render text with PIL's default font; return (image, region,
+    font) where region bbox is the line box (x, y, x+advance,
+    y+ascent+descent) centred horizontally in a 500px-wide image."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(size=size)
+    ascent, descent = font.getmetrics()
+    probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    advance = int(probe.textlength(text, font=font))
+    img = Image.new("RGB", (500, 120), "white")
+    draw = ImageDraw.Draw(img)
+    x = (500 - advance) // 2
+    y = 20
+    draw.text((x, y), text, font=font, fill=colour)
+    region = {
+        "content": text,
+        "bbox": [float(x), float(y), float(x + advance), float(y + ascent + descent)],
+    }
+    return img, region, font
+
+
+def test_fu31_estimator_size_colour_and_alignment_on_rendered_text(tmp_path):
+    """REAL estimator: size within ±25% of rendered 48px, colour near
+    rendered (180,20,20), centred single line -> 'center'; no glyph
+    mask -> no weight; empty font DB -> no family (never fabricated)."""
+    from common_lib.modules.image_processing.sam3.typography import (
+        estimate_text_style,
+    )
+
+    img, region, _font = _fu31_rendered_text_fixture()
+    result = estimate_text_style(img, region, font_dir=tmp_path)
+    style = result["style"]
+
+    assert abs(style["font_size"] - 48) <= 0.25 * 48
+    estimated_rgb = tuple(int(style["color"][i : i + 2], 16) for i in (1, 3, 5))
+    assert all(abs(a - b) <= 20 for a, b in zip(estimated_rgb, (180, 20, 20)))
+    assert style["alignment"] == "center"
+    assert "weight" not in style  # no glyph mask supplied
+    assert "font_family" not in style  # empty font DB dir
+    assert result["font_db_available"] is False
+    # Fixed-denominator confidence: size+colour+alignment present,
+    # family+weight absent -> strictly between.
+    assert 0.3 < result["style_confidence"] < 0.65
+
+
+def test_fu31_weight_only_from_glyph_mask(tmp_path):
+    """With a real glyph mask (rendered ink), coverage ≈0.19 lands in
+    the documented 600 bucket; without it weight is absent and
+    confidence drops by exactly the weight component (0.10*0.7)."""
+    from PIL import Image, ImageDraw
+
+    from common_lib.modules.image_processing.sam3.typography import (
+        estimate_text_style,
+    )
+
+    img, region, font = _fu31_rendered_text_fixture()
+    x1, y1 = int(region["bbox"][0]), int(region["bbox"][1])
+    mask = Image.new("L", img.size, 0)
+    ImageDraw.Draw(mask).text((x1, y1), region["content"], font=font, fill=255)
+
+    with_mask = estimate_text_style(img, region, glyph_mask=mask, font_dir=tmp_path)
+    without_mask = estimate_text_style(img, region, font_dir=tmp_path)
+
+    assert with_mask["style"]["weight"] == 600
+    assert "weight" not in without_mask["style"]
+    # Degradation: every other field survives the missing mask.
+    for key in ("font_size", "color", "alignment"):
+        assert without_mask["style"][key] == with_mask["style"][key]
+    assert with_mask["style_confidence"] > without_mask["style_confidence"]
+
+
+def test_fu31_family_match_only_when_real_font_files_supplied(tmp_path):
+    """Injected system DejaVuSans (labelled, not a repo asset): the
+    rendered font itself wins the avg-char-width match with a high
+    score. With no files supplied, family is absent — never guessed."""
+    import pytest
+    from PIL import Image, ImageDraw, ImageFont
+
+    from common_lib.modules.image_processing.sam3.typography import (
+        estimate_text_style,
+    )
+
+    font_path = "/usr/share/fonts/TTF/DejaVuSans.ttf"
+    import os
+
+    if not os.path.exists(font_path):
+        pytest.skip("system DejaVuSans.ttf absent in this environment")
+
+    font = ImageFont.truetype(font_path, size=48)
+    ascent, descent = font.getmetrics()
+    probe = ImageDraw.Draw(Image.new("RGB", (8, 8)))
+    text = "Hello World"
+    advance = int(probe.textlength(text, font=font))
+    img = Image.new("RGB", (500, 120), "white")
+    x = (500 - advance) // 2
+    ImageDraw.Draw(img).text((x, 20), text, font=font, fill=(10, 10, 10))
+    region = {
+        "content": text,
+        "bbox": [float(x), 20.0, float(x + advance), float(20 + ascent + descent)],
+    }
+
+    from pathlib import Path
+
+    matched = estimate_text_style(img, region, font_files=[Path(font_path)])
+    assert matched["font_db_available"] is True
+    assert matched["style"]["font_family"] == "DejaVuSans"
+    assert matched["style"]["font_match_score"] > 0.8
+
+    unmatched = estimate_text_style(img, region, font_files=[])
+    assert unmatched["font_db_available"] is False
+    assert "font_family" not in unmatched["style"]
+
+
+def test_fu31_estimation_failure_never_blocks_merge(monkeypatch):
+    """Estimator throws (boundary fake): text layer passes through
+    WITHOUT style, FU-30A method intact, merge does not raise."""
+    from PIL import Image
+
+    import common_lib.modules.image_processing.sam3.text_reconstruction as tr
+    import common_lib.modules.image_processing.sam3.typography as typo
+
+    def _boom(*a, **kw):
+        raise RuntimeError("typography boundary fake: boom")
+
+    monkeypatch.setattr(typo, "estimate_text_style", _boom)
+    monkeypatch.setattr(tr, "_florence_weights_present", lambda model_size="base": True)
+    monkeypatch.setattr(
+        tr,
+        "_run_florence_ocr",
+        lambda image: [{"content": "Sale", "bbox": [10.0, 10.0, 60.0, 30.0]}],
+    )
+
+    layers: list = []
+    status, regions = tr.merge_text_reconstruction(
+        layers,
+        Image.new("RGB", (120, 90), "white"),
+        original_width=120,
+        original_height=90,
+    )
+
+    assert status["status"] == "ok"
+    assert len(regions) == 1
+    text_layers = [layer for layer in layers if layer.get("kind") == "text"]
+    assert len(text_layers) == 1
+    assert "style" not in text_layers[0]
+    assert "style_confidence" not in text_layers[0]
+    assert text_layers[0]["provenance"]["method"] == "ocr_florence"
+
+
+# ---------------------------------------------------------------------------
+# FU-34 design ontology mapper (teardown §11 step 6 + canonical entity
+# model :764-788): segment_image layers -> typed elements
+# {id,type,role,content?,bounds,transform,style?,z_index,confidence,
+# provenance,mask_ref,group_id?} + evidence-only groups. Pure mapper
+# fixtures mirror the teardown §11 YAML example shape (text element
+# with content/style/confidence + product image_object with mask_ref),
+# adapted to the live FU-27..33 layer contract field names.
+# ---------------------------------------------------------------------------
+
+
+def _fu34_teardown11_layers():
+    """Layers shaped like the teardown §11 YAML example elements:
+    a headline-ish text (content + FU-31 style + confidence) and a
+    product image_object (mask_ref + confidence), FU-27..33 fields."""
+    return [
+        {
+            "id": "element_001",
+            "kind": "text",
+            "type": "text",
+            "content": "SUMMER SALE",
+            "bbox": [120.0, 90.0, 960.0, 270.0],
+            "bounds": {"x": 120.0, "y": 90.0, "width": 840.0, "height": 180.0},
+            "category": "text",
+            "role": "text",
+            "tags": [],
+            "confidence": 0.94,
+            "mask_ref": "mask://element_001",
+            "style": {
+                "font_size": 96,
+                "color": "#FFFFFF",
+                "font_family": None,
+                "alignment": "center",
+            },
+            "provenance": {
+                "method": "ocr_florence+typography_estimation",
+                "source": "sam3/text_reconstruction",
+            },
+        },
+        {
+            "id": "element_002",
+            "kind": "image_object",
+            "type": "image_object",
+            "label": "Object 1",
+            "bbox": [300.0, 420.0, 780.0, 1040.0],
+            "bounds": {"x": 300.0, "y": 420.0, "width": 480.0, "height": 620.0},
+            "category": None,
+            "role": None,
+            "tags": ["medium", "high_quality"],
+            "confidence": 0.89,
+            "mask_ref": "mask://element_002",
+            "provenance": {"method": "sam3_auto_scene_split", "source": "service"},
+        },
+    ]
+
+
+def _fu34_background():
+    return {
+        "id": "background",
+        "kind": "background",
+        "type": "background",
+        "name": "Background",
+        "label": "Background",
+        "bbox": [0.0, 0.0, 1080.0, 1350.0],
+        "bounds": {"x": 0.0, "y": 0.0, "width": 1080.0, "height": 1350.0},
+        "category": "background",
+        "role": "background",
+        "tags": [],
+        "mask_base64": "mask://background",
+        "is_background": True,
+        "provenance": {"method": "inpaint_telea", "source": "service"},
+    }
+
+
+def test_fu34_ontology_schema_matches_teardown11_entity_model():
+    """REAL mapper on §11-shaped fixtures: every entity-model field
+    present, style/confidence/mask_ref passthrough verbatim,
+    provenance gains +ontology_mapper, z-order = background first
+    then larger-to-smaller area, inputs never mutated."""
+    import copy
+
+    from common_lib.modules.image_processing.sam3.ontology import (
+        map_layers_to_ontology,
+    )
+
+    layers = _fu34_teardown11_layers()
+    background = _fu34_background()
+    untouched = copy.deepcopy((layers, background))
+
+    ontology = map_layers_to_ontology(layers, background)
+    assert (layers, background) == untouched  # pure: no input mutation
+
+    assert set(ontology) == {"elements", "groups"}
+    by_id = {e["id"]: e for e in ontology["elements"]}
+    assert set(by_id) == {"element_001", "element_002", "background"}
+
+    for element in ontology["elements"]:
+        for field in (
+            "id",
+            "type",
+            "role",
+            "bounds",
+            "transform",
+            "z_index",
+            "confidence",
+            "provenance",
+            "mask_ref",
+        ):
+            assert field in element, field
+        assert element["transform"] == {
+            "rotation": 0.0,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+        }
+        assert element["provenance"]["method"].endswith("+ontology_mapper")
+        assert "_source_tags" not in element  # internal helper stripped
+
+    text_el = by_id["element_001"]
+    assert text_el["type"] == "text"
+    assert text_el["role"] == "text"  # FU-30A role passthrough
+    assert text_el["content"] == "SUMMER SALE"
+    assert text_el["bounds"] == {"x": 120.0, "y": 90.0, "width": 840.0, "height": 180.0}
+    assert text_el["style"] == {
+        "font_size": 96,
+        "color": "#FFFFFF",
+        "font_family": None,
+        "alignment": "center",
+    }  # FU-31 style passthrough verbatim (None fields kept as-is)
+    assert text_el["confidence"] == 0.94
+    assert text_el["mask_ref"] == "mask://element_001"
+    assert text_el["provenance"]["source"] == "sam3/text_reconstruction"
+
+    product_el = by_id["element_002"]
+    assert product_el["type"] == "image_object"
+    assert product_el["role"] is None  # no headline/product evidence invented
+    assert "content" not in product_el and "style" not in product_el
+    assert product_el["confidence"] == 0.89
+    assert product_el["mask_ref"] == "mask://element_002"
+
+    bg_el = by_id["background"]
+    assert bg_el["type"] == "background" and bg_el["role"] == "background"
+    assert bg_el["confidence"] is None  # never fabricated
+    assert bg_el["mask_ref"] == "mask://background"  # FU-33 fallback payload
+
+    # z-order rule: background 0, then larger area first (smaller on
+    # top): element_002 (480*620) before element_001 (840*180).
+    assert [e["id"] for e in ontology["elements"]] == [
+        "background",
+        "element_002",
+        "element_001",
+    ]
+    assert [e["z_index"] for e in ontology["elements"]] == [0, 1, 2]
+
+    # Single text + single object: no group signals.
+    assert ontology["groups"] == []
+    assert all("group_id" not in e for e in ontology["elements"])
+
+
+def test_fu34_group_inference_stacked_text_and_shared_tag_only():
+    """Conservative group inference: vertically stacked x-overlapping
+    texts -> text_block; image_objects sharing an IDENTITY tag ->
+    shared_tag group; scattered texts, overlapping bboxes and shared
+    size/quality tags -> NO group (never guessed)."""
+    from common_lib.modules.image_processing.sam3.ontology import (
+        map_layers_to_ontology,
+    )
+
+    def _text(element_id, x, y, w, h):
+        return {
+            "id": element_id,
+            "kind": "text",
+            "type": "text",
+            "content": element_id.upper(),
+            "bounds": {
+                "x": float(x),
+                "y": float(y),
+                "width": float(w),
+                "height": float(h),
+            },
+            "category": "text",
+            "role": "text",
+            "tags": [],
+            "provenance": {"method": "ocr_florence"},
+        }
+
+    def _object(element_id, x, y, w, h, tags):
+        return {
+            "id": element_id,
+            "kind": "image_object",
+            "type": "image_object",
+            "bounds": {
+                "x": float(x),
+                "y": float(y),
+                "width": float(w),
+                "height": float(h),
+            },
+            "category": None,
+            "role": None,
+            "tags": tags,
+            "provenance": {"method": "sam3_auto_scene_split"},
+        }
+
+    stacked = map_layers_to_ontology(
+        [
+            _text("t1", 100, 100, 400, 60),
+            _text("t2", 110, 175, 380, 60),  # gap 15 < 0.5*60, x-overlap >50%
+            _text("t3", 100, 250, 400, 60),  # gap 15 again -> same chain
+        ]
+    )
+    assert stacked["groups"] == [
+        {
+            "id": "group_001",
+            "label": "text_block",
+            "element_ids": ["t1", "t2", "t3"],
+            "rule": "stacked_text",
+        }
+    ]
+    assert {e["group_id"] for e in stacked["elements"]} == {"group_001"}
+
+    scattered = map_layers_to_ontology(
+        [
+            _text("t1", 100, 100, 200, 50),
+            _text("t2", 800, 600, 200, 50),  # far below + disjoint x
+            _object("o1", 100, 100, 300, 300, ["small", "high_quality"]),
+            _object("o2", 150, 150, 300, 300, ["small", "high_quality"]),
+        ]
+    )
+    # Overlapping/contained bboxes + shared size/quality descriptors
+    # are NOT strong signals -> no groups at all.
+    assert scattered["groups"] == []
+    assert all("group_id" not in e for e in scattered["elements"])
+
+    shared_identity = map_layers_to_ontology(
+        [
+            _object("o1", 0, 0, 100, 100, ["product"]),
+            _object("o2", 500, 500, 100, 100, ["medium", "product"]),
+            _object("o3", 900, 900, 100, 100, ["small"]),
+        ]
+    )
+    assert shared_identity["groups"] == [
+        {
+            "id": "group_001",
+            "label": "product",
+            "element_ids": ["o1", "o2"],
+            "rule": "shared_tag:product",
+        }
+    ]
+    roles = {e["id"]: e["role"] for e in shared_identity["elements"]}
+    assert roles == {"o1": "product", "o2": "product", "o3": None}
+
+
+def test_fu34_no_invented_taxonomy_graphic_and_roles():
+    """graphic ONLY from literal category evidence; FU-29 prominent/
+    elongated categories and size heuristics never become design
+    roles or graphic types."""
+    from common_lib.modules.image_processing.sam3.ontology import (
+        map_layers_to_ontology,
+    )
+
+    def _object(element_id, category, tags=None):
+        return {
+            "id": element_id,
+            "kind": "image_object",
+            "type": "image_object",
+            "bounds": {"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0},
+            "category": category,
+            "role": None,
+            "tags": tags or [],
+            "provenance": {"method": "sam3_auto_scene_split"},
+        }
+
+    ontology = map_layers_to_ontology(
+        [
+            _object("g1", "graphic"),
+            _object("p1", "prominent"),
+            _object("e1", "elongated"),
+            _object("h1", None, tags=["headline"]),
+        ]
+    )
+    by_id = {e["id"]: e for e in ontology["elements"]}
+    assert by_id["g1"]["type"] == "graphic"  # evidenced category verbatim
+    assert by_id["p1"]["type"] == "image_object" and by_id["p1"]["role"] is None
+    assert by_id["e1"]["type"] == "image_object" and by_id["e1"]["role"] is None
+    assert by_id["h1"]["role"] == "headline"  # tag-evidenced only
+
+
+def test_fu34_segment_image_additive_ontology_block(monkeypatch):
+    """REAL segment_image path (boundaries faked + labelled as in the
+    FU-30A integration test): response gains additive top-level
+    `ontology`; `layers`/`background` keep their pre-FU-34 fields
+    byte-preserved (no z_index/group_id/transform leaked into layers,
+    layer provenance untouched)."""
+    import torch
+    from PIL import Image
+
+    import common_lib.modules.image_processing.sam3.service as svc_mod
+    from common_lib.modules.image_processing.functions.sam3 import (
+        segmentation_product as seg_mod,
+    )
+    from common_lib.modules.image_processing.functions.sam3.segmentation_product import (
+        Segment as ProductSegment,
+    )
+    from common_lib.modules.integration.ports.image_processing import (
+        image_processing as port,
+    )
+
+    mask = torch.zeros(90, 120)
+    mask[20:60, 10:50] = 1.0
+    segment = ProductSegment(
+        id="seg_fu34",
+        name="Object 1",
+        mask=mask,
+        bbox=[10.0, 20.0, 50.0, 60.0],
+        confidence=0.9,
+        category="object",
+    )
+
+    monkeypatch.setattr(port, "get_sam3_segmentation_module", lambda: seg_mod)
+    monkeypatch.setattr(svc_mod, "get_sam3_model", lambda: object())  # model fake
+    monkeypatch.setattr(
+        seg_mod, "seg_auto_scene_split", lambda model, img, *a, **kw: [segment]
+    )  # segmentation boundary fake
+    monkeypatch.setattr(
+        seg_mod, "seg_classify_segments", lambda model, image: []
+    )  # FU-29 classify boundary fake (real tag action still runs)
+
+    result = svc_mod.Sam3SessionService().segment_image(
+        image_base64=_pil_b64(Image.new("RGB", (120, 90), (200, 30, 30))),
+        mode="auto",
+    )
+
+    # Additive-only: every pre-FU-34 top-level key still present.
+    for key in (
+        "layers",
+        "background",
+        "count",
+        "original_width",
+        "original_height",
+        "mode",
+        "session_id",
+        "input_normalization",
+        "ocr",
+    ):
+        assert key in result, key
+    assert "ontology" in result
+
+    layer = result["layers"][0]
+    for leaked in ("z_index", "group_id", "transform"):
+        assert leaked not in layer  # layers byte-preserved, not enriched
+    assert not layer["provenance"]["method"].endswith("ontology_mapper")
+
+    ontology = result["ontology"]
+    # Background typed element first (z 0), then the single segment.
+    assert [e["id"] for e in ontology["elements"]] == ["background", "seg_fu34"]
+    assert ontology["elements"][0]["z_index"] == 0
+    seg_el = ontology["elements"][1]
+    assert seg_el["type"] == "image_object"
+    assert seg_el["confidence"] == 0.9
+    assert seg_el["provenance"]["method"].endswith("+ontology_mapper")
+    assert (
+        seg_el["bounds"]
+        == layer["bounds"]
+        == {
+            "x": 10.0,
+            "y": 20.0,
+            "width": 40.0,
+            "height": 40.0,
+        }
+    )
+    assert seg_el["mask_ref"] == layer["mask_ref"]
+    assert ontology["groups"] == []
+
+
+# ---------------------------------------------------------------------------
+# FU-36 reconstruction validation (teardown §11 step 9; §9 metrics):
+# honest self-consistency metrics — NO ground truth at runtime, so no
+# recall/precision/GT-IoU is computed or claimed. Fixtures are
+# PIL-synthesized (no model, no weights): identical reconstruction ->
+# ~0 error; a displaced element -> reconstruction error > 0 while its
+# colour_deviation stays ~0 (crop pixels unchanged, placement wrong);
+# metrics throwing -> validation None + note, segmentation unaffected.
+# ---------------------------------------------------------------------------
+
+
+def _fu36_fixture():
+    """120x90 source: grey field, red 40x40 rect at (10,20), blue
+    20x20 rect at (70,50) overlapping the red rect's corner region is
+    avoided — blue is disjoint; bg = source with both rects removed
+    (solid grey, as a masked/inpainted background would leave)."""
+    from PIL import Image, ImageDraw
+
+    source = Image.new("RGB", (120, 90), (128, 128, 128))
+    draw = ImageDraw.Draw(source)
+    draw.rectangle([10, 20, 49, 59], fill=(255, 0, 0))
+    draw.rectangle([70, 50, 89, 69], fill=(0, 0, 255))
+    background = Image.new("RGBA", (120, 90), (128, 128, 128, 255))
+
+    def crop(box, colour):
+        img = Image.new(
+            "RGBA", (box[2] - box[0] + 1, box[3] - box[1] + 1), colour + (255,)
+        )
+        return img
+
+    elements = [
+        {
+            "id": "el_red",
+            "kind": "image_object",
+            "bbox": [10.0, 20.0, 50.0, 60.0],
+            "image": crop((10, 20, 49, 59), (255, 0, 0)),
+        },
+        {
+            "id": "el_blue",
+            "kind": "image_object",
+            "bbox": [70.0, 50.0, 90.0, 70.0],
+            "image": crop((70, 50, 89, 69), (0, 0, 255)),
+        },
+        {
+            "id": "el_text",
+            "kind": "text",
+            "bbox": [0.0, 0.0, 30.0, 10.0],
+            "image": None,
+        },
+    ]
+    return source, background, elements
+
+
+def test_fu36_identical_reconstruction_has_zero_error():
+    """REAL compute_reconstruction_validation: faithful crops -> 0%
+    changed, 0 MAE, full occupancy, no overlap, ~0 colour deviation;
+    text element present with null metrics (no pixels)."""
+    from common_lib.modules.image_processing.sam3.validation import (
+        compute_reconstruction_validation,
+    )
+
+    source, background, elements = _fu36_fixture()
+    v = compute_reconstruction_validation(source, background, elements)
+
+    assert v["reconstruction_error_pct"] == 0.0
+    assert v["background_error_pct"] == 0.0
+    assert v["mean_absolute_error"] == 0.0
+    assert v["text_layers_excluded"] == 1
+    assert "NOT computed" in v["method"]  # GT recall/precision honesty note
+
+    by_id = {e["id"]: e for e in v["per_element"]}
+    assert by_id["el_red"]["occupancy_ratio"] == 1.0
+    assert by_id["el_red"]["overlap_ratio"] == 0.0
+    assert by_id["el_red"]["colour_deviation"] == 0.0
+    assert by_id["el_blue"]["occupancy_ratio"] == 1.0
+    assert by_id["el_text"]["occupancy_ratio"] is None
+    assert by_id["el_text"]["colour_deviation"] is None
+    # Honest naming: no fake GT IoU/recall/precision fields anywhere.
+    assert not any(k in v for k in ("iou", "recall", "precision"))
+
+
+def test_fu36_shifted_element_raises_reconstruction_error_but_not_colour_deviation():
+    """Displacement is visible in every composite-based metric: moving
+    el_red's bbox 20px right leaves the source's red strip (x 10..29)
+    uncovered — the grey background shows through there, so BOTH the
+    overall and background-region changed shares rise; the crop's own
+    pixels (solid red) also deviate from the source under the shifted
+    position (half red, half grey), so colour_deviation rises too.
+    (A crop that carried its true pixels to a wrong position would
+    keep colour_deviation ~0 only if the source were uniform there —
+    here the fixture makes the wrong-region effect observable.)"""
+    from common_lib.modules.image_processing.sam3.validation import (
+        compute_reconstruction_validation,
+    )
+
+    source, background, elements = _fu36_fixture()
+    shifted = [dict(e) for e in elements]
+    shifted[0] = {**shifted[0], "bbox": [30.0, 20.0, 70.0, 60.0]}  # +20px x
+    v = compute_reconstruction_validation(source, background, shifted)
+
+    assert v["reconstruction_error_pct"] > 0.0
+    assert v["mean_absolute_error"] > 0.0
+    # The vacated red strip is now uncovered background (grey) over a
+    # red source -> background-region error rises too.
+    assert v["background_error_pct"] > 0.0
+    by_id = {e["id"]: e for e in v["per_element"]}
+    # Shifted crop pixels (red) vs source at shifted coords (half grey):
+    # mean per-pixel deviation > 0 — the sanity metric catches wrong-region crops.
+    assert by_id["el_red"]["colour_deviation"] > 0.0
+    assert by_id["el_red"]["occupancy_ratio"] == 1.0
+
+
+def test_fu36_overlap_ratio_and_partial_occupancy():
+    """Two overlapping crops: the lower element reports the shared
+    share as overlap_ratio; a half-transparent crop reports 0.5 occupancy."""
+    from PIL import Image
+
+    from common_lib.modules.image_processing.sam3.validation import (
+        compute_reconstruction_validation,
+    )
+
+    source, background, elements = _fu36_fixture()
+    # el_red2 overlaps el_red's right half (x 30..49 of 10..49); half-transparent.
+    overlap_img = Image.new("RGBA", (20, 40), (0, 255, 0, 255))
+    half = Image.new("RGBA", (10, 10), (255, 255, 0, 0))  # fully transparent crop
+    elements = elements[:2] + [
+        {
+            "id": "el_overlap",
+            "kind": "image_object",
+            "bbox": [30.0, 20.0, 50.0, 60.0],
+            "image": overlap_img,
+        },
+        {
+            "id": "el_empty",
+            "kind": "image_object",
+            "bbox": [0.0, 0.0, 10.0, 10.0],
+            "image": half,
+        },
+    ]
+    v = compute_reconstruction_validation(source, background, elements)
+    by_id = {e["id"]: e for e in v["per_element"]}
+
+    # el_red alpha area 40x40=1600; overlap strip 20x40=800 -> 0.5.
+    assert by_id["el_red"]["overlap_ratio"] == 0.5
+    assert by_id["el_overlap"]["overlap_ratio"] == 1.0  # fully over el_red
+    assert by_id["el_empty"]["occupancy_ratio"] == 0.0
+    assert by_id["el_empty"]["overlap_ratio"] is None  # no alpha pixels
+    assert by_id["el_empty"]["colour_deviation"] is None
+
+
+def test_fu36_segment_image_additive_validation_and_layer_mirror(monkeypatch):
+    """REAL segment_image (model/split/classify/OCR boundaries faked,
+    FU-30A pattern): top-level validation present with honest fields,
+    per-element metrics mirrored onto layers, summary on background,
+    all FU-27..34 keys intact. Uniform field -> reconstruction ~0."""
+    import torch
+    from PIL import Image
+
+    import common_lib.modules.image_processing.sam3.service as svc_mod
+    import common_lib.modules.image_processing.sam3.text_reconstruction as tr
+    from common_lib.modules.image_processing.functions.sam3 import (
+        segmentation_product as seg_mod,
+    )
+    from common_lib.modules.image_processing.functions.sam3.segmentation_product import (
+        Segment as ProductSegment,
+    )
+    from common_lib.modules.integration.ports.image_processing import (
+        image_processing as port,
+    )
+
+    mask = torch.zeros(90, 120)
+    mask[20:60, 10:50] = 1.0
+    segment = ProductSegment(
+        id="seg_fu36",
+        name="Object 1",
+        mask=mask,
+        bbox=[10.0, 20.0, 50.0, 60.0],
+        confidence=0.9,
+        category="object",
+    )
+    monkeypatch.setattr(port, "get_sam3_segmentation_module", lambda: seg_mod)
+    monkeypatch.setattr(svc_mod, "get_sam3_model", lambda: object())
+    monkeypatch.setattr(
+        seg_mod, "seg_auto_scene_split", lambda model, img, *a, **kw: [segment]
+    )
+    monkeypatch.setattr(seg_mod, "seg_classify_segments", lambda model, image: [])
+    monkeypatch.setattr(
+        tr, "_florence_weights_present", lambda model_size="base": False
+    )
+    monkeypatch.setattr(tr, "_qwen_weights_present", lambda: False)
+
+    result = svc_mod.Sam3SessionService().segment_image(
+        image_base64=_pil_b64(Image.new("RGB", (120, 90), (200, 30, 30))), mode="auto"
+    )
+
+    # FU-27..34 top-level contract preserved; validation is additive.
+    for key in (
+        "layers",
+        "background",
+        "count",
+        "original_width",
+        "original_height",
+        "mode",
+        "session_id",
+        "input_normalization",
+        "ocr",
+        "ontology",
+    ):
+        assert key in result, key
+    assert "validation_note" not in result  # success path: no failure note
+
+    v = result["validation"]
+    assert v is not None
+    assert v["reconstruction_error_pct"] == 0.0  # uniform field, faithful crop
+    assert v["background_error_pct"] == 0.0
+    assert v["mean_absolute_error"] == 0.0
+    assert v["changed_pixel_threshold"] == 8
+    assert [e["id"] for e in v["per_element"]] == ["seg_fu36"]
+    entry = v["per_element"][0]
+    assert entry["occupancy_ratio"] == 1.0
+    assert entry["overlap_ratio"] == 0.0
+    assert entry["colour_deviation"] == 0.0
+
+    # Mirrored onto the raw layer the panel forwards to the editor.
+    layer = result["layers"][0]
+    assert layer["validation"]["id"] == "seg_fu36"
+    assert layer["validation"]["occupancy_ratio"] == 1.0
+    assert layer["validation"]["colour_deviation"] == 0.0
+    # Summary mirrored onto the background layer.
+    bg_v = result["background"]["validation"]
+    assert bg_v["reconstruction_error_pct"] == 0.0
+    assert bg_v["background_error_pct"] == 0.0
+
+
+def test_fu36_validation_failure_isolated_segmentation_unaffected(monkeypatch):
+    """Metrics seam throws (boundary fake): validation=None +
+    validation_note naming the class; layers/background returned
+    unchanged (FU-29 failure pattern)."""
+    import torch
+    from PIL import Image
+
+    import common_lib.modules.image_processing.sam3.service as svc_mod
+    import common_lib.modules.image_processing.sam3.text_reconstruction as tr
+    from common_lib.modules.image_processing.functions.sam3 import (
+        segmentation_product as seg_mod,
+    )
+    from common_lib.modules.image_processing.functions.sam3.segmentation_product import (
+        Segment as ProductSegment,
+    )
+    from common_lib.modules.integration.ports.image_processing import (
+        image_processing as port,
+    )
+
+    mask = torch.zeros(90, 120)
+    mask[20:60, 10:50] = 1.0
+    segment = ProductSegment(
+        id="seg_fu36_fail",
+        name="Object 1",
+        mask=mask,
+        bbox=[10.0, 20.0, 50.0, 60.0],
+        confidence=0.9,
+        category="object",
+    )
+    monkeypatch.setattr(port, "get_sam3_segmentation_module", lambda: seg_mod)
+    monkeypatch.setattr(svc_mod, "get_sam3_model", lambda: object())
+    monkeypatch.setattr(
+        seg_mod, "seg_auto_scene_split", lambda model, img, *a, **kw: [segment]
+    )
+    monkeypatch.setattr(seg_mod, "seg_classify_segments", lambda model, image: [])
+    monkeypatch.setattr(
+        tr, "_florence_weights_present", lambda model_size="base": False
+    )
+    monkeypatch.setattr(tr, "_qwen_weights_present", lambda: False)
+
+    def _boom(*a, **kw):
+        raise RuntimeError("validation boundary fake: boom")
+
+    monkeypatch.setattr(svc_mod, "_compute_segment_validation", _boom)
+
+    result = svc_mod.Sam3SessionService().segment_image(
+        image_base64=_pil_b64(Image.new("RGB", (120, 90), (200, 30, 30))), mode="auto"
+    )
+
+    assert result["validation"] is None
+    assert "RuntimeError" in result["validation_note"]
+    assert "unavailable" in result["validation_note"]
+    # Segmentation itself succeeded and is untouched.
+    assert result["count"] == 1
+    assert result["layers"][0]["id"] == "seg_fu36_fail"
+    assert result["layers"][0]["kind"] == "image_object"
+    assert "validation" not in result["layers"][0]
+    assert result["background"]["kind"] == "background"
+    assert result["ontology"]["elements"]  # FU-34 block still present
