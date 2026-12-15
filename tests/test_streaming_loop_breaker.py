@@ -1,16 +1,17 @@
 """Loop-breaker wiring in the Backend SSE streaming generator.
 
-The generator's hard-kill-8 logic is replaced by the shared sensor:
-``max_steps=8`` (LLM turns) + ``max_same_tool_total=8`` (config default).
-These tests drive the real generator with a fake LangGraph event source
-and assert the ``loop_detected`` SSE event + legacy termination shape.
+The generator's hard-kill-8 logic is replaced by the shared sensor using
+the shared LoopBreakerConfig policy: ``max_steps`` (LLM turns, dataclass
+default 25 — the same source the ReAct graph breaker uses) +
+``max_same_tool_total=8`` (config default). These tests drive the real
+generator with a fake LangGraph event source and assert the
+``loop_detected`` SSE event + legacy termination shape.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -68,6 +69,11 @@ def _patched_runtime(monkeypatch):
     import app.core.common_lib_integration as cli_mod
 
     monkeypatch.setattr(cli_mod, "common_memory", object(), raising=False)
+    # Streaming builds its breaker via LoopBreakerConfig.from_settings(None),
+    # which reads os.environ — pin the shared-policy defaults for determinism.
+    monkeypatch.delenv("NEXUS_FF_LOOP_BREAKER", raising=False)
+    monkeypatch.delenv("NEXUS_FF_LOOP_BREAKER_MAX_STEPS", raising=False)
+    monkeypatch.delenv("NEXUS_FF_LOOP_BREAKER_MAX_SAME_TOOL_TOTAL", raising=False)
     return loader
 
 
@@ -91,7 +97,7 @@ def test_llm_turn_budget_trips_loop_detected(_patched_runtime, monkeypatch):
     loader = _patched_runtime
     events = [
         {"event": "on_llm_start", "name": "agent_thinking", "data": {"input": {}}}
-        for _ in range(12)
+        for _ in range(30)
     ]
     payloads = _collect(_fake_agent(events), monkeypatch, loader)
     loop_events = [p for p in payloads if p.get("event_type") == "loop_detected"]
@@ -177,12 +183,51 @@ def test_hitl_resolver_failure_never_raises(monkeypatch):
     )
 
 
-def test_streaming_breaker_config_preserves_hard_kill_8():
-    """Unit-pin the streaming config mapping (max_steps=8, same-tool=8)."""
-    cfg = replace(LoopBreakerConfig.from_settings(None, env={}), max_steps=8)
-    assert cfg.max_steps == 8
+def test_seven_productive_tool_steps_plus_synthesis_complete(
+    _patched_runtime, monkeypatch
+):
+    """Regression (FLOW20_CHAT_RELITMUS_ETL T1/T2): 7 productive tool steps
+    plus a synthesis turn (8 LLM turns total) must NOT trip the step
+    ceiling. The former streaming-local max_steps=8 tripped on that 8th
+    (synthesis) turn, terminating before any final answer."""
+    loader = _patched_runtime
+    events = []
+    for i in range(7):
+        events.append(
+            {"event": "on_llm_start", "name": "agent_thinking", "data": {"input": {}}}
+        )
+        events.append(
+            {
+                "event": "on_tool_start",
+                "name": f"tool_{i}",
+                "data": {"input": json.dumps({"i": i})},
+            }
+        )
+        events.append(
+            {"event": "on_tool_end", "name": f"tool_{i}", "data": {"output": "ok"}}
+        )
+    # Synthesis turn: the 8th LLM turn — fatal under the former ceiling of 8.
+    events.append(
+        {"event": "on_llm_start", "name": "agent_thinking", "data": {"input": {}}}
+    )
+    payloads = _collect(_fake_agent(events), monkeypatch, loader)
+    assert not [p for p in payloads if p.get("event_type") == "loop_detected"]
+    assert not any(
+        p.get("event_type") == "agent_complete"
+        and "exceeded maximum reasoning turns" in str(p.get("content", ""))
+        for p in payloads
+    )
+
+
+def test_streaming_breaker_uses_shared_max_steps_policy():
+    """Unit-pin the streaming config mapping: streaming takes the shared
+    LoopBreakerConfig policy verbatim (no local max_steps override), so
+    its step budget is the graph/policy default (25), while the per-tool
+    guard stays at the config-default same-tool total (8)."""
+    cfg = LoopBreakerConfig.from_settings(None, env={})
+    assert cfg.max_steps == LoopBreakerConfig().max_steps == 25
     assert cfg.max_same_tool_total == 8
     b = LoopBreaker(cfg, rules=[], incident_sink=lambda v: None)
-    for _ in range(7):
+    for _ in range(24):
         assert b.observe_step().action == "continue"
     assert b.observe_step().action == "abort"

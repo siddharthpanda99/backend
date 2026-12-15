@@ -809,32 +809,39 @@ async def _stream_agent_generator_inner(
         _instructions_queue = None
 
     # Loop breaker (shared sensor, rules-driven policy via integration.core).
-    # Replaces the former hard-kill-8 logic: max_steps=8 preserves the
-    # LLM-turn guard (observe_step per llm_start) and max_same_tool_total=8
-    # (config default) preserves the per-tool guard. Trip semantics are
-    # >= (trips on the 8th observation where the legacy >8 tripped on the
-    # 9th) — one step tighter, deliberately. None -> legacy counters below.
+    # Step budget is the SHARED LoopBreakerConfig policy (max_steps default
+    # 25, env-overridable via from_settings) — the same single source the
+    # ReAct graph breaker uses — NOT a streaming-local override. The former
+    # local max_steps=8 (preserved from the pre-breaker hard-kill-8) burned
+    # tool-heavy turns before synthesis could run: every arg-error retry,
+    # productive tool step, and the synthesis turn itself counts as an LLM
+    # turn (observe_step per llm_start), so 8 was exhausted mid-investigation
+    # (FLOW20_CHAT_RELITMUS_ETL T1/T2). max_same_tool_total=8 (config
+    # default) still preserves the per-tool guard. Trip semantics are >=.
+    # Per-turn identity (session_id/agent_id below) is unchanged, and
+    # seeding isolation is untouched: LoopBreaker seeds registry defaults
+    # from LoopBreakerConfig() dataclass defaults, never from this
+    # instance's config, so this breaker cannot become global policy.
+    # None -> legacy counters below.
     _loop_breaker = None
     # Wave E1: legacy backstop limits single-sourced from LoopBreakerConfig.
-    # _STREAMING_MAX_STEPS preserves the former hard-kill turn budget as
-    # streaming's own policy (used both as the breaker max_steps override
-    # and the breaker-disabled backstop compare below). The same-tool
-    # backstop tracks config.max_same_tool_total; the literal 8 is used
-    # ONLY if LoopBreakerConfig itself cannot be imported.
-    _STREAMING_MAX_STEPS = 8
+    # _STREAMING_MAX_STEPS mirrors this breaker's effective max_steps so
+    # the breaker-disabled backstop compare below uses the same budget;
+    # the literal 25 is used ONLY if LoopBreakerConfig itself cannot be
+    # imported (the dataclass default). The same-tool backstop tracks the
+    # effective config's max_same_tool_total; the literal 8 is used ONLY
+    # if LoopBreakerConfig itself cannot be imported.
+    _STREAMING_MAX_STEPS = 25
     _legacy_same_tool_limit = 8
     try:
-        from dataclasses import replace as _dc_replace
-
         from common_lib.modules.integration.core.loop_breaker import (
             LoopBreaker,
             LoopBreakerConfig,
         )
 
-        _legacy_same_tool_limit = int(LoopBreakerConfig().max_same_tool_total)
-        _lb_cfg = _dc_replace(
-            LoopBreakerConfig.from_settings(None), max_steps=_STREAMING_MAX_STEPS
-        )
+        _lb_cfg = LoopBreakerConfig.from_settings(None)
+        _legacy_same_tool_limit = int(_lb_cfg.max_same_tool_total)
+        _STREAMING_MAX_STEPS = int(_lb_cfg.max_steps)
         _loop_breaker = LoopBreaker(
             _lb_cfg, session_id=session_id, agent_id=str(agent_id)
         )
@@ -1457,9 +1464,10 @@ async def _stream_agent_generator_inner(
                 llm_call_count += 1
                 llm_start_times[llm_call_count] = time.time()
                 logger.info("[Streaming] LLM call #%d started", llm_call_count)
-                # Loop breaker: step budget (max_steps=8) replaces the former
-                # hard kill at 8+ LLM turns. Nudge cannot inject into a
-                # running LangGraph stream, so only abort terminates here.
+                # Loop breaker: step budget is the shared LoopBreakerConfig
+                # policy (max_steps, default 25; see breaker construction
+                # above). Nudge cannot inject into a running LangGraph
+                # stream, so only abort terminates here.
                 _step_tripped = False
                 if _loop_breaker is not None:
                     _sv = _loop_breaker.observe_step()
@@ -1484,7 +1492,7 @@ async def _stream_agent_generator_inner(
                 ):
                     yield trace(
                         "error",
-                        "🛑 Loop detected: LLM called 8+ times without final answer",
+                        f"🛑 Loop detected: LLM called {_STREAMING_MAX_STEPS}+ times without final answer",
                         "Terminating to prevent infinite loop.",
                     )
                     yield _enc(
