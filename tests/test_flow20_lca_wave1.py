@@ -17,26 +17,22 @@ pilot evidence for Wave-1.
 
 Honest gaps pinned by these tests (verified by probes, 2026-12-15):
 
-1. **Loader truncation (GAP).** ``repository.product_system`` walks links
-   ``from → to`` starting at the reference process, but links are documented
-   (models/graph/auto_link) as supplier → consumer ("from supplies to").
-   With the documented supplier → consumer link, the upstream process is
-   never loaded as a scaling node: it appears only as an empty graph node
-   created from the link endpoint (scaling 0.0), the f_metal input is an
-   orphan, and the inventory total is 10.0 (p_elec only: CO2 8.0 + SO2 2.0)
-   instead of the golden in-memory 13.0. The warnings
-   (``orphan_reference`` / ``graph_disconnected`` /
-   ``process_without_exchanges``) disclose this rather than hiding it.
-   The reversed link is worse (cycle via flow-inferred supply edge), so the
-   documented direction is used here and the gap is reported, not papered
-   over. A production fix (walk edges backwards from the reference) is out
-   of Wave-1 scope.
+1. **Loader truncation (FIXED in Wave-2).** ``repository.product_system``
+   used to walk links ``from → to`` starting at the reference process, but
+   links are documented (models/graph/auto_link) as supplier → consumer
+   ("from supplies to"), so the upstream process was never loaded as a
+   scaling node (scaling 0.0, orphan f_metal input, total 10.0 instead of
+   the golden 13.0). Wave-2 walks edges backwards (to → from) from the
+   reference; the expectations below were updated 10.0 → 13.0 (CO2 8→10,
+   SO2 2→3, no orphan/disconnected warnings) — see the Wave-2 report's
+   changed-expectations list.
 
-2. **Monte Carlo does not sample (GAP).** ``LCAService.run_monte_carlo``'s
-   ``evaluate()`` re-runs the deterministic inventory every iteration and
-   never draws from the ``lca_uncertainty`` rows it loads, so every sample
-   is the identical deterministic total (stdev 0.0) for any seed. Same-seed
-   reproducibility therefore holds trivially. Pinned below.
+2. **Monte Carlo does not sample (FIXED in Wave-2 for declared rows).**
+   ``LCAService.run_monte_carlo`` now draws from applicable
+   ``lca_uncertainty`` rows per iteration. This pilot's demo system declares
+   none, so its samples remain the deterministic total — now 13.0, stdev
+   0.0, for any seed (absence of metadata, not absence of sampling). Real
+   sampling is pinned in ``test_flow20_lca_wave2.py``.
 
 3. **Unknown scenario override is silently ignored (GAP).** Creating a
    scenario with a bogus ``parameter_id`` is accepted on the tmp SQLite
@@ -150,8 +146,8 @@ def demo_system(lca_tmp_engine):
     inference refuses to choose between multiple claimants). The
     p_elec CO2 exchange carries ``amount_formula`` + ``parameter_refs`` so
     sensitivity analysis actually moves a number. The provider link uses
-    the documented supplier → consumer direction (see GAP-1 in the module
-    docstring for the resulting disclosed truncation).
+    the documented supplier → consumer direction (Wave-2: the loader walks
+    it upstream correctly, yielding the golden 13.0 total).
     """
     from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
         create_scenario,
@@ -383,9 +379,9 @@ class TestNodeModeL3:
 
 class TestNodeModeL4:
     def test_run_monte_carlo_fixed_seed_reproducible(self, demo_system):
-        """Same seed → identical samples/statistics (GAP-2: trivially, because
-        ``evaluate()`` never samples — every sample is the deterministic
-        total 10.0, stdev 0.0, for any seed)."""
+        """Same seed → identical samples/statistics. This system declares no
+        ``lca_uncertainty`` rows, so every sample is the deterministic total
+        (13.0 after the Wave-2 walk fix), stdev 0.0, for any seed."""
         from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
             run_monte_carlo,
         )
@@ -400,9 +396,10 @@ class TestNodeModeL4:
         assert first["n_iterations"] == 10
         assert len(first["samples"]) == 10
         total = first["statistics"]["total"]
-        # Loader-truncated deterministic total (GAP-1): p_elec only.
-        assert total["mean"] == pytest.approx(10.0)
-        assert total["stdev"] == 0.0  # GAP-2 pin: no sampling occurs
+        # Golden deterministic total (Wave-2 walk fix: both processes scale).
+        # Stdev 0.0 because this system declares no uncertainty rows.
+        assert total["mean"] == pytest.approx(13.0)
+        assert total["stdev"] == 0.0
 
     def test_run_monte_carlo_refuses_nonpositive_iterations(self, demo_system):
         """``n_iterations <= 0`` → typed refusal, never an empty sample set.
@@ -435,7 +432,7 @@ class TestNodeModeL4:
             demo_system["product_system_id"], n_points=5, seed=42
         )
         assert "error" not in result, result
-        assert result["baseline"] == pytest.approx(10.0)
+        assert result["baseline"] == pytest.approx(13.0)  # Wave-2 walk fix (was 10.0)
         assert set(result["variables"]) == {
             "transport_distance",
             "elec_co2_per_unit",
@@ -470,14 +467,17 @@ class TestNodeModeL4:
         calculation = calculated["calculation"]
         assert calculation["random_seed"] == 42
         inventory = calculated["inventory"]
-        # GAP-1 pin: truncated-system totals, disclosed by warnings.
+        # Wave-2 walk fix: golden totals, upstream scaled, no orphan warnings.
         assert inventory["elementary_flows"] == {
-            demo_system["co2_id"]: 8.0,
-            demo_system["so2_id"]: 2.0,
+            demo_system["co2_id"]: 10.0,
+            demo_system["so2_id"]: 3.0,
         }
-        assert inventory["total"] == pytest.approx(10.0)
+        assert inventory["total"] == pytest.approx(13.0)
+        assert inventory["process_scaling"][demo_system["p_metal_id"]] == pytest.approx(
+            2.0
+        )
         codes = {w["code"] for w in inventory["warnings"]}
-        assert {"orphan_reference", "graph_disconnected"} <= codes
+        assert not ({"orphan_reference", "graph_disconnected"} & codes)
 
         first = reproduce_calculation(calculation["id"])
         second = reproduce_calculation(calculation["id"])
@@ -587,7 +587,9 @@ class TestFlowMode:
         mc_out = next(o for o in outputs if "statistics" in o)
         assert "error" not in mc_out, mc_out
         assert mc_out["n_iterations"] == 100
-        assert mc_out["statistics"]["total"]["mean"] == pytest.approx(10.0)
+        assert mc_out["statistics"]["total"]["mean"] == pytest.approx(
+            13.0
+        )  # Wave-2 walk fix
 
         sens_out = next(o for o in outputs if "tornado" in o)
         assert "error" not in sens_out, sens_out
