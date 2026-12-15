@@ -15,14 +15,26 @@ graduated; kill switch ``NEXUS_FF_CLI_HTTP_INVOKE=0`` on the server)
 inside ``run_cli_invoke(via_http=True)``; approval-gated nodes also
 require ``approved=true``. Mounted via ``ROUTER_DEFINITIONS`` in
 ``app/core/routers.py`` with prefix ``/cli`` (ADR-0008) and global auth.
+
+Trace propagation (F1): a W3C ``traceparent`` request header (injected by
+the cli bridge client inside its ``cli.bridge.invoke`` span) is extracted
+and continued as a server span, so one ``trace_id`` joins the CLI turn,
+the bridge call, and this handler. A malformed header is logged and the
+handler starts a fresh trace rather than failing the invocation (the
+caller-visible break is explicit in the log). The active trace id is
+echoed as the ``X-Trace-Id`` response header and carried on the
+``cli.http.invoke.completed`` log record. Tracing failures degrade to
+span-less handling — they never break the invoke.
 """
 
 from __future__ import annotations
 
 import logging
+from contextlib import nullcontext
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from common_lib.modules.cli.service.dispatcher import run_cli_invoke
@@ -30,6 +42,53 @@ from common_lib.modules.cli.service.dispatcher import run_cli_invoke
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["CLI"])
+
+
+def _server_span(request: Request | None, node_label: str) -> Any:
+    """Continue the caller's trace as a server span, or a nullcontext.
+
+    Best-effort by contract: tracing unavailable / malformed header →
+    span-less handling (fresh handling, logged), never an invoke failure.
+    Attributes are keys/labels only (rule 14 §4.1) — never arg values.
+    """
+    try:
+        from common_lib.modules.integration.core.tracing import (
+            InvalidTraceparentError,
+            extract_traceparent,
+            start_server_span,
+        )
+    except Exception as exc:  # noqa: BLE001 — telemetry must never break invoke
+        logger.debug("cli.http.invoke.tracing_unavailable: %s", exc)
+        return nullcontext()
+    carrier = (
+        {str(k).lower(): str(v) for k, v in request.headers.items()} if request else {}
+    )
+    try:
+        context = extract_traceparent(carrier)
+    except InvalidTraceparentError:
+        logger.warning(
+            "cli.http.invoke.bad_traceparent",
+            extra={"header_keys": sorted(carrier)},
+        )
+        context = None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("cli.http.invoke.trace_extract_skipped: %s", exc)
+        context = None
+    return start_server_span(
+        "POST /api/v1/cli/invoke",
+        context=context,
+        attributes={"tool.name": (node_label or "")[:120]},
+    )
+
+
+def _current_trace_id() -> str | None:
+    """Active trace id for the response header/log record, or ``None``."""
+    try:
+        from common_lib.modules.integration.core.tracing import get_current_trace_id
+
+        return get_current_trace_id()
+    except Exception:  # noqa: BLE001
+        return None
 
 
 class CliInvokeRequest(BaseModel):
@@ -49,7 +108,7 @@ class CliInvokeRequest(BaseModel):
 
 
 @router.post("/invoke")
-def invoke_cli(payload: CliInvokeRequest) -> dict[str, Any]:
+def invoke_cli(payload: CliInvokeRequest, request: Request) -> Any:
     """Execute one CLI invocation via the common_lib dispatcher."""
     _invoke_payload: dict[str, Any] = {
         "node": payload.node,
@@ -60,16 +119,22 @@ def invoke_cli(payload: CliInvokeRequest) -> dict[str, Any]:
     }
     if payload.choice_id is not None:
         _invoke_payload["choice_id"] = payload.choice_id
-    result = run_cli_invoke(_invoke_payload, via_http=True)
+    # F1: continue the caller's trace (bridge-injected traceparent) so the
+    # same trace_id spans CLI → bridge → dispatcher.
+    with _server_span(request, payload.node or payload.method):
+        result = run_cli_invoke(_invoke_payload, via_http=True)
+        trace_id = _current_trace_id()
     logger.info(
         "cli.http.invoke.completed",
         extra={
             "status": "success" if result.get("ok") else "failure",
             "exit_code": result.get("exit_code", 1),
+            "trace_id": trace_id,
         },
     )
     if result.get("ok"):
-        return result
+        headers = {"X-Trace-Id": trace_id} if trace_id else {}
+        return JSONResponse(content=result, headers=headers)
     exit_code = int(result.get("exit_code") or 1)
     detail = str(result.get("error") or "cli invocation failed")
     if exit_code == 3:
