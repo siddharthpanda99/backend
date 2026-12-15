@@ -522,6 +522,12 @@ def _agent_factory_events_router():
     return router
 
 
+def _agent_factory_observability_router():
+    from app.modules.agent_factory.observability.routes import router
+
+    return router
+
+
 def _agent_factory_commands_router():
     from app.modules.agent_factory.commands.routes import router
 
@@ -3086,6 +3092,15 @@ def register_routers(
             "auth": True,
             "module": "agent_factory",
             "feature_flag": "agent_factory.events",
+        },
+        # ── Agent Factory — Observability ──────────────────────────
+        {
+            "router": _agent_factory_observability_router,
+            "prefix": "/agent-factory/observability",
+            "tags": ["Agent Factory — Observability"],
+            "auth": True,
+            "module": "agent_factory",
+            "feature_flag": "agent_factory.observability",
         },
         # ── Agent Factory — Resources ──────────────────────────────
         {

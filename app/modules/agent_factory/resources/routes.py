@@ -28,9 +28,17 @@ from common_lib.modules.agent_factory.feature_flags import (
 )
 from common_lib.modules.agent_factory.resources.broker import ModelBroker
 from common_lib.modules.agent_factory.resources.models import (
+    AllocationPolicy,
+    BudgetCreate,
+    BudgetLevel,
+    BudgetPeriod,
+    BudgetUpdate,
     ModelProfileCreate,
     ModelRoutingPolicyCreate,
+    ResourceLimitCreate,
+    ResourceType,
 )
+from common_lib.modules.agent_factory.resources.service import ResourceAccountingService
 
 router = APIRouter()
 
@@ -43,6 +51,11 @@ def _check_enabled(tenant_id: str = "default") -> None:
 def get_model_broker() -> ModelBroker:
     """Resolve the broker per request so callers/tests can override the engine."""
     return ModelBroker(engine=get_agent_factory_engine())
+
+
+def get_resource_service() -> ResourceAccountingService:
+    """Resolve the accounting service per request (overridable in tests)."""
+    return ResourceAccountingService(engine=get_agent_factory_engine())
 
 
 def _ensure_tenant(requested: str, authenticated: str) -> str:
@@ -119,23 +132,51 @@ class ResourceAllocationRequest(BaseModel):
 
 
 @router.post("/budgets", response_model=dict)
-async def create_budget(req: BudgetCreateRequest) -> dict[str, Any]:
+async def create_budget(
+    req: BudgetCreateRequest,
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
+) -> dict[str, Any]:
     """Create a budget."""
     try:
+        _ensure_tenant(req.tenant_id, authenticated_tenant)
         _check_enabled(req.tenant_id)
-        return {"budget_id": "bud_new", "status": "created"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        budget = service.create_budget(
+            BudgetCreate(
+                name=req.name,
+                level=BudgetLevel(req.level),
+                scope_id=req.scope_id,
+                limit_usd=req.limit_usd,
+                limit_tokens=req.limit_tokens,
+                limit_runtime_seconds=req.limit_runtime_seconds,
+                limit_concurrent_agents=req.limit_concurrent_agents,
+                limit_concurrent_sessions=req.limit_concurrent_sessions,
+                period=BudgetPeriod(req.period),
+                alert_threshold=req.alert_threshold,
+            ),
+            req.tenant_id,
+        )
+        return budget.model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/budgets/{budget_id}", response_model=dict)
-async def get_budget(budget_id: UUID, tenant_id: str = "default") -> dict[str, Any]:
+async def get_budget(
+    budget_id: UUID,
+    tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
+) -> dict[str, Any]:
     """Get a budget."""
     try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
         _check_enabled(tenant_id)
-        return {"budget_id": str(budget_id), "status": "not_implemented"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        return service.get_budget(budget_id, tenant_id).model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
 
 
 @router.get("/budgets", response_model=dict)
@@ -146,35 +187,82 @@ async def list_budgets(
     limit: int = 50,
     offset: int = 0,
     tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
 ) -> dict[str, Any]:
     """List budgets."""
     try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
         _check_enabled(tenant_id)
-        return {"budgets": [], "count": 0}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        budgets = service.list_budgets(
+            tenant_id=tenant_id,
+            level=level,
+            scope_id=scope_id,
+            is_active=is_active,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "items": [b.model_dump(mode="json") for b in budgets],
+            "count": len(budgets),
+        }
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
 
 
 @router.patch("/budgets/{budget_id}", response_model=dict)
 async def update_budget(
-    budget_id: UUID, req: BudgetUpdateRequest, tenant_id: str = "default"
+    budget_id: UUID,
+    req: BudgetUpdateRequest,
+    tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
 ) -> dict[str, Any]:
     """Update a budget."""
     try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
         _check_enabled(tenant_id)
-        return {"budget_id": str(budget_id), "status": "updated"}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        updated = service.update_budget(
+            budget_id,
+            BudgetUpdate(**req.model_dump(exclude_unset=True)),
+            tenant_id,
+        )
+        return updated.model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
 
 
 @router.delete("/budgets/{budget_id}", response_model=dict)
-async def delete_budget(budget_id: UUID, tenant_id: str = "default") -> dict[str, Any]:
+async def delete_budget(
+    budget_id: UUID,
+    tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
+) -> dict[str, Any]:
     """Delete a budget."""
     try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
         _check_enabled(tenant_id)
+        service.delete_budget(budget_id, tenant_id)
         return {"success": True}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.get("/budgets/{budget_id}/utilization", response_model=dict)
+async def get_budget_utilization(
+    budget_id: UUID,
+    tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
+) -> dict[str, Any]:
+    """Get budget utilization percentages."""
+    try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
+        _check_enabled(tenant_id)
+        return service.get_budget_utilization(budget_id, tenant_id)
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
 
 
 @router.get("/usage", response_model=dict)
@@ -185,38 +273,97 @@ async def get_resource_usage(
     period_start: str | None = None,
     period_end: str | None = None,
     tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
 ) -> dict[str, Any]:
     """Get resource usage analytics."""
     try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
         _check_enabled(tenant_id)
-        return {
-            "gpu_hours": 0.0,
-            "vram_gb_hours": 0.0,
-            "ram_gb_hours": 0.0,
-            "cpu_core_hours": 0.0,
-            "tokens": 0,
-            "cost_usd": 0.0,
-            "by_mission": {},
-            "by_agent": {},
-            "by_model": {},
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        usage = service.get_usage(
+            mission_id=UUID(mission_id) if mission_id else None,
+            convoy_id=UUID(convoy_id) if convoy_id else None,
+            agent_id=UUID(agent_id) if agent_id else None,
+            period_start=period_start,
+            period_end=period_end,
+            tenant_id=tenant_id,
+        )
+        return usage.model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/limits", response_model=dict)
-async def get_resource_limits(tenant_id: str = "default") -> dict[str, Any]:
+async def get_resource_limits(
+    tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
+) -> dict[str, Any]:
     """Get current resource limits and availability."""
     try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
         _check_enabled(tenant_id)
+        return {"limits": service.get_resource_limits(tenant_id)}
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
+
+
+@router.post("/resource-limits", response_model=dict)
+async def create_resource_limit(
+    req: ResourceLimitCreateRequest,
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
+) -> dict[str, Any]:
+    """Create a resource limit."""
+    try:
+        _ensure_tenant(req.tenant_id, authenticated_tenant)
+        _check_enabled(req.tenant_id)
+        limit = service.create_resource_limit(
+            ResourceLimitCreate(
+                name=req.name,
+                resource_type=ResourceType(req.resource_type),
+                total_available=req.total_available,
+                unit=req.unit,
+                allocation_policy=AllocationPolicy(req.allocation_policy),
+            ),
+            req.tenant_id,
+        )
+        return limit.model_dump(mode="json")
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/resource-limits", response_model=dict)
+async def list_resource_limits(
+    resource_type: str | None = None,
+    is_active: bool | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    tenant_id: str = "default",
+    authenticated_tenant: str = Depends(require_tenant),
+    service: ResourceAccountingService = Depends(get_resource_service),
+) -> dict[str, Any]:
+    """List resource limits."""
+    try:
+        _ensure_tenant(tenant_id, authenticated_tenant)
+        _check_enabled(tenant_id)
+        limits = service.list_resource_limits(
+            tenant_id=tenant_id,
+            resource_type=resource_type,
+            is_active=is_active,
+            limit=limit,
+            offset=offset,
+        )
         return {
-            "gpu": {"total": 0, "available": 0, "allocated": 0},
-            "vram_gb": {"total": 0, "available": 0, "allocated": 0},
-            "ram_gb": {"total": 0, "available": 0, "allocated": 0},
-            "cpu_cores": {"total": 0, "available": 0, "allocated": 0},
+            "items": [l.model_dump(mode="json") for l in limits],
+            "count": len(limits),
         }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except AgentFactoryError as exc:
+        raise _handle_error(exc) from exc
 
 
 # ---------------------------------------------------------------------------
