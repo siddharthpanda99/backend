@@ -266,6 +266,100 @@ def test_unknown_session_starts_empty(_patched):
     assert initial["structured_state"] == {}
 
 
+class _StubTraceRecorder:
+    """Minimal trace recorder for direct ``_hydrate_session_state`` calls.
+
+    ``history_turns`` are ``(user_message, final_answer)`` pairs,
+    oldest-first; payloads are served newest-first, as production.
+    """
+
+    def __init__(self, history_turns):
+        self._rows = [
+            {
+                "payload_json": json.dumps(
+                    {"user_message": user, "final_answer": final}
+                ),
+                "payload_name": "conversation_history_turn",
+                "created_at": "2026-12-16T00:00:00Z",
+            }
+            for user, final in reversed(history_turns)
+        ]
+
+    def get_payloads_for_session(self, session_id, limit=200, payload_types=None):
+        if payload_types == ["conversation_history"]:
+            return list(self._rows)
+        return []
+
+    def get_session_trace(self, session_id, limit=200, event_types=None):
+        return []
+
+
+def test_stale_checkpoint_prefix_yields_to_fresher_trace_history():
+    """Relitmus-4 secondary: the checkpointed history lags the durable
+    trace by the just-finished turn (the graph never appends it). When
+    the checkpoint is a strict prefix of the trace rebuild, the
+    fresher/longer trace history must win."""
+    recorder = _StubTraceRecorder(
+        [
+            ("Remember the fraud seed rule.", "Stored."),
+            ("What did I say?", "Malformed banking rows."),
+        ]
+    )
+    checkpoint = "user: Remember the fraud seed rule.\nassistant: Stored."
+    history, _structured = streaming_mod._hydrate_session_state(
+        "sess-stale",
+        recorder,
+        {"conversation_history": checkpoint, "structured_state": {}},
+        None,
+        None,
+    )
+    assert history.startswith(checkpoint)
+    assert "Malformed banking rows." in history
+    assert len(history) > len(checkpoint)
+
+
+def test_equal_checkpoint_history_kept_verbatim():
+    recorder = _StubTraceRecorder([("Remember the fraud seed rule.", "Stored.")])
+    checkpoint = "user: Remember the fraud seed rule.\nassistant: Stored."
+    history, _structured = streaming_mod._hydrate_session_state(
+        "sess-equal",
+        recorder,
+        {"conversation_history": checkpoint, "structured_state": {}},
+        None,
+        None,
+    )
+    assert history == checkpoint
+
+
+def test_nonprefix_checkpoint_history_kept_and_caller_wins():
+    recorder = _StubTraceRecorder([("Remember the fraud seed rule.", "Stored.")])
+    # Checkpoint-only content (not in the trace store) is not shadowed.
+    history, _structured = streaming_mod._hydrate_session_state(
+        "sess-nonprefix",
+        recorder,
+        {
+            "conversation_history": "checkpoint-only turn",
+            "structured_state": {},
+        },
+        None,
+        None,
+    )
+    assert history == "checkpoint-only turn"
+    # Caller-supplied history still wins verbatim over everything.
+    history, _structured = streaming_mod._hydrate_session_state(
+        "sess-caller",
+        recorder,
+        {
+            "conversation_history": "user: Remember the fraud seed rule.\n"
+            "assistant: Stored.",
+            "structured_state": {},
+        },
+        "explicit caller transcript",
+        None,
+    )
+    assert history == "explicit caller transcript"
+
+
 def test_parse_remember_info_input_shapes():
     parse = streaming_mod._parse_remember_info_input
     assert parse({"key": "a", "value": 1}) == ("a", 1)

@@ -683,7 +683,22 @@ def _hydrate_session_state(
     if caller_history is not None:
         history = caller_history
     elif isinstance(checkpoint_history, str) and checkpoint_history.strip():
+        # Checkpoint wins — unless it is a strict prefix of the
+        # trace-store rebuild, i.e. stale by one or more turns (the
+        # graph never appends the just-finished turn to the
+        # checkpointed field, so it lags the durable trace). Equal
+        # keeps the checkpoint verbatim; a non-prefix checkpoint
+        # (checkpoint-only turns) also keeps it.
         history = checkpoint_history
+        _trace_history = _conversation_history_from_trace_store(
+            trace_recorder, session_id
+        )
+        if (
+            _trace_history
+            and len(_trace_history) > len(checkpoint_history)
+            and _trace_history.startswith(checkpoint_history)
+        ):
+            history = _trace_history
     else:
         history = _conversation_history_from_trace_store(trace_recorder, session_id)
 
