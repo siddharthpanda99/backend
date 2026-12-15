@@ -34,22 +34,21 @@ Honest gaps pinned by these tests (verified by probes, 2026-12-15):
    0.0, for any seed (absence of metadata, not absence of sampling). Real
    sampling is pinned in ``test_flow20_lca_wave2.py``.
 
-3. **Unknown scenario override is silently ignored (GAP).** Creating a
-   scenario with a bogus ``parameter_id`` is accepted on the tmp SQLite
-   engine (FK not enforced there) and ``resolve_parameters`` silently drops
-   it, returning base values — there is no refusal. The intended refusal
-   ("no silent defaults") does not happen today; pinned below so the fix
-   flips this test loudly.
+3. **Unknown scenario override is refused (FIXED in Wave-3).** Creating a
+   scenario with a bogus ``parameter_id`` now raises ``LCAInvalidRequest``
+   at create time (before anything is persisted), resolving a scenario
+   carrying a bogus override row raises the same, and updating a parameter
+   by an unknown ``id`` is refused too — the node envelope is
+   ``lca_invalid_request`` throughout. The Wave-3 tests pin all three
+   points; the pin below was flipped accordingly.
 
-4. **Pack stage payload gaps.** The ``lca`` stage pack declares only
-   ``db_id`` for the scenario and uncertainty stages. ``_stage_inputs``
-   falls back to supplying the accumulated run-inputs mapping as
-   ``payload``, but that mapping has no top-level ``name`` key, so the
-   scenario stage's ``lca.set_parameter`` refuses with
-   ``lca_invalid_request``; and ``product_system_id`` is never forwarded
-   top-level, so the uncertainty stage fails on an unknown entity. The
-   direct subflows (below) work when given real inputs — the gap is in the
-   pack wiring, and is asserted as observed.
+4. **Pack stage payload gaps (FIXED in Wave-3).** The ``lca`` stage pack
+   now declares ``payload`` + ``scenario_id`` for the scenario stage and
+   ``product_system_id`` for the uncertainty stage, so a pack run forwards
+   the run inputs top-level into the subflows (the runtime's ``payload``
+   fallback only fires when no explicit payload is declared). All three
+   subflow stages complete with real outputs; the pack walk below asserts
+   that, and Wave-3 re-verifies it on the production demo seed.
 
 5. ``_flag_name`` bool bug (FIXED in this wave, minimal). ``nodes/_common.py``
    mapped capabilities to ``FLAGS[key]`` — a bool — instead of the dotted
@@ -341,35 +340,33 @@ class TestNodeModeL3:
             "elec_co2_per_unit": 4.0,  # untouched input keeps its value
         }, resolved
 
-    def test_unknown_parameter_override_currently_silently_ignored(self, demo_system):
-        """GAP-3 pin: the intended refusal does not happen on the tmp engine.
+    def test_unknown_parameter_override_refused(self, demo_system):
+        """GAP-3 flipped (Wave-3): a bogus ``parameter_id`` is refused.
 
-        A scenario override naming a nonexistent parameter is accepted and
-        resolve silently returns the base values — the bogus 999.0 appears
-        nowhere. When the refusal is implemented, this test must flip to
-        asserting the structured refusal instead.
+        At the node surface the refusal is the ``lca_invalid_request``
+        envelope naming the unknown id; at the service surface it raises
+        ``LCAInvalidRequest``. Nothing is persisted, so there is no
+        scenario id to resolve afterwards.
         """
         from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
             create_scenario,
-            resolve_parameters,
         )
 
-        bogus = create_scenario(
-            {
-                "name": "wave1 bogus override",
-                "overrides": [{"parameter_id": "no-such-parameter-id", "value": 999.0}],
-            }
+        payload = {
+            "name": "wave1 bogus override",
+            "overrides": [{"parameter_id": "no-such-parameter-id", "value": 999.0}],
+        }
+        bogus = create_scenario(payload)
+        assert bogus.get("error") == "lca_invalid_request", bogus
+        assert bogus.get("status_hint") == 400, bogus
+        assert bogus["details"]["parameter_id"] == "no-such-parameter-id", bogus
+        assert bogus["details"]["unknown_parameter_ids"] == ["no-such-parameter-id"], (
+            bogus
         )
-        # Accepted without any error envelope (SQLite FK unenforced here).
-        assert bogus.get("id"), bogus
-        assert "error" not in bogus, bogus
+        assert "id" not in bogus, bogus
 
-        resolved = resolve_parameters(scenario_id=bogus["id"])
-        assert resolved.get("values") == {
-            "transport_distance": 100.0,
-            "elec_co2_per_unit": 4.0,
-        }, resolved
-        assert 999.0 not in resolved["values"].values()
+        with pytest.raises(LCAInvalidRequest):
+            LCAService().create_scenario(payload)
 
 
 # ──────────────────────────────────────────────────────────────────
@@ -595,16 +592,16 @@ class TestFlowMode:
         assert "error" not in sens_out, sens_out
         assert sens_out["tornado"][0]["variable"] == "elec_co2_per_unit"
 
-    def test_pack_lca_stage_payload_gaps(
+    def test_pack_lca_stages_complete(
         self, demo_system, monkeypatch: pytest.MonkeyPatch
     ):
-        """Pack walk (GAP-4): stage 1 completes for real; the scenario stage
-        errors ``lca_invalid_request`` because the fallback ``payload`` is
-        the accumulated mapping (no ``name``); the uncertainty stage errors
-        on an unknown entity because ``product_system_id`` is never
-        forwarded (the pack declares only ``db_id``). Running the same
-        subflows directly with real inputs works (tests above) — the gap is
-        pack wiring. ``_chat``/storage are stubbed; ``_run_subflow`` is real.
+        """Pack walk (GAP-4 flipped in Wave-3): the pack now declares
+        ``payload``/``scenario_id`` for the scenario stage and
+        ``product_system_id`` for the uncertainty stage, so all three
+        subflow stages complete with real outputs — the pack parameter is
+        created, the scenario override applies, and Monte Carlo runs over
+        the forwarded product system. ``_chat``/storage are stubbed;
+        ``_run_subflow`` is real.
         """
         from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
             resolve_parameters,
@@ -673,22 +670,42 @@ class TestFlowMode:
         assert stage1["result"]["status"] == "completed"
         assert stage1["result"]["error"] is None
 
-        # Approve model_check → scenario stage runs (and errors, GAP-4).
+        # Approve model_check → scenario stage runs for real (Wave-3 pack
+        # fix): the declared payload reaches ``lca.set_parameter`` top-level
+        # and the forwarded ``scenario_id`` applies its override.
         run = service.decide(run_id, "model_check", "approved", "Reviewer", "")
         assert run["run"]["current_stage"] == "scenario"
         scenario_stage = next(s for s in run["stages"] if s["id"] == "scenario")
-        assert scenario_stage["result"]["status"] == "error"
-        assert scenario_stage["result"]["error"] == "lca_invalid_request"
-        # The pack payload parameter was never created (fallback mapping
-        # carries no top-level "name" for set_parameter).
-        assert "pack_payload_param" not in resolve_parameters()["values"]
+        assert scenario_stage["result"]["status"] == "completed", scenario_stage[
+            "result"
+        ]
+        assert scenario_stage["result"]["error"] is None
+        values = resolve_parameters()["values"]
+        assert values["pack_payload_param"] == 3.0
+        resolved_under_scenario = scenario_stage["result"]["outputs"].get(
+            "values"
+        ) or scenario_stage["result"]["outputs"].get("resolved_parameters")
+        assert resolved_under_scenario["pack_payload_param"] == 3.0
+        assert resolved_under_scenario["transport_distance"] == 250.0
 
-        # Approve scenario → uncertainty stage runs (and errors, GAP-4).
+        # Approve scenario → uncertainty stage runs for real: the pack now
+        # forwards ``product_system_id`` top-level, so Monte Carlo +
+        # sensitivity execute over the demo system (deterministic total
+        # 13.0 here — this in-test system declares no uncertainty rows).
         run = service.decide(run_id, "scenario", "approved", "Reviewer", "")
         assert run["run"]["current_stage"] == "uncertainty"
         uncertainty_stage = next(s for s in run["stages"] if s["id"] == "uncertainty")
-        assert uncertainty_stage["result"]["status"] == "error"
-        assert "unknown" in uncertainty_stage["result"]["error"]
+        assert uncertainty_stage["result"]["status"] == "completed", uncertainty_stage[
+            "result"
+        ]
+        assert uncertainty_stage["result"]["error"] is None
+        mc_statistics = uncertainty_stage["result"]["outputs"]["statistics"]
+        assert mc_statistics["total"]["mean"] == pytest.approx(13.0)
+
+        # Approve uncertainty → the (subflow-less) review stage completes
+        # the run.
+        run = service.decide(run_id, "uncertainty", "approved", "Reviewer", "")
+        assert run["run"]["status"] == "completed", run["run"]
 
 
 # ──────────────────────────────────────────────────────────────────
