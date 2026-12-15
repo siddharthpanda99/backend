@@ -46,9 +46,17 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # queue-cancel / queue-rush / consume-production / staffing-demand /
     # input-starvation over the TF-CRAFT-01b stateless facade; crafting is
     # NOT stateful — queue dicts are threaded by the caller per request).
-    # Count measured live from the imported router 2026-12-14.
-    assert len(post_routes) == 163
-    assert len(router.routes) == 163
+    # + 17 L2-ROUTES-01 rows (9 stealth-3 over L2-EXPOSE-01: disguise-check /
+    # disguised-stimuli / interrogate / notoriety-report-witness /
+    # notoriety-tick / notoriety-tier / knock-out / drag-body / hide-body;
+    # 8 nemesis over L2-EXPOSE-02: resolve-interrogation / order-outcome /
+    # vendetta-ambush-schedule / record-tactic-interaction /
+    # suggest-trait-mutations / adaptation-summary / resolve-fortress-assault /
+    # select-bark; neither segment is stateful — ledger/counter/nemesis
+    # dicts are threaded by the caller per request).
+    # Count measured live from the imported router 2026-12-15.
+    assert len(post_routes) == 180
+    assert len(router.routes) == 180
 
 
 def test_rpg_compute_stats_200_shape(client):

@@ -23,6 +23,16 @@ row is the compaction anchor write. TF-CRAFT-01c adds the
 ``input-starvation``, 156 -> 163 routes) exposing the TF-CRAFT-01b
 stateless facade methods over ``expansions2`` plain job-list dicts
 (queue dicts in/out per request; no registry state held server-side).
+L2-ROUTES-01 adds the stealth-3 rows (``disguise-check`` /
+``disguised-stimuli`` / ``interrogate`` / ``notoriety-report-witness`` /
+``notoriety-tick`` / ``notoriety-tier`` / ``knock-out`` / ``drag-body`` /
+``hide-body``, 163 -> 172 routes) and the nemesis rows
+(``resolve-interrogation`` / ``order-outcome`` /
+``vendetta-ambush-schedule`` / ``record-tactic-interaction`` /
+``suggest-trait-mutations`` / ``adaptation-summary`` /
+``resolve-fortress-assault`` / ``select-bark``, 172 -> 180 routes)
+exposing the L2-EXPOSE-01 stealth-3 and L2-EXPOSE-02 nemesis service
+surfaces.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -58,7 +68,16 @@ instance state (verified as-read in ``crafting/service_api.py`` —
 every queue method deep-copies the caller's queue list, runs a pure
 ``expansions2`` function, and returns a fresh plain list; the queue
 is threaded between HTTP calls by the caller, never held here), so
-``crafting`` is deliberately *not* in ``_STATEFUL_SEGMENTS``. The
+``crafting`` is deliberately *not* in ``_STATEFUL_SEGMENTS``.
+``stealth`` and ``nemesis`` likewise stay per-request after
+L2-ROUTES-01 (verified as-read in both ``service_api.py`` files:
+neither class defines ``__init__`` and no method assigns instance
+state — the only ``self`` use is the static ``_run`` logging helper;
+the notoriety ledger is reconstructed from the caller's plain dict
+and returned fresh from every op (L2-EXPOSE-01), PIS tactic counters
+are plain dicts threaded by the caller, and ``NemesisDef`` dicts are
+deep-copied/rebuilt per call), so neither segment is in
+``_STATEFUL_SEGMENTS``. The
 data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -292,11 +311,19 @@ from common_lib.modules.game_engine.mechanics.multiplayer.service_api import (
     ValidateEnvelopeRequest,
 )
 from common_lib.modules.game_engine.mechanics.nemesis.service_api import (
+    AdaptationSummaryRequest,
     ApplyMemoryEventRequest,
     BrandDominanceRequest,
     GenerateNemesisRequest,
     NemesisMechanicsService,
+    OrderOutcomeRequest,
+    RecordTacticInteractionRequest,
+    ResolveFortressAssaultRequest,
+    ResolveInterrogationRequest,
+    SelectBarkRequest,
+    SuggestTraitMutationsRequest,
     TickOffscreenRequest,
+    VendettaAmbushScheduleRequest,
 )
 from common_lib.modules.game_engine.mechanics.physics.clothwear.service_api import (
     ClothwearMechanicsService,
@@ -352,6 +379,15 @@ from common_lib.modules.game_engine.mechanics.social.service_api import (
     SocialMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.stealth.service_api import (
+    DisguiseCheckRequest,
+    DisguisedStimuliRequest,
+    DragBodyRequest,
+    HideBodyRequest,
+    InterrogateRequest,
+    KnockOutRequest,
+    NotorietyReportWitnessRequest,
+    NotorietyTickRequest,
+    NotorietyTierRequest,
     SamplePerceptionRequest,
     StealthMechanicsService,
     TickAwarenessRequest,
@@ -468,6 +504,22 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     # stealth
     ("stealth", "sample_perception", StealthMechanicsService, SamplePerceptionRequest),
     ("stealth", "tick_awareness", StealthMechanicsService, TickAwarenessRequest),
+    # stealth-3 (L2-ROUTES-01 / L2-EXPOSE-01; stateless — notoriety ledger
+    # dict threaded by the caller, stealth NOT in _STATEFUL_SEGMENTS)
+    ("stealth", "disguise_check", StealthMechanicsService, DisguiseCheckRequest),
+    ("stealth", "disguised_stimuli", StealthMechanicsService, DisguisedStimuliRequest),
+    ("stealth", "interrogate", StealthMechanicsService, InterrogateRequest),
+    (
+        "stealth",
+        "notoriety_report_witness",
+        StealthMechanicsService,
+        NotorietyReportWitnessRequest,
+    ),
+    ("stealth", "notoriety_tick", StealthMechanicsService, NotorietyTickRequest),
+    ("stealth", "notoriety_tier", StealthMechanicsService, NotorietyTierRequest),
+    ("stealth", "knock_out", StealthMechanicsService, KnockOutRequest),
+    ("stealth", "drag_body", StealthMechanicsService, DragBodyRequest),
+    ("stealth", "hide_body", StealthMechanicsService, HideBodyRequest),
     # ai_agents
     ("ai_agents", "choose_target", AiAgentsMechanicsService, ChooseTargetRequest),
     ("ai_agents", "companion_decide", AiAgentsMechanicsService, CompanionDecideRequest),
@@ -539,6 +591,47 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("nemesis", "apply_memory_event", NemesisMechanicsService, ApplyMemoryEventRequest),
     ("nemesis", "brand_dominance", NemesisMechanicsService, BrandDominanceRequest),
     ("nemesis", "tick_offscreen", NemesisMechanicsService, TickOffscreenRequest),
+    # nemesis expansions (L2-ROUTES-01 / L2-EXPOSE-02; stateless — nemesis
+    # / army / PIS-counter dicts threaded by the caller, nemesis NOT in
+    # _STATEFUL_SEGMENTS)
+    (
+        "nemesis",
+        "resolve_interrogation",
+        NemesisMechanicsService,
+        ResolveInterrogationRequest,
+    ),
+    ("nemesis", "order_outcome", NemesisMechanicsService, OrderOutcomeRequest),
+    (
+        "nemesis",
+        "vendetta_ambush_schedule",
+        NemesisMechanicsService,
+        VendettaAmbushScheduleRequest,
+    ),
+    (
+        "nemesis",
+        "record_tactic_interaction",
+        NemesisMechanicsService,
+        RecordTacticInteractionRequest,
+    ),
+    (
+        "nemesis",
+        "suggest_trait_mutations",
+        NemesisMechanicsService,
+        SuggestTraitMutationsRequest,
+    ),
+    (
+        "nemesis",
+        "adaptation_summary",
+        NemesisMechanicsService,
+        AdaptationSummaryRequest,
+    ),
+    (
+        "nemesis",
+        "resolve_fortress_assault",
+        NemesisMechanicsService,
+        ResolveFortressAssaultRequest,
+    ),
+    ("nemesis", "select_bark", NemesisMechanicsService, SelectBarkRequest),
     # quests
     ("quests", "pick_encounter", QuestsMechanicsService, PickEncounterRequest),
     ("quests", "generate_quest", QuestsMechanicsService, GenerateQuestRequest),
@@ -795,7 +888,10 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # registries, the SessionManager, the {vehicle_id: (FixedStepVehicle,
 # DamageModel)} registry, or — for economy — the LedgerStore-per-root
 # cache + append lock behind the ledger-persistence rows, so the
-# instance must outlive a single HTTP request. See module docstring.
+# instance must outlive a single HTTP request. ``stealth`` / ``nemesis``
+# (L2-ROUTES-01) are deliberately absent — both facades are stateless
+# (no ``__init__``, no instance mutation; ledger/counter/nemesis dicts
+# are threaded by the caller). See module docstring.
 _STATEFUL_SEGMENTS = frozenset({"collaboration", "economy", "minigames", "vehicles"})
 _SERVICE_SINGLETONS: dict[type, Any] = {}
 
