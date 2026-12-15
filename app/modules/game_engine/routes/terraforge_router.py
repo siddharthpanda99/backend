@@ -22,6 +22,7 @@ and ``GET /catalogues`` (static tables assembled from the pure
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import time
@@ -234,6 +235,9 @@ from common_lib.modules.game_engine.terraforge.two_d.catalogues import (
     template_catalog,
 )
 from common_lib.modules.game_engine.terraforge.two_d.biomes import biome_dict
+from common_lib.modules.game_engine.terraforge.two_d.globe_texture import (
+    GLOBE_TEXTURE_WIDTH_MAX,
+)
 from common_lib.paths import GENERATED_CONTENT
 
 logger = logging.getLogger(__name__)
@@ -1367,6 +1371,70 @@ def export_heightmap_exr(
             content=data,
             media_type="application/octet-stream",
             headers=_attachment(f"terraforge-seed{seed}-heightmap.exr"),
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# TF-3D-08 globe texture export (thin; fresh world per request)
+# ----------------------------------------------------------------------
+#
+# Equirectangular planet texture (No Man's Sky-style full-globe view
+# in addition to the flat walkthrough): stateless like the Wave-6
+# exports — a fresh world per request via ONE service method — but
+# generation goes through ``generate_semantic_world`` (points cap
+# 10000 typed ``ResolutionCapError`` -> 400, checked before the
+# service call like the generate/world cap; the tighter 800 export
+# cap does not apply here). ``width`` is likewise capped before the
+# service call (2048 typed -> 400; the service re-validates). The
+# texture is deterministic per (seed, points, width), so the
+# response carries a quoted SHA-256 ``ETag`` (no sibling route sets
+# one today — additive here for cacheability of an immutable,
+# content-addressed image) plus the same digest in
+# ``X-Terraforge-Globe-Sha256``. Flag-off -> 503 via ``_http_error``.
+
+
+@router.get("/globe/texture")
+def export_globe_texture_png(
+    seed: int = 42,
+    points: int = 800,
+    landmass_type: LandmassType = LandmassType.CONTINENT,
+    terrain_character: TerrainCharacter = TerrainCharacter.ROUGH,
+    width: int = 1024,
+) -> Response:
+    """Equirectangular globe texture PNG (points <= 10000, width <= 2048)."""
+    try:
+        if points > GENERATE_WORLD_HTTP_POINTS_MAX:
+            raise ResolutionCapError(
+                field="points",
+                requested=points,
+                maximum=GENERATE_WORLD_HTTP_POINTS_MAX,
+                what="globe texture points",
+            )
+        if width > GLOBE_TEXTURE_WIDTH_MAX:
+            raise ResolutionCapError(
+                field="width",
+                requested=width,
+                maximum=GLOBE_TEXTURE_WIDTH_MAX,
+                what="globe texture",
+            )
+        data = _service().export_globe_texture_png(
+            seed=seed,
+            points=points,
+            landmass_type=landmass_type,
+            terrain_character=terrain_character,
+            width=width,
+        )
+        digest = hashlib.sha256(data).hexdigest()
+        return Response(
+            content=data,
+            media_type="image/png",
+            headers={
+                **_attachment(f"terraforge-seed{seed}-globe.png"),
+                "ETag": f'"{digest}"',
+                "X-Terraforge-Globe-Sha256": digest,
+            },
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
