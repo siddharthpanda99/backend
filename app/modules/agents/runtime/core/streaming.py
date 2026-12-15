@@ -277,6 +277,14 @@ async def stream_agent_generator(
     # >= (trips on the 8th observation where the legacy >8 tripped on the
     # 9th) — one step tighter, deliberately. None -> legacy counters below.
     _loop_breaker = None
+    # Wave E1: legacy backstop limits single-sourced from LoopBreakerConfig.
+    # _STREAMING_MAX_STEPS preserves the former hard-kill turn budget as
+    # streaming's own policy (used both as the breaker max_steps override
+    # and the breaker-disabled backstop compare below). The same-tool
+    # backstop tracks config.max_same_tool_total; the literal 8 is used
+    # ONLY if LoopBreakerConfig itself cannot be imported.
+    _STREAMING_MAX_STEPS = 8
+    _legacy_same_tool_limit = 8
     try:
         from dataclasses import replace as _dc_replace
 
@@ -285,7 +293,10 @@ async def stream_agent_generator(
             LoopBreakerConfig,
         )
 
-        _lb_cfg = _dc_replace(LoopBreakerConfig.from_settings(None), max_steps=8)
+        _legacy_same_tool_limit = int(LoopBreakerConfig().max_same_tool_total)
+        _lb_cfg = _dc_replace(
+            LoopBreakerConfig.from_settings(None), max_steps=_STREAMING_MAX_STEPS
+        )
         _loop_breaker = LoopBreaker(
             _lb_cfg, session_id=session_id, agent_id=str(agent_id)
         )
@@ -862,7 +873,9 @@ async def stream_agent_generator(
                                 ),
                             }
                         )
-                if _step_tripped or (_loop_breaker is None and llm_call_count > 8):
+                if _step_tripped or (
+                    _loop_breaker is None and llm_call_count > _STREAMING_MAX_STEPS
+                ):
                     yield trace(
                         "error",
                         "🛑 Loop detected: LLM called 8+ times without final answer",
@@ -1173,7 +1186,10 @@ async def stream_agent_generator(
                         }
                     )
                     return
-                if _loop_breaker is None and tool_call_counts[name] > 8:
+                if (
+                    _loop_breaker is None
+                    and tool_call_counts[name] > _legacy_same_tool_limit
+                ):
                     yield trace(
                         "error",
                         f"🛑 Loop detected: '{name}' called {tool_call_counts[name]} times",
