@@ -43,6 +43,7 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     ArchiveViewerWorkspaceRequest,
     ClipApplyReportRequest,
     ConvertAnimationClipRequest,
+    ConvertHairGroomRequest,
     CreateGeneratedCharacterRequest,
     CreateViewerWorkspaceRequest,
     DuplicateViewerWorkspaceRequest,
@@ -670,6 +671,30 @@ def list_sculpt_morphs(
     try:
         return _morph_service().list_sculpt_morphs(
             base_body_id=base_body_id, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/morph-library/grooms/convert")
+def convert_hair_groom(request: ConvertHairGroomRequest) -> dict[str, Any]:
+    """Convert an MPFB groom asset to canonical groom/1 strands+cards JSON.
+
+    File-based (no persistence); returns the hair_groom report verbatim
+    — ``{status, out_json, strand_count, card_count, bounds,
+    source_asset, format, lane, work_dir}``. Source is ``asset_path``
+    OR ``tarball_path`` + ``inner_path`` (typed 400 otherwise); a missing
+    asset is a typed 404, an unparsable asset a typed 400, and a missing
+    Blender runner (binary lane) a typed 500. Flag-gated by
+    ``MORPH_LIBRARY_GROOM_CONVERT`` (503 when off).
+    """
+    try:
+        return _morph_service().convert_hair_groom(
+            asset_path=request.asset_path,
+            tarball_path=request.tarball_path,
+            inner_path=request.inner_path,
+            out_json=request.out_json,
+            tenant_id=request.tenant_id,
         )
     except Exception as exc:
         raise _http_error(exc) from exc

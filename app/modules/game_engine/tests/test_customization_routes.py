@@ -532,3 +532,64 @@ def test_outfit_fit_route_flag_off_503(client, morph_route_service):
         clear_flag_override(tenant)
     assert resp.status_code == 503, resp.text
     assert "GAME_ENGINE_TEXT_TO_3D_GENERATION" in resp.json()["detail"]["error"]
+
+
+# ----------------------------------------------------------------------
+# MPFB groom conversion (plain-parse lane, file-based)
+# ----------------------------------------------------------------------
+
+_GROOM_RIBBON_MHOBJ = """\
+# MakeHuman style fixture card
+v -0.1 0.0 0.0
+v 0.1 0.0 0.0
+v -0.1 0.0 0.5
+v 0.1 0.0 0.5
+v -0.1 0.0 1.0
+v 0.1 0.0 1.0
+vt 0.0 0.0
+vt 1.0 0.0
+vt 0.0 0.5
+vt 1.0 0.5
+vt 0.0 1.0
+vt 1.0 1.0
+usemtl hair_alpha
+f 1/1 2/2 4/4 3/3
+f 3/3 4/4 6/6 5/5
+"""
+
+
+def test_groom_convert_route_200(client, morph_route_service, tmp_path):
+    asset = tmp_path / "hair_short.mhobj"
+    asset.write_text(_GROOM_RIBBON_MHOBJ, encoding="utf-8")
+    resp = client.post(
+        f"{BASE}/character/morph-library/grooms/convert",
+        json={"asset_path": str(asset), "out_json": str(tmp_path / "groom.json")},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["lane"] == "plain-parse"
+    assert body["format"] == "mhobj"
+    assert body["strand_count"] == 1
+    assert body["card_count"] == 1
+    assert body["bounds"] == {"min": [-0.1, 0.0, 0.0], "max": [0.1, 0.0, 1.0]}
+
+
+def test_groom_convert_route_flag_off_503(client, morph_route_service, tmp_path):
+    from common_lib.modules.game_engine.feature_flags import (
+        MORPH_LIBRARY_GROOM_CONVERT,
+        clear_flag_override,
+        set_flag_override,
+    )
+
+    tenant = "groom-convert-route-tenant"
+    set_flag_override(tenant, MORPH_LIBRARY_GROOM_CONVERT.name, False)
+    try:
+        resp = client.post(
+            f"{BASE}/character/morph-library/grooms/convert",
+            json={"asset_path": str(tmp_path / "hair.mhobj"), "tenant_id": tenant},
+        )
+    finally:
+        clear_flag_override(tenant)
+    assert resp.status_code == 503, resp.text
+    assert "MORPH_LIBRARY_GROOM_CONVERT" in resp.json()["detail"]["error"]
