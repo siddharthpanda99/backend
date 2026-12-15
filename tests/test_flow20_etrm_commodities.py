@@ -29,15 +29,14 @@ Findings encoded honestly (probed 2026-12-15, Backend venv, flags on):
    keys, and the create-echo therefore carries a ``context`` key. No strict
    unpack exists on these paths (unlike valuation), so no allowlist was
    added — scalar wrappers are left signature-exact like coal's.
-4. **Still scaffold (asserted as-is, not invented behaviour):**
-   LNG ``calculate_price`` hardcodes slope/constant and returns
-   ``cargo_id="placeholder"``; boil-off/freight/demurrage/despatch return
-   literal ``"0"`` placeholders; structured ``decompose_deal`` returns empty
-   component lists (services are stateless — deals/cargos are never
-   persisted); renewable valuations/forecasts return ``"0"``; report
-   ``run`` executes a placeholder query returning ``[]`` rows. The
-   commodity services are pure in-memory: the tmp SQLite here proves
-   schema isolation only, no node path touches the dev DB.
+4. **Resolved since (FLOWVERIF limitations pass):** LNG pricing/freight/
+   boil-off and refined freight/demurrage/temp-correction are real
+   field-derived formulas (``test_flow20_etrm_lngrefined.py``); reports
+   execute real SQL (``test_flow20_etrm_reports.py`` — 16/20 execute,
+   4 typed-unavailable on absent tables); renewable/structured are real
+   arithmetic (``test_flow20_etrm_renewstruct.py``). The commodity
+   services are pure in-memory: the tmp SQLite here proves schema
+   isolation only, no node path touches the dev DB.
 
 Tmp SQLite only; no live dev-DB writes, no LLM.
 """
@@ -204,21 +203,29 @@ def test_lng_create_cargo_missing_field_refusal_and_context_probe(etrm_flags_on)
     assert with_context["payload"]["context"] == {"trace_id": "t_probe"}
 
 
-def test_lng_calculate_price_is_scaffold_placeholder(etrm_flags_on):
-    """Still scaffold: hardcoded slope/constant, cargo_id="placeholder"."""
+def test_lng_calculate_price_not_configured_without_terms(etrm_flags_on):
+    """Flipped (LNG solids): hardcoded slope/constant + placeholder removed.
+    Without slope/constant terms price is honest not_configured; with terms
+    supplied it is real arithmetic (full values in test_flow20_etrm_lngrefined)."""
     from common_lib.modules.etrm.nodes.lng_nodes import (
         etrm_lng_calculate_boil_off,
         etrm_lng_calculate_price,
     )
 
     price = etrm_lng_calculate_price(jcc_price="80", cargo_id="cg_any")
-    assert price["price_per_mmbtu"] == "10.90", price  # 0.13*80 + 0.50
-    assert price["cargo_id"] == "placeholder"  # scaffold, honestly asserted
+    assert price["status"] == "not_configured", price
+    assert price["cargo_id"] == "cg_any", price
+
+    priced = etrm_lng_calculate_price(
+        jcc_price="80", cargo_id="cg_any", slope="0.13", constant="0.50"
+    )
+    assert priced["price_per_mmbtu"] == "10.90", priced  # 0.13*80 + 0.50
+    assert priced["cargo_id"] == "cg_any", priced
 
     boil = etrm_lng_calculate_boil_off(
         initial_quantity_mmbtu="1000", days_in_transit=10
     )
-    assert boil["boil_off_mmbtu"] == "0" and boil["remaining_mmbtu"] == "0", boil
+    assert boil["status"] == "not_configured", boil
 
 
 # ── Refined ──────────────────────────────────────────────────────────────────
@@ -302,11 +309,17 @@ def test_structured_create_deal_decompose_and_spark_spread(tmp_engine):
     assert deal["status"] == "draft", deal
     assert deal["deal_id"]
 
-    # Still scaffold: decompose is stateless and returns empty components
-    # (the created deal is never persisted to decompose from).
+    # Decompose is stateless: no payload supplied (the created deal is
+    # never persisted), so the result is a structured not_configured
+    # finding naming the missing payload — not the old empty lists.
+    # Real decomposition from a supplied payload is covered in
+    # test_flow20_etrm_renewstruct.py.
     decomposed = etrm_structured_decompose_deal(deal_id=deal["deal_id"])
     assert decomposed["deal_id"] == deal["deal_id"], decomposed
-    assert decomposed["components"] == []
+    assert decomposed["status"] == "not_configured", decomposed
+    assert decomposed["components"], decomposed
+    assert decomposed["components"][0]["status"] == "not_configured"
+    assert decomposed["components"][0]["missing"] == ["payload"]
     assert decomposed["cash_flows"] == [] and decomposed["risk_factors"] == []
 
     # Spark spread is real arithmetic: 60 - 3*7 - 2 = 37.
@@ -329,7 +342,7 @@ def test_structured_create_deal_missing_leg_refusal(etrm_flags_on):
 # ── Reports ──────────────────────────────────────────────────────────────────
 
 
-def test_report_list_get_and_run_real_executions(tmp_engine):
+def test_report_list_get_and_run_real_executions(tmp_engine, monkeypatch):
     from common_lib.modules.etrm.nodes.reporting_nodes import (
         etrm_report_get_definition,
         etrm_report_list_reports,
@@ -349,12 +362,17 @@ def test_report_list_get_and_run_real_executions(tmp_engine):
     }
 
     # Default wrapper format "excel" must run (was ValueError -> 500).
+    # Real SQL execution against the tmp engine (deterministic empty DB):
+    # blotter executes for real and legitimately returns zero rows.
+    from common_lib.modules.etrm.repository import EtrmRepository
+
+    monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: tmp_engine)
     run = etrm_report_run(
         report_id="trading_blotter", parameters={"report_date": "2026-11-20"}
     )
     assert run["status"] == "completed", run
     assert run["report_id"] == "trading_blotter"
-    # Still scaffold: _execute_query is a placeholder returning no rows.
+    assert run.get("execution_status") == "executed", run
     assert run["row_count"] == 0 and run["data"] == []
 
     csv_run = etrm_report_run(
@@ -369,7 +387,10 @@ def test_report_run_refusals_are_structured_not_crashes(etrm_flags_on):
     from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
 
     missing = etrm_report_run(report_id="trading_blotter", parameters={})
-    assert missing["error"] == "Missing required parameter: report_date", missing
+    assert missing["error"] == "etrm_missing_data", missing
+    assert "report_date" in missing["message"], missing
+    assert missing.get("details", {}).get("fields") == ["report_date"], missing
 
     unknown = etrm_report_run(report_id="no_such_report", parameters={})
-    assert unknown["error"] == "Unknown report: no_such_report", unknown
+    assert unknown["error"] == "etrm_not_found", unknown
+    assert "Unknown report: no_such_report" in unknown["message"], unknown
