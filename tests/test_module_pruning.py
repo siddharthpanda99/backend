@@ -269,6 +269,8 @@ def test_declared_default_false_is_pruned_not_exempt():
         assert mp.resolve_flag_path([flag]) == flag, (
             f"{flag} is declared False and is therefore prunable"
         )
+
+
 def test_platform_controls_is_enabled_by_default():
     """[UPDATED] platform_controls now ships ENABLED and is loadable.
 
@@ -724,7 +726,11 @@ def test_filter_enabled_keeps_unnameable_items():
 
 def test_describe_pruning_shape():
     d = mp.describe_pruning()
-    assert set(d) == {"enabled", "registered", "disabled", "modules", "tree"}
+    # "profile" added by the PLATFORM_PROFILE load-profile work (additive key;
+    # see common/profiles.py + Backend/app/core/profiles.json).
+    assert set(d) == {"enabled", "registered", "disabled", "modules", "tree", "profile"}
+    assert d["profile"]["name"] == "none"
+    assert d["profile"]["module_count"] is None  # none = load everything
     assert d["enabled"] is True
     assert d["registered"] == len(get_registered_flags())
     assert d["disabled"] == sorted(d["disabled"])

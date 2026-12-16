@@ -38,6 +38,23 @@ entry with no ``module``/``feature_flag`` is always mounted, and a module that m
 ships default-False (e.g. ``platform_controls``) is not pruned. If pruning itself raises,
 the full unfiltered list is mounted.
 
+Load profiles (``PLATFORM_PROFILE``)
+------------------------------------
+With a non-``none`` profile active (see
+``common_lib.modules.common.profiles``; set once from ``create_app``), a tagged
+entry whose ``module`` the profile does not allow is **not mounted and not
+deferred** — even when its ``feature_flag`` is absent or enabled. The profile
+check supersedes the fail-open rule for tagged entries; untagged entries stay
+fail-open (after bulk-tagging those are only the five deliberately always-on
+routers in ``module_registry.ALWAYS_ON_MODULES``, plus nothing else). Pruned
+entries remain in the remembered unpruned registry, so a later flag toggle can
+reconcile them only when the profile also allows them. Under the default
+``none`` profile nothing here changes behaviour.
+
+Pruning runs **before** any lazy loader is called: ``prune_router_definitions``
+only inspects entry dicts, and ``mount_router_entry`` invokes a factory only
+for entries that survived pruning — a pruned heavy module is never imported.
+
 See ``docs/duplication-audit/MODULE-PRUNING.md``.
 """
 
@@ -412,8 +429,21 @@ def router_prune_candidates(entry: dict) -> List[str]:
 
 
 def is_router_enabled(entry: dict) -> bool:
-    """Should this router be mounted? Fail-open on every ambiguity."""
+    """Should this router be mounted? Fail-open on every ambiguity.
+
+    The load-profile check comes first and uses the entry's ``module`` key —
+    never its ``feature_flag`` (a SCREAMING_SNAKE_CASE flag such as
+    ``CHARACTER_IDENTITY_ENABLED`` is not a module name; the character-studio
+    entry is tagged ``module="workflows"`` and must follow the profile's
+    ``workflows`` membership). Untagged entries fail open under every profile.
+    """
     try:
+        entry_module = entry.get("module")
+        if isinstance(entry_module, str) and entry_module.strip():
+            from common_lib.modules.common.module_pruning import profile_allows
+
+            if not profile_allows(entry_module):
+                return False
         from common_lib.modules.common.module_pruning import resolve_flag_path
 
         return resolve_flag_path(router_prune_candidates(entry)) is None
@@ -4043,11 +4073,16 @@ def register_routers(
         # delegates to common_lib CLIDispatcher/run_cli_invoke. Execution is
         # gated by cli.http.invoke (default OFF) inside the handler, so the
         # router mounts always but refuses work until enabled (G9).
+        # Tagged "module": "cli" (bulk-tagging pass): "cli" is deliberately NOT
+        # a registered flag namespace, so flag pruning stays inert exactly as
+        # before, while load profiles can now prune this surface (it is in no
+        # profile). The five ALWAYS_ON_MODULES entries stay untagged on purpose.
         {
             "router": _cli_router,
             "prefix": "/cli",
             "tags": ["CLI"],
             "auth": True,
+            "module": "cli",
         },
         # Unified event ingestion: GitHub, Slack, Webhook, CI (dsh-superagent Source/Trigger)
         {
@@ -4119,15 +4154,37 @@ def register_routers(
 
     # Identify always-on entries (no module/feature_flag = never pruned)
     # These must be mounted synchronously for basic platform functionality.
+    #
+    # Pruned entries (disabled flag OR disallowed by the active load profile)
+    # are excluded from BOTH lists: they must not mount now and must not be
+    # handed to LazyMountMiddleware, which mounts on first matching request.
+    # They stay reachable for a later flag toggle via the remembered unpruned
+    # registry (remember_definitions above) — reconcile_router_mounts still
+    # re-checks is_router_enabled, so a profile-pruned entry stays unmounted
+    # until the profile itself changes via restart.
+    pruned_ids = {id(e) for e in ROUTER_DEFINITIONS} - {
+        id(e) for e in active_definitions
+    }
     always_on_entries = []
     deferred_entries = []
     for entry in ROUTER_DEFINITIONS:
+        if id(entry) in pruned_ids:
+            continue
         has_module = bool(entry.get("module"))
         has_feature_flag = bool(entry.get("feature_flag"))
         if has_module or has_feature_flag:
             deferred_entries.append(entry)
         else:
             always_on_entries.append(entry)
+    if pruned_ids:
+        logger.info(
+            "Router pruning: %d entr%s excluded from mount/deferred lists "
+            "(disabled flag or load profile); %d always-on, %d deferred",
+            len(pruned_ids),
+            "y" if len(pruned_ids) == 1 else "ies",
+            len(always_on_entries),
+            len(deferred_entries),
+        )
 
     # If sync_only, only mount always-on entries and return deferred for background mounting
     if sync_only:

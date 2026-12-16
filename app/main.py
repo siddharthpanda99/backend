@@ -1545,8 +1545,31 @@ def _spawn_background_tasks(app: FastAPI):
 
 
 def create_app() -> FastAPI:
+    # ── Load profile (PLATFORM_PROFILE) ──────────────────────────────────────
+    # The literal first thing create_app() does. Reads PLATFORM_PROFILE
+    # (default "none" = load everything; unknown names fall back to "none"
+    # with a warning inside profiles.resolve_profile — never raises) and
+    # activates it process-wide before feature-config apply, @node instance
+    # wiring, router registration, or node discovery can observe a stale
+    # (unset) profile. Under "none" profile_allows() is True for every module,
+    # so this is a no-op for a default install.
+    from common_lib.modules.common.profiles import (
+        read_profile_env,
+        set_active_profile,
+    )
+
+    _platform_profile = set_active_profile(read_profile_env())
+    _platform_profile_name = _platform_profile.name
+    _allowed_modules = _platform_profile.allowed_modules()
+    _startup_info(
+        f"Load profile: {_platform_profile_name} ({_platform_profile.label}); "
+        f"allowed modules: "
+        f"{len(_allowed_modules) if _allowed_modules is not None else 'all'} "
+        f"(incl. always-core)"
+    )
+
     # ── Per-instance feature config ──────────────────────────────────────────
-    # MUST be the first thing create_app() does. Everything after this point can
+    # Runs immediately after profile activation. Everything after this point can
     # observe or act on flag state: register_routers() (line ~1519) prunes
     # ROUTER_DEFINITIONS, and the MCP warmup in `lifespan` calls
     # discover_nodes(), which prunes the node list. Applying the config later would
@@ -1679,7 +1702,12 @@ def create_app() -> FastAPI:
     @app.get("/health", include_in_schema=False)
     @app.get("/readyz", include_in_schema=False)
     async def health_check():
-        return get_health_data()
+        _health = get_health_data()
+        return (
+            {**_health, "profile": _platform_profile_name}
+            if isinstance(_health, dict)
+            else _health
+        )
 
     @app.get("/v1/models", include_in_schema=False)
     async def v1_models_compat():
@@ -1854,7 +1882,12 @@ def create_app() -> FastAPI:
     @app.get("/health", include_in_schema=False)
     @app.get("/readyz", include_in_schema=False)
     async def health_check():
-        return get_health_data()
+        _health = get_health_data()
+        return (
+            {**_health, "profile": _platform_profile_name}
+            if isinstance(_health, dict)
+            else _health
+        )
 
     @app.get("/v1/models", include_in_schema=False)
     async def v1_models_compat():

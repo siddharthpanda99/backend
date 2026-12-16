@@ -15,6 +15,19 @@ MINIO_COMPOSE="minio.compose.yml"
 VLLM_COMPOSE="vllm.compose.yml"
 DOWN_ON_EXIT=0
 
+# --- Runtime profile (which backend modules load) -------------------------------
+# Edit this ONE line to choose: none (all modules, default) | game | creative | genai | <any of the 30 profiles> | comma-union e.g. game,creative
+_CALLER_PLATFORM_PROFILE="${PLATFORM_PROFILE:-}"
+PLATFORM_PROFILE="none"
+# An exported PLATFORM_PROFILE in the caller's environment wins over the
+# in-script value above, so automation can override without editing this file.
+if [[ -n "${_CALLER_PLATFORM_PROFILE}" ]]; then
+    PLATFORM_PROFILE="${_CALLER_PLATFORM_PROFILE}"
+fi
+# Valid names + module lists live in app/core/profiles.json (the SSOT, read by
+# the Python pruning too) — see docs/PLATFORM_PROFILES.md. Section 1c below
+# validates this value against that file and prints it in the startup banner.
+
 # `set -e` is deliberately NOT enabled. This script is a linear orchestration of steps
 # that are individually allowed to fail on a developer machine — no container runtime,
 # `populate_db.py` warning about an already-seeded DB, `pkill` finding nothing. With
@@ -42,6 +55,21 @@ Options:
   -c, --config PATH   Per-instance feature config to apply (JSON).
       --show-config   Print the resolved config path + boot summary and exit.
   -h, --help          Show this help.
+
+Runtime profile (which backend modules load):
+  Edit PLATFORM_PROFILE in the CONFIGURATION section of this script
+  (default "none" = load all modules). An exported PLATFORM_PROFILE
+  environment variable overrides the in-script value. Comma-separated
+  unions are allowed (game,creative). Valid profiles (30): none, minimal,
+  game, creative, genai, audio, vision, video, agents, memory, knowledge,
+  data, automation, security, admin, marketplace, docs, mobile, economy,
+  workflows, media3d, research, commerce, social, iot, education,
+  simulation, testing, devtools, full-lite.
+  Module lists are the SSOT in app/core/profiles.json (this script validates
+  against it and prints the resolved module count) — see
+  docs/PLATFORM_PROFILES.md. Profile selection is by variable/env only
+  (above), never by argument — the positional CONFIG_PATH keeps its
+  historical meaning.
 
 Precedence for the config (highest first):
   1. CONFIG_PATH / --config PATH
@@ -139,6 +167,54 @@ export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
 export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
 export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
+
+# --- 1c. Runtime profile validation + banner (fail fast, before containers) ---
+# PLATFORM_PROFILE was resolved in the CONFIGURATION section (caller env wins
+# over the in-script value; config.ini/.env above may also have set it).
+# Validate every comma-separated name against the SSOT map
+# (app/core/profiles.json — the same file the Python pruning reads) and print
+# the active profile + resolved module count. Unknown names exit 2 BEFORE any
+# container or uvicorn starts: a typo must fail fast at startup, not silently
+# load everything. Validated with python3 (primary); grep fallback otherwise.
+PROFILE_MAP_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/app/core/profiles.json"
+export PLATFORM_PROFILE
+if [[ -f "${PROFILE_MAP_FILE}" ]] && command -v python3 >/dev/null 2>&1; then
+    if ! PROFILE_BANNER="$(python3 - "${PROFILE_MAP_FILE}" "${PLATFORM_PROFILE}" <<'PYEOF'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    data = json.load(fh)
+profiles = data.get("profiles", {})
+names = [n.strip() for n in sys.argv[2].split(",") if n.strip()] or ["none"]
+unknown = [n for n in names if n not in profiles]
+if unknown:
+    sys.stderr.write("[STARTUP ERROR] Unknown PLATFORM_PROFILE name(s): %s\n" % ", ".join(unknown))
+    sys.stderr.write("[STARTUP ERROR] Valid profiles: %s\n" % ", ".join(profiles.keys()))
+    sys.exit(2)
+if "none" in names:
+    print("[STARTUP] Platform profile: %s — all modules (none = load everything)" % sys.argv[2])
+else:
+    modules = set(data.get("alwaysCore", []))
+    for n in names:
+        modules.update(profiles.get(n) or [])
+    print("[STARTUP] Platform profile: %s — %d modules (alwaysCore + specialty union)" % (sys.argv[2], len(modules)))
+PYEOF
+)"; then
+        exit 2
+    fi
+    echo "${PROFILE_BANNER}"
+elif [[ -f "${PROFILE_MAP_FILE}" ]]; then
+    # python3-unavailable fallback: grep-validate the JSON keys, no count.
+    for _profile_name in ${PLATFORM_PROFILE//,/ }; do
+        if ! grep -q "\"${_profile_name}\":" "${PROFILE_MAP_FILE}"; then
+            echo "[STARTUP ERROR] Unknown PLATFORM_PROFILE name: ${_profile_name}" >&2
+            echo "[STARTUP ERROR] Valid profiles: none, minimal, game, creative, genai, audio, vision, video, agents, memory, knowledge, data, automation, security, admin, marketplace, docs, mobile, economy, workflows, media3d, research, commerce, social, iot, education, simulation, testing, devtools, full-lite" >&2
+            exit 2
+        fi
+    done
+    echo "[STARTUP] Platform profile: ${PLATFORM_PROFILE} (module count unavailable: python3 not found)"
+else
+    echo "[STARTUP WARN] ${PROFILE_MAP_FILE} not found — skipping profile validation (Python loads all modules)"
+fi
 
 # --- 2. OPTIONAL: Start infrastructure containers ---
 # === compose-helpers-begin === (extracted by the verification harness)

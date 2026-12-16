@@ -101,6 +101,26 @@ class LazyMountMiddleware:
             if key in self._tried:
                 continue
             self._tried.add(key)
+            # Defence in depth: never mount a router the load profile or a
+            # feature flag currently disables, even if it reached the deferred
+            # list before pruning was applied. Fail-open inside
+            # is_router_enabled (any error there means "mount it").
+            try:
+                from app.core.routers import is_router_enabled
+
+                if not is_router_enabled(entry):
+                    logger.debug(
+                        "LazyMount: skipping pruned router %s (module=%s)",
+                        full_prefix,
+                        entry.get("module"),
+                    )
+                    continue
+            except Exception:  # noqa: BLE001 — mounting must never 500 a request
+                logger.debug(
+                    "LazyMount: enabled-check failed for %s — mounting (fail-open)",
+                    full_prefix,
+                    exc_info=True,
+                )
             logger.debug(
                 "LazyMount: attempting mount for path=%s prefix=%s",
                 path,
