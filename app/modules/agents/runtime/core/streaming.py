@@ -1105,6 +1105,47 @@ def _select_final_answer(
     return ""
 
 
+# ── Graph recursion headroom (usecase 014 shared-infra fit) ──────────
+# LangGraph ``recursion_limit`` counts Pregel supersteps (ticks), NOT LLM
+# turns. The ReAct graph (workflows/agentic/builder.py) spends ticks as:
+#   preprocess_input -> cognitive_preprocess          (2 initial ticks)
+#   per LLM turn: agent_thinking (+ execute_tool when the turn issues a
+#     tool; ``should_finish`` is the conditional-edge router, not a tick)
+#                                                     (≤2 ticks/turn)
+#   finish chain: auto_extract -> aggregate_results ->
+#     finalize_turn -> cognitive_finalize             (4 ticks)
+#   optional saga_rollback detour before auto_extract (1 tick)
+# The former hardcoded recursion_limit=25 therefore died after ~8 tool
+# iterations (014 T1: 2 + 10*2 ticks, killed advancing to finalize_turn
+# with a verified FINAL already drafted) — far below the shared
+# LoopBreakerConfig ceiling of 25 LLM *turns*, whose ladder never got to
+# deliver its finish. Headroom is derived from that same single-sourced
+# ceiling so the breaker stays the terminating policy and this limit is
+# only the backstop that lets its finalize ticks run (default 25 -> 57).
+_GRAPH_TICKS_INITIAL = 2
+_GRAPH_TICKS_PER_TURN = 2
+_GRAPH_TICKS_FINISH = 4
+_GRAPH_TICKS_SAGA_ROLLBACK = 1
+
+
+def _graph_recursion_limit(max_steps: int) -> int:
+    """Superstep budget for the ReAct graph given the breaker step ceiling."""
+    steps = max(1, int(max_steps))
+    return (
+        _GRAPH_TICKS_INITIAL
+        + _GRAPH_TICKS_PER_TURN * steps
+        + _GRAPH_TICKS_FINISH
+        + _GRAPH_TICKS_SAGA_ROLLBACK
+    )
+
+
+def _is_recursion_limit_error(exc: BaseException) -> bool:
+    """True iff ``exc`` is LangGraph's recursion-limit termination."""
+    if type(exc).__name__ == "GraphRecursionError":
+        return True
+    return "recursion limit" in str(exc).lower()
+
+
 def _resolve_hitl_choice_from_decision(
     decision: Dict[str, Any], session_id: str
 ) -> None:
@@ -1304,6 +1345,12 @@ async def _stream_agent_generator_inner(
         logger.warning(
             "[Streaming] loop breaker unavailable (%s); legacy guards active", _lb_err
         )
+
+    # Graph recursion headroom, derived from the same breaker ceiling
+    # (see _graph_recursion_limit): supersteps, not turns — the breaker
+    # (25 LLM turns by default) still terminates runaway loops; this
+    # budget only guarantees its finalize ticks can run first.
+    _recursion_limit = _graph_recursion_limit(_STREAMING_MAX_STEPS)
 
     # Track timing for instrumentation
     llm_start_times: dict[int, float] = {}
@@ -1687,7 +1734,10 @@ async def _stream_agent_generator_inner(
         )
         stream = agent.graph.astream_events(
             stream_input,
-            config={"configurable": {"thread_id": session_id}, "recursion_limit": 25},
+            config={
+                "configurable": {"thread_id": session_id},
+                "recursion_limit": _recursion_limit,
+            },
             version="v2",
         )
 
@@ -2631,15 +2681,70 @@ async def _stream_agent_generator_inner(
 
     except Exception as exc:
         logger.error(traceback.format_exc())
-        yield _enc({"event_type": "error", "content": f"Stream error: {exc}"})
-        trace_recorder.record_error(
-            session_id=session_id,
-            trace_id=trace_id,
-            error=f"Stream error: {exc}",
-            step_number=0,
-            agent_id=agent_id,
-            correlation_id=correlation_id,
-        )
+        # Recursion-limit termination after completed steps must not
+        # discard an already-drafted final (014 T1: a guard-verified
+        # FINAL was captured, then Pregel raised advancing past
+        # aggregate_results and this handler emitted only the stream
+        # error). Deliver through the same final-selection precedence
+        # as normal termination; every other exception — and a
+        # recursion death with nothing drafted — keeps the stream-error
+        # shape unchanged.
+        _recursion_delivered = ""
+        if _is_recursion_limit_error(exc):
+            _recursion_delivered = _select_final_answer(
+                locals().get("final_answer"),
+                locals().get("last_assistant_text", ""),
+                locals().get("tool_outputs") or [],
+            )
+        if _recursion_delivered:
+            logger.warning(
+                "[Streaming] graph recursion limit reached after completed "
+                "steps; delivering drafted final (len=%d) instead of stream error",
+                len(_recursion_delivered),
+            )
+            _trace_fn = locals().get("trace")
+            if _trace_fn is not None:
+                _body = _recursion_delivered
+                if locals().get(
+                    "final_answer_thought"
+                ) and _recursion_delivered == locals().get("final_answer"):
+                    _body = (
+                        f"THOUGHT: {locals().get('final_answer_thought')}\n"
+                        f"FINAL: {_recursion_delivered}"
+                    )
+                yield _trace_fn("decision", "✅ Final Answer", _body)
+            _fa_content, _fa_sidecars = _extract_sidecars(str(_recursion_delivered))
+            yield _enc(
+                _with_sidecars(
+                    {"event_type": "agent_complete", "content": _fa_content},
+                    _fa_sidecars,
+                )
+            )
+            trace_recorder.record_agent_complete(
+                session_id=session_id,
+                trace_id=trace_id,
+                agent_id=agent_id,
+                output=str(_recursion_delivered),
+                correlation_id=correlation_id,
+            )
+            trace_recorder.record_error(
+                session_id=session_id,
+                trace_id=trace_id,
+                error=f"Stream error: {exc}",
+                step_number=0,
+                agent_id=agent_id,
+                correlation_id=correlation_id,
+            )
+        else:
+            yield _enc({"event_type": "error", "content": f"Stream error: {exc}"})
+            trace_recorder.record_error(
+                session_id=session_id,
+                trace_id=trace_id,
+                error=f"Stream error: {exc}",
+                step_number=0,
+                agent_id=agent_id,
+                correlation_id=correlation_id,
+            )
     finally:
         if _instructions_queue is not None:
             unregister_instructions_subscriber(_instructions_queue)

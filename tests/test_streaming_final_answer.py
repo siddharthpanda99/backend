@@ -304,3 +304,175 @@ def test_agent_finish_output_duck_typing_unit():
     )
     assert extract("plain string") == ""
     assert extract(None) == ""
+
+
+# ── Recursion-limit termination (usecase 014 shared-infra fit) ───────
+# 014 T1: every tool step executed and a guard-verified FINAL was
+# drafted (llm_12/llm_13 trace payloads), but the graph died advancing
+# past aggregate_results (hardcoded recursion_limit=25 supersteps) and
+# the stream-error handler discarded the captured final. The budget is
+# now derived from the shared LoopBreakerConfig ceiling, and a
+# recursion-limit death after completed steps delivers the drafted
+# final through the same selection precedence instead of a stream error.
+
+
+def _fake_agent_raising(events, exc, captured=None):
+    async def _gen():
+        for ev in events:
+            yield ev
+        if exc is not None:
+            raise exc
+
+    class _Graph:
+        def get_state(self, _cfg):
+            raise RuntimeError("no checkpointer in test")
+
+        def update_state(self, *_a, **_kw):
+            raise RuntimeError("no checkpointer in test")
+
+        def astream_events(self, *_a, **_kw):
+            if captured is not None:
+                captured["config"] = _kw.get("config")
+            return _gen()
+
+    return SimpleNamespace(graph=_Graph())
+
+
+def _recursion_error():
+    from langgraph.errors import GraphRecursionError
+
+    return GraphRecursionError(
+        "Recursion limit of 25 reached without hitting a stop condition."
+    )
+
+
+def _stream_error_contents(payloads) -> list[str]:
+    return [
+        str(p.get("content", ""))
+        for p in payloads
+        if p.get("event_type") == "error"
+        and "Stream error" in str(p.get("content", ""))
+    ]
+
+
+def test_recursion_limit_after_tools_delivers_drafted_final(_runtime, monkeypatch):
+    """Completed tools + drafted FINAL, then recursion death: the
+    grounded final is delivered (agent_complete), never a stream error."""
+    loader = _runtime
+    events = (
+        _tool_events(_DUMP)
+        + _llm_final_events(f"FINAL: {_GOOD_FINAL}")
+        + [
+            _chain_end(
+                "agent_thinking",
+                {
+                    "agent_outcome": AgentFinish(
+                        return_values={"output": _GOOD_FINAL},
+                        log=f"FINAL: {_GOOD_FINAL}",
+                    )
+                },
+            )
+        ]
+    )
+    payloads = _collect(
+        _fake_agent_raising(events, _recursion_error()), monkeypatch, loader
+    )
+    assert _agent_complete_content(payloads) == _GOOD_FINAL
+    assert _stream_error_contents(payloads) == []
+
+
+def test_recursion_limit_after_tools_without_finish_delivers_tool_fallback(
+    _runtime, monkeypatch
+):
+    """Recursion death with tools completed but no drafted FINAL:
+    the last tool output (selection tier 3) is delivered, not dropped."""
+    loader = _runtime
+    events = _tool_events("tool-only result") + _llm_final_events(
+        'Action: lca.calc {"i": 2}'
+    )
+    payloads = _collect(
+        _fake_agent_raising(events, _recursion_error()), monkeypatch, loader
+    )
+    assert _agent_complete_content(payloads) == "tool-only result"
+    assert _stream_error_contents(payloads) == []
+
+
+def test_recursion_limit_with_nothing_drafted_keeps_stream_error(_runtime, monkeypatch):
+    """No tools, no assistant text, no finish: nothing to deliver, so
+    the legacy stream-error shape is preserved exactly."""
+    loader = _runtime
+    payloads = _collect(
+        _fake_agent_raising([], _recursion_error()), monkeypatch, loader
+    )
+    assert _stream_error_contents(payloads)
+    assert not [
+        p
+        for p in payloads
+        if p.get("event_type") == "agent_complete" and str(p.get("content", "")).strip()
+    ]
+
+
+def test_non_recursion_error_keeps_stream_error_even_with_final(_runtime, monkeypatch):
+    """Scope pin: a non-recursion failure mid-stream still surfaces as
+    a stream error; drafted-final delivery is recursion-only."""
+    loader = _runtime
+    events = _tool_events(_DUMP) + _llm_final_events(f"FINAL: {_GOOD_FINAL}")
+    payloads = _collect(
+        _fake_agent_raising(events, RuntimeError("provider exploded")),
+        monkeypatch,
+        loader,
+    )
+    assert _stream_error_contents(payloads)
+    assert not [
+        p
+        for p in payloads
+        if p.get("event_type") == "agent_complete"
+        and _GOOD_FINAL in str(p.get("content", ""))
+    ]
+
+
+def test_graph_recursion_limit_derived_from_breaker_ceiling(monkeypatch):
+    monkeypatch.delenv("NEXUS_FF_LOOP_BREAKER", raising=False)
+    monkeypatch.delenv("NEXUS_FF_LOOP_BREAKER_MAX_STEPS", raising=False)
+    limit = streaming_mod._graph_recursion_limit
+    # Default breaker ceiling (25 LLM turns) -> 2 initial ticks +
+    # 2 ticks/turn + 4 finish ticks + 1 saga tick = 57 supersteps.
+    assert limit(25) == 57
+    assert limit(25) > 25  # strictly above the breaker ceiling
+    assert limit(10) == 27
+    assert limit(30) > limit(25)  # single-sourced: tracks the ceiling
+    assert streaming_mod._is_recursion_limit_error(_recursion_error())
+    assert streaming_mod._is_recursion_limit_error(
+        RuntimeError("Recursion limit of 57 reached without hitting a stop condition")
+    )
+    assert not streaming_mod._is_recursion_limit_error(
+        RuntimeError("provider exploded")
+    )
+
+
+def test_stream_passes_derived_recursion_limit_to_graph(_runtime, monkeypatch):
+    """The astream_events config carries the derived budget (57 at the
+    default ceiling), not the former hardcoded 25."""
+    monkeypatch.delenv("NEXUS_FF_LOOP_BREAKER", raising=False)
+    monkeypatch.delenv("NEXUS_FF_LOOP_BREAKER_MAX_STEPS", raising=False)
+    loader = _runtime
+    captured: dict = {}
+    events = [
+        _chain_end(
+            "agent_thinking",
+            {
+                "agent_outcome": AgentFinish(
+                    return_values={"output": _GOOD_FINAL},
+                    log=f"FINAL: {_GOOD_FINAL}",
+                )
+            },
+        )
+    ]
+    payloads = _collect(
+        _fake_agent_raising(events, None, captured=captured), monkeypatch, loader
+    )
+    assert _agent_complete_content(payloads) == _GOOD_FINAL
+    assert captured["config"]["recursion_limit"] == 57
+    assert captured["config"][
+        "recursion_limit"
+    ] == streaming_mod._graph_recursion_limit(25)
