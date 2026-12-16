@@ -4348,6 +4348,15 @@ def generate_world_and_bake(request: GenerateWorldAndBakeRequest) -> dict[str, A
 # - BG-22 ``POST .../world-edits/create-route``
 #   {from_burg_id, to_burg_id, kind?}     (kind defaults ``road``;
 #                                          stored as ``route_type``)
+# - BG-23 ``POST .../world-edits/delete-route``
+#   {route_id}                            (audit ``previous`` = removed
+#                                          route dict; no journey cascade)
+# - BG-23 ``POST .../world-edits/delete-marker``
+#   {marker_id}                           (audit ``previous`` = removed
+#                                          marker dict)
+# - BG-23 ``POST .../world-edits/delete-label``
+#   {label_id}                            (audit ``previous`` = removed
+#                                          label dict)
 #
 # Store choice: the service operates on the *project-stored* world
 # (``ProjectFile.semantic_world`` via the existing projects store —
@@ -5052,6 +5061,181 @@ def create_world_route(
             request.to_burg_id,
             kind=request.kind,
         )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# BG-23 entity deletion (thin; appended after the BG-22 handlers,
+# sole owner this wave)
+# ----------------------------------------------------------------------
+#
+# World-edit deletion contract (the frontend wiring slice builds to
+# this exactly): every handler calls ONE ``TerraForgeService``
+# delete method; responses are the BG-11 projector shape (save
+# record + ``project_id`` + ``op`` + audit + re-read ``project``).
+# Audits: delete-route ``{route_id, previous}``; delete-marker
+# ``{marker_id, previous}``; delete-label ``{label_id, previous}``
+# (``previous`` is the removed row dict). Unknown ids ->
+# ``WorldEditNotFoundError`` 404 via ``_world_edit_http_error``
+# (kinds route/marker/label); blank/missing ids -> typed 400
+# naming the field — the id field is therefore optional (`= None`)
+# here so a missing/null id reaches the service guard as a typed
+# 400 instead of a framework 422 (BG-23 contract); flag gate (503)
+# lives in the service. Route deletion does NOT cascade to
+# journeys (journey rows embed their own points and carry no
+# ``route_id`` as-read). There is deliberately no delete-burg
+# handler: the burg Delete UI affordance is disabled/unwired
+# as-read (see the service BG-23 section header).
+
+
+class WorldEditDeleteRouteRequest(BaseModel):
+    """Route-local request for ``.../world-edits/delete-route`` (BG-23).
+
+    ``route_id`` is optional here only so missing/null reaches the
+    service as a typed 400 naming ``route_id`` (not framework 422).
+    """
+
+    route_id: int | None = None
+
+
+class WorldEditDeleteMarkerRequest(BaseModel):
+    """Route-local request for ``.../world-edits/delete-marker`` (BG-23).
+
+    ``marker_id`` is optional here only so missing/null reaches the
+    service as a typed 400 naming ``marker_id`` (not framework 422).
+    """
+
+    marker_id: int | None = None
+
+
+class WorldEditDeleteLabelRequest(BaseModel):
+    """Route-local request for ``.../world-edits/delete-label`` (BG-23).
+
+    ``label_id`` is optional here only so missing/null reaches the
+    service as a typed 400 naming ``label_id`` (not framework 422).
+    """
+
+    label_id: int | None = None
+
+
+@router.post("/projects/{project_id}/world-edits/delete-route")
+def delete_world_route(
+    project_id: str, request: WorldEditDeleteRouteRequest
+) -> dict[str, Any]:
+    """Delete one route row (BG-23 ``delete_route``; no journey cascade)."""
+    try:
+        return _service().delete_world_route(project_id, request.route_id)
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/delete-marker")
+def delete_world_marker(
+    project_id: str, request: WorldEditDeleteMarkerRequest
+) -> dict[str, Any]:
+    """Delete one story marker row (BG-23 ``delete_marker``)."""
+    try:
+        return _service().delete_world_marker(project_id, request.marker_id)
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/delete-label")
+def delete_world_label(
+    project_id: str, request: WorldEditDeleteLabelRequest
+) -> dict[str, Any]:
+    """Delete one label row (BG-23 ``delete_label``)."""
+    try:
+        return _service().delete_world_label(project_id, request.label_id)
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# BG-24 river create / point edits / delete
+# ----------------------------------------------------------------------
+
+
+class WorldEditCreateRiverRequest(BaseModel):
+    """Request for ``.../world-edits/create-river`` (BG-24)."""
+
+    points: list[list[float]]
+    name: str | None = None
+
+
+class WorldEditInsertRiverPointRequest(BaseModel):
+    """Request for ``.../world-edits/insert-river-point`` (BG-24)."""
+
+    river_id: int
+    after_index: int
+    x: float
+    y: float
+
+
+class WorldEditDeleteRiverPointRequest(BaseModel):
+    """Request for ``.../world-edits/delete-river-point`` (BG-24)."""
+
+    river_id: int
+    point_index: int
+
+
+class WorldEditDeleteRiverRequest(BaseModel):
+    """Request for ``.../world-edits/delete-river`` (BG-24).
+
+    ``river_id`` is optional so missing/null reaches the service as a
+    typed 400 naming ``river_id`` (not framework 422).
+    """
+
+    river_id: int | None = None
+
+
+@router.post("/projects/{project_id}/world-edits/create-river")
+def create_world_river(
+    project_id: str, request: WorldEditCreateRiverRequest
+) -> dict[str, Any]:
+    """Create one river polyline (BG-24 ``create_river``)."""
+    try:
+        return _service().create_world_river(
+            project_id, request.points, name=request.name
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/insert-river-point")
+def insert_world_river_point(
+    project_id: str, request: WorldEditInsertRiverPointRequest
+) -> dict[str, Any]:
+    """Insert one river point after a segment (BG-24)."""
+    try:
+        return _service().insert_world_river_point(
+            project_id, request.river_id, request.after_index, request.x, request.y
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/delete-river-point")
+def delete_world_river_point(
+    project_id: str, request: WorldEditDeleteRiverPointRequest
+) -> dict[str, Any]:
+    """Delete one river point (BG-24; >= 2 floor)."""
+    try:
+        return _service().delete_world_river_point(
+            project_id, request.river_id, request.point_index
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/delete-river")
+def delete_world_river(
+    project_id: str, request: WorldEditDeleteRiverRequest
+) -> dict[str, Any]:
+    """Delete one river row (BG-24 ``delete_river``)."""
+    try:
+        return _service().delete_world_river(project_id, request.river_id)
     except TerraForgeError as exc:
         raise _world_edit_http_error(exc) from exc
 
