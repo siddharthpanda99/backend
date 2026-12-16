@@ -234,6 +234,31 @@ POSTs — the stateless sim rows are unaffected by sharing it.
 (tenant-only method, no service request model — the loot/equipment
 empty-body pattern); every other new row binds its service request
 model verbatim (audited).
+WORLD-HOST-ROUTES adds 2 rows (498 -> 500 routes) registering the
+``world-host`` segment over ``WorldHostService``
+(``mechanics/host/service_api.py`` — ``tick_world`` / ``get_world_state``
+only; both bind their service request models ``TickWorldRequest`` /
+``GetWorldStateRequest`` verbatim, audited). Excluded deliberately
+(see Signature deviations): ``dump_state`` / ``load_state`` /
+``register_adapter`` (and ``unregister_adapter`` /
+``restore_from_snapshots``) are host ops per the host ``service_api``
+docstring — composition-time / persistence-seam operations with no
+``@node`` wrapper, never HTTP-callable — while only the two tenant
+ops above are reachable over the wire. The segment joins
+``_STATEFUL_SEGMENTS``: its router singleton is the host composition
+root ``get_default_host()`` (see ``_service_for``), so every tick
+runs the same wired subsystem adapters and the same world state
+across POSTs.
+WORLD-HOST-PERSISTENCE wiring: the ``survival`` and ``psych``
+router singletons are constructed in ``_service_for`` with
+``snapshot_store=get_default_save_service()`` (lazy import inside the
+factory, avoiding import cycles at router load) and
+``restore_from_snapshots()`` is called exactly once at singleton
+creation. That restore call is guarded (try/except + warning log):
+a restore failure — damaged snapshot, store unavailable, flag off
+at first request — must never break router startup; the singleton
+is kept with whatever in-memory state it has and later ops gate /
+persist through the normal service paths.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -716,6 +741,20 @@ edits — out of scope for this router):
   per the slice instruction (the law ``export_state`` precedent of
   WAVE0-2/6-ROUTES), unlike the unlisted mobility/training/
   rpg-condition host ops above.
+- ``world-host`` (WORLD-HOST-ROUTES): ``tick_world`` /
+  ``get_world_state`` bind their service request models verbatim
+  (``TickWorldRequest`` ``dt`` / ``ctx`` / ``tenant_id`` exactly the
+  method signature; ``GetWorldStateRequest`` tenant-only — audited,
+  no route-local model needed). ``dump_state`` / ``load_state`` /
+  ``register_adapter`` / ``unregister_adapter`` /
+  ``restore_from_snapshots`` are host ops per the host ``service_api``
+  docstring (no ``@node`` wrappers; composition-time wiring and the
+  persistence seam) and deliberately get no route. ``survival`` /
+  ``psych`` persistence (WORLD-HOST-PERSISTENCE): their router
+  singletons take ``snapshot_store=get_default_save_service()``
+  (lazy import inside ``_service_for``) and restore once at creation
+  under a guarded try/except — a restore failure logs a warning and
+  never breaks router startup.
 """
 
 from __future__ import annotations
@@ -951,6 +990,11 @@ from common_lib.modules.game_engine.mechanics.food_web.service_api import (
     EcosystemStepRequest,
     FoodWebMechanicsService,
     KeystoneRemovalRequest,
+)
+from common_lib.modules.game_engine.mechanics.host.service_api import (
+    GetWorldStateRequest,
+    TickWorldRequest,
+    WorldHostService,
 )
 from common_lib.modules.game_engine.mechanics.hunting.service_api import (
     GetAnimalRequest,
@@ -4010,6 +4054,12 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ),
     ("builds", "dump_state", BuildsMechanicsService, _TenantOnlyRequest),
     ("builds", "load_state", BuildsMechanicsService, _BuildsLoadStateRequest),
+    # world-host (WORLD-HOST-ROUTES; STATEFUL — the singleton is the
+    # host composition root get_default_host(), see _service_for.
+    # dump_state / load_state / register_adapter (+ unregister /
+    # restore) are host ops per host service_api and get no route.)
+    ("world-host", "tick_world", WorldHostService, TickWorldRequest),
+    ("world-host", "get_world_state", WorldHostService, GetWorldStateRequest),
 )
 
 
@@ -4086,6 +4136,10 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # profiles, condition histories, flanking units/orders, sensor
 # profiles, the logistics system holder, the mutant registry, the
 # nav grid, the law-evidence worlds, build profiles/directors).
+# ``world-host`` (WORLD-HOST-ROUTES) is likewise present — the host
+# owns the unified world state + tick count + adapter registry its
+# tick/get-state ops depend on between POSTs; its singleton is the
+# host composition root ``get_default_host()`` (see ``_service_for``).
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset(
     {
@@ -4120,6 +4174,7 @@ _STATEFUL_SEGMENTS = frozenset(
         "training",
         "vehicles",
         "vehicles-combat",
+        "world-host",
         "economy",
     }
 )
@@ -4132,12 +4187,61 @@ def _service_for(segment: str, service_class: type) -> Any:
     Stateful segments get the lazily-created per-class module
     singleton (created on first request, reused thereafter);
     every other segment keeps the INT-3c per-request instantiation.
+    Special singleton constructions (each created exactly once, on
+    first request for that segment):
+
+    - ``destruction-nav``: wired with the save registry singleton as
+      its duck-typed snapshot store (MECHANICS-R5-ROUTES).
+    - ``survival`` / ``psych`` (WORLD-HOST-PERSISTENCE): wired with
+      ``snapshot_store=get_default_save_service()`` (lazy import
+      inside this factory to avoid cycles) and restored once via
+      ``restore_from_snapshots()`` under a guarded try/except — a
+      restore failure logs a warning and never breaks router startup.
+    - ``world-host`` (WORLD-HOST-ROUTES): the host composition root
+      ``get_default_host()`` singleton (lazy import inside this
+      factory), so tick/get-state share one wired world.
     """
     if segment not in _STATEFUL_SEGMENTS:
         return service_class()
     service = _SERVICE_SINGLETONS.get(service_class)
     if service is None:
-        if segment == "destruction-nav":
+        if segment == "world-host":
+            # WORLD-HOST-ROUTES: singleton = the host composition
+            # root factory (get_default_host exists in host
+            # service_api), which wires the real subsystem adapters.
+            from common_lib.modules.game_engine.mechanics.host.service_api import (
+                get_default_host,
+            )
+
+            service = get_default_host()
+        elif segment in ("survival", "psych"):
+            # WORLD-HOST-PERSISTENCE: wire the save registry singleton
+            # as the duck-typed snapshot store so every mutating op
+            # persists its dump_state envelope, then restore the
+            # latest snapshots once. The import is lazy (inside this
+            # factory) to avoid cycles at router load. Restore is
+            # guarded: failure (damaged snapshot, store down, flag
+            # off at first request) logs a warning and keeps the
+            # singleton — it must not break router startup.
+            # (Aliased local import: importing the bare name here would
+            # make it function-local and break the destruction-nav
+            # branch below, which uses the module-level import.)
+            from common_lib.modules.game_engine.mechanics.save.service_api import (
+                get_default_save_service as _get_default_save_service,
+            )
+
+            service = service_class(snapshot_store=_get_default_save_service())
+            try:
+                service.restore_from_snapshots()
+            except Exception as exc:  # restore must never break startup
+                logger.warning(
+                    "mechanics router: %s restore_from_snapshots failed at "
+                    "singleton creation — continuing with in-memory state: %s: %s",
+                    segment,
+                    type(exc).__name__,
+                    exc,
+                )
+        elif segment == "destruction-nav":
             # MECHANICS-R5-ROUTES: wire the save registry singleton as
             # the nav service's duck-typed snapshot store
             # (put_snapshot/get_snapshot) so persist_snapshot /

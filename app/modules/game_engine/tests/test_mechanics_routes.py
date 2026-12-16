@@ -182,8 +182,12 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # gated by SETTLEMENT_BUILDER_ENABLED inside the service) +
     # restore-on-start; the segment is now STATEFUL (its singleton owns
     # the builder persistence store restore-on-start reads).
-    assert len(post_routes) == 498
-    assert len(router.routes) == 498
+    # + 2 WORLD-HOST-ROUTES rows on the new world-host segment over
+    # WorldHostService (tick-world / get-world-state; dump/load/
+    # register-adapter host ops excluded — no @node, composition-time).
+    # world-host is STATEFUL (singleton = get_default_host()).
+    assert len(post_routes) == 500
+    assert len(router.routes) == 500
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -333,7 +337,7 @@ def test_wave0_2_6_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 481 == len(router.routes)
+    assert len(post_paths) == 500 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WAVE0_2_6_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -524,7 +528,7 @@ def test_mining_cosmos_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 481 == len(router.routes)
+    assert len(post_paths) == 500 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MINING_COSMOS_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -669,7 +673,7 @@ def test_space_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 481 == len(router.routes)
+    assert len(post_paths) == 500 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in SPACE_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -788,7 +792,7 @@ def test_mechanics_r4_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 481 == len(router.routes)
+    assert len(post_paths) == 500 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MECHANICS_R4_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -956,7 +960,7 @@ def test_mechanics_r5_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 481 == len(router.routes)
+    assert len(post_paths) == 500 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MECHANICS_R5_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -1195,3 +1199,132 @@ def test_mechanics_r5_flag_off_503_typed(client, monkeypatch):
     detail = resp.json()["detail"]
     assert "disabled" in detail["error"].lower()
     assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+# ----------------------------------------------------------------------
+# WORLD-HOST-ROUTES: world-host registration (2 rows, 498 -> 500).
+# tick_world / get_world_state only — dump_state / load_state /
+# register_adapter (+ unregister / restore) are host ops per the host
+# service_api docstring (no @node; composition-time / persistence
+# seam) and deliberately get no route. The segment is stateful: its
+# router singleton is get_default_host() (see _service_for).
+# WORLD-HOST-PERSISTENCE: survival / psych router singletons are
+# constructed with snapshot_store=get_default_save_service() and
+# restored once at creation (guarded) — pinned by the wiring test.
+# ----------------------------------------------------------------------
+
+WORLD_HOST_SEGMENT_COUNTS = {
+    "world-host": 2,
+}
+
+
+def test_world_host_registered_counts_and_stateful(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 500 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    for segment, expected in WORLD_HOST_SEGMENT_COUNTS.items():
+        actual = {p for p in paths if p.startswith(f"/{segment}/")}
+        assert len(actual) == expected, segment
+    # Singleton decision: the host owns the unified world state +
+    # tick count + adapter registry between POSTs.
+    assert "world-host" in _STATEFUL_SEGMENTS
+    assert "/world-host/tick-world" in paths
+    assert "/world-host/get-world-state" in paths
+    # Exclusions: the host dump/load/register ops get no route.
+    assert "/world-host/dump-state" not in paths
+    assert "/world-host/load-state" not in paths
+    assert "/world-host/register-adapter" not in paths
+    assert "/world-host/unregister-adapter" not in paths
+    assert "/world-host/restore-from-snapshots" not in paths
+
+
+def test_world_host_get_state_and_tick_smoke(client):
+    # Real default host (router singleton = get_default_host()): the
+    # composition root wires every subsystem adapter, so a state read
+    # lists them and a dt=0 tick succeeds (200 — status may be "ok"
+    # or "partial" if a subsystem adapter reports an error on the
+    # empty world; the tick itself must never 404/500).
+    state = client.post(f"{BASE}/world-host/get-world-state", json={})
+    assert state.status_code == 200, state.text
+    sbody = state.json()
+    assert sbody["status"] == "ok"
+    assert set(sbody["adapters"]) >= {
+        "survival",
+        "psych",
+        "crowd",
+        "hunting",
+        "infection",
+        "factions",
+        "law",
+    }
+
+    ticked = client.post(f"{BASE}/world-host/tick-world", json={"dt": 0.0})
+    assert ticked.status_code == 200, ticked.text
+    tbody = ticked.json()
+    assert tbody["status"] in ("ok", "partial")
+    assert tbody["tick_count"] >= 1
+    assert tbody["dt"] == pytest.approx(0.0)
+    assert "states" in tbody
+    assert "events" in tbody
+
+
+def test_world_host_flag_off_503_typed(client, monkeypatch):
+    # Registered route (503, not 404) gated inside the service on
+    # GAME_ENGINE_ENABLED directly (no sub-flag) — the wave0 pattern.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(f"{BASE}/world-host/tick-world", json={"dt": 0.0})
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+def test_survival_psych_router_singleton_persistence_wiring():
+    # WORLD-HOST-PERSISTENCE: _service_for constructs the survival /
+    # psych singletons with snapshot_store=get_default_save_service()
+    # (lazy import inside the factory) and restores once at creation.
+    # A mutating tick on the router singleton must therefore land a
+    # snapshot in the shared save registry; created rows are deleted
+    # afterwards so the durable store is left as found.
+    from app.modules.game_engine.routes.mechanics_router import _service_for
+    from common_lib.modules.game_engine.mechanics.psych.service_api import (
+        PsychMechanicsService,
+    )
+    from common_lib.modules.game_engine.mechanics.save.service_api import (
+        get_default_save_service,
+    )
+    from common_lib.modules.game_engine.mechanics.survival.service_api import (
+        SurvivalMechanicsService,
+    )
+
+    save_service = get_default_save_service()
+    before_ids = {
+        row["snapshot_id"]
+        for row in save_service.list_snapshots(service_name="survival")["snapshots"]
+    }
+
+    service = _service_for("survival", SurvivalMechanicsService)
+    assert getattr(service, "_snapshot_store", None) is not None
+    psych_service = _service_for("psych", PsychMechanicsService)
+    assert getattr(psych_service, "_snapshot_store", None) is not None
+
+    new_rows = []
+    try:
+        result = service.tick_physiology(
+            profile_id="world-host-survival-wire-profile", dt_seconds=1.0
+        )
+        assert result["status"] == "ok"
+        after = save_service.list_snapshots(service_name="survival")["snapshots"]
+        new_rows = [row for row in after if row["snapshot_id"] not in before_ids]
+        assert new_rows, (
+            "survival tick did not persist a snapshot via the router singleton"
+        )
+    finally:
+        for row in new_rows:
+            save_service.delete_snapshot(row["snapshot_id"])
