@@ -44,6 +44,10 @@ from common_lib.modules.game_configurator.schemas import (
     GcMechanicAttachUpsert,
     GcMechanicConfigPut,
     GcProfileUpsert,
+    GcPromptCreate,
+    GcPromptDuplicateRequest,
+    GcPromptRenderRequest,
+    GcPromptSeedRequest,
     GcQuestTriggerUpsert,
     GcQuestUpsert,
     GcRelationshipUpsert,
@@ -522,3 +526,112 @@ async def get_agent_memory(entity_key: str) -> Any:
 async def record_agent_memory(body: GcAgentMemoryRecord) -> Any:
     """Merge one agent-memory update (kindness/familiarity add, secrets union)."""
     return _call(_service().record_agent_memory, body.entity_key, body.memory)
+
+
+# ----------------------------------------------------------------------
+# Centralized prompt mapping / prompt library (wave 10)
+# ----------------------------------------------------------------------
+
+
+@router.post("/prompts")
+async def upsert_prompt_route(body: GcPromptCreate) -> Any:
+    """Create-or-replace one prompt entry (template-strict; master demotes rivals)."""
+    return _call(_service().upsert_prompt, body.model_dump())
+
+
+@router.get("/prompts")
+async def list_prompts_route(
+    system_key: str | None = Query(default=None),
+    tool_key: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    kind: str | None = Query(default=None),
+    q: str | None = Query(default=None),
+    enabled: bool | None = Query(default=None),
+    include_all_categories: bool = Query(default=False),
+) -> Any:
+    """List prompts; category omitted (or include_all_categories) = whole library."""
+    return _call(
+        _service().list_prompts,
+        system_key=system_key,
+        tool_key=tool_key,
+        category=category,
+        kind=kind,
+        q=q,
+        enabled=enabled,
+        include_all_categories=include_all_categories,
+    )
+
+
+@router.get("/prompts/master")
+async def get_master_prompt_route(
+    system: str = Query(...),
+    tool: str = Query(...),
+) -> Any:
+    """Fetch the enabled master prompt for ?system=&tool= (null when unset)."""
+    return _call(_service().get_master_prompt, system, tool)
+
+
+@router.get("/prompts/{prompt_id}")
+async def get_prompt_route(prompt_id: str) -> Any:
+    """Fetch one prompt entry (404 typed when missing)."""
+    return _call(_service().get_prompt, prompt_id)
+
+
+@router.delete("/prompts/{prompt_id}")
+async def delete_prompt_route(prompt_id: str) -> Any:
+    """Delete one prompt entry."""
+    return _call(_service().delete_prompt, prompt_id)
+
+
+@router.post("/prompts/{prompt_id}/master")
+async def set_master_prompt_route(prompt_id: str) -> Any:
+    """Promote one prompt to master for its (system, tool) pair (rivals demoted)."""
+    return _call(_service().set_master_prompt, prompt_id)
+
+
+@router.post("/prompts/{prompt_id}/duplicate")
+async def duplicate_prompt_route(prompt_id: str, body: GcPromptDuplicateRequest) -> Any:
+    """Copy one prompt entry (new id; kind defaults to library)."""
+    return _call(_service().duplicate_prompt, prompt_id, body.model_dump())
+
+
+@router.post("/prompts/render")
+async def render_prompt_route(body: GcPromptRenderRequest) -> Any:
+    """Render the master prompt for a pair (404 when no master); missing vars listed."""
+    return _call(
+        _service().render_prompt,
+        body.system_key,
+        body.tool_key,
+        entity_key=body.entity_key,
+        variables=body.variables,
+        prompt_ids=body.prompt_ids,
+        include_library=body.include_library,
+        record=body.record,
+    )
+
+
+@router.post("/prompts/seed-masters")
+async def seed_master_prompts_route(body: GcPromptSeedRequest | None = None) -> Any:
+    """Idempotently seed the 12 directed master prompts (force replaces)."""
+    return _call(
+        _service().seed_master_prompts, force=bool(body.force) if body else False
+    )
+
+
+@router.get("/prompt-injections")
+async def list_prompt_injections_route(
+    system_key: str | None = Query(default=None),
+    tool_key: str | None = Query(default=None),
+    entity_key: str | None = Query(default=None),
+    prompt_id: str | None = Query(default=None),
+    limit: int = Query(default=100),
+) -> Any:
+    """List prompt-injection audit rows, newest first."""
+    return _call(
+        _service().list_prompt_injections,
+        system_key=system_key,
+        tool_key=tool_key,
+        entity_key=entity_key,
+        prompt_id=prompt_id,
+        limit=limit,
+    )
