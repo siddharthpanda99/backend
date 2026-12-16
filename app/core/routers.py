@@ -1136,6 +1136,11 @@ def register_routers(
 
         return router
 
+    def _game_configurator_router():
+        from app.modules.game_configurator.routes import router
+
+        return router
+
     def _video_processing_router():
         from app.modules.video_processing.routes import router
 
@@ -2416,6 +2421,14 @@ def register_routers(
             "auth": False,
             "module": "game_engine",
             "feature_flag": "GAME_ENGINE_ENABLED",
+        },
+        {
+            "router": _game_configurator_router,
+            "prefix": "/game-configurator",
+            "tags": ["GameConfigurator"],
+            "auth": True,
+            "module": "game_configurator",
+            "feature_flag": "GAME_CONFIGURATOR_ENABLED",
         },
         {
             "router": _video_processing_router,

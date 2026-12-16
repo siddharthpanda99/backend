@@ -30,7 +30,8 @@
   "none": null,
   "minimal": [],
   "game": [
-   "game_engine"
+   "game_engine",
+   "game_configurator"
   ],
   "creative": [
    "image_processing",
@@ -80,7 +81,8 @@
    "memory",
    "knowledge_engine",
    "knowledge_hub",
-   "connectors"
+   "connectors",
+   "game_configurator"
   ],
   "audio": [
    "audio",
