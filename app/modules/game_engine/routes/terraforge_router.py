@@ -4317,6 +4317,24 @@ def generate_world_and_bake(request: GenerateWorldAndBakeRequest) -> dict[str, A
 #   {marker_id, x, y}                     (SemanticWorld.story_markers)
 # - BG-20 ``POST .../world-edits/rename-label``
 #   {label_id, text}                      (SemanticWorld.labels text)
+# - BG-21 ``POST .../world-edits/move-journey-point``
+#   {journey_id, segment_index, point_index, x, y}
+#                                         (interior points only;
+#                                          endpoints -> typed 400
+#                                          endpoint-locked; TF-ED-27)
+# - BG-21 ``POST .../world-edits/insert-journey-point``
+#   {journey_id, segment_index, after_index, x, y}
+#                                         (after_index = segment-local
+#                                          index, valid 0..len-2)
+# - BG-21 ``POST .../world-edits/delete-journey-point``
+#   {journey_id, segment_index, point_index}
+#                                         (interior only; >= 2 points
+#                                          floor per segment)
+# - BG-21 ``POST .../world-edits/set-journey-segment-visible``
+#   {journey_id, segment_index, visible}
+#                                         (persisted additive
+#                                          ``visible`` key on the
+#                                          BG-17 segment dict)
 #
 # Store choice: the service operates on the *project-stored* world
 # (``ProjectFile.semantic_world`` via the existing projects store —
@@ -4719,6 +4737,138 @@ def rename_world_label(
     """Rename one stored label's text (BG-20 ``rename_label``)."""
     try:
         return _service().rename_world_label(project_id, request.label_id, request.text)
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# BG-21 journey segment edits (thin; appended after the BG-20
+# handlers, sole owner this wave)
+# ----------------------------------------------------------------------
+#
+# TF-ED-27 journey-editor persistence (BG-20 deferred journey
+# addressing). Addressing is (``journey_id``, 0-based
+# ``segment_index``, point index) over the BG-17 lite journey
+# dicts on ``SemanticWorld.journeys``. Unknown journey/segment ->
+# ``WorldEditNotFoundError`` 404 (kinds ``journey`` /
+# ``journey_segment`` via ``_world_edit_http_error``); endpoint
+# move/delete, min-points, index/coordinate range -> typed 400
+# from the service; flag gate (503) lives in the service. Point
+# edits do not rewrite the journey ``route_points`` polyline;
+# ``set-journey-segment-visible`` persists the additive
+# ``visible`` key on the segment dict only (absent = visible).
+
+
+class WorldEditMoveJourneyPointRequest(BaseModel):
+    """Route-local request for ``.../world-edits/move-journey-point`` (BG-21).
+
+    ``x``/``y`` carry no range constraint here: the service owns
+    the [0, 1] check as a typed 400 naming the field (BG-20
+    precedent). Interior points only — endpoints are burg coords
+    and refuse typed ``endpoint-locked`` in the service.
+    """
+
+    journey_id: int
+    segment_index: int
+    point_index: int
+    x: float
+    y: float
+
+
+class WorldEditInsertJourneyPointRequest(BaseModel):
+    """Route-local request for ``.../world-edits/insert-journey-point`` (BG-21).
+
+    ``after_index`` is the segment-local index (TF-ED-27): the new
+    point lands at ``after_index + 1``. Range validation lives in
+    the service as a typed 400 naming ``after_index``.
+    """
+
+    journey_id: int
+    segment_index: int
+    after_index: int
+    x: float
+    y: float
+
+
+class WorldEditDeleteJourneyPointRequest(BaseModel):
+    """Route-local request for ``.../world-edits/delete-journey-point`` (BG-21)."""
+
+    journey_id: int
+    segment_index: int
+    point_index: int
+
+
+class WorldEditSetJourneySegmentVisibleRequest(BaseModel):
+    """Route-local request for ``.../set-journey-segment-visible`` (BG-21).
+
+    Persists the additive ``visible`` bool on one BG-17 segment
+    dict; the service rejects non-bools as a typed 400 naming
+    ``visible``.
+    """
+
+    journey_id: int
+    segment_index: int
+    visible: bool
+
+
+@router.post("/projects/{project_id}/world-edits/move-journey-point")
+def move_world_journey_point(
+    project_id: str, request: WorldEditMoveJourneyPointRequest
+) -> dict[str, Any]:
+    """Move one interior journey-segment point (BG-21 ``move_journey_point``)."""
+    try:
+        return _service().move_world_journey_point(
+            project_id,
+            request.journey_id,
+            request.segment_index,
+            request.point_index,
+            request.x,
+            request.y,
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/insert-journey-point")
+def insert_world_journey_point(
+    project_id: str, request: WorldEditInsertJourneyPointRequest
+) -> dict[str, Any]:
+    """Insert one journey-segment point (BG-21 ``insert_journey_point``)."""
+    try:
+        return _service().insert_world_journey_point(
+            project_id,
+            request.journey_id,
+            request.segment_index,
+            request.after_index,
+            request.x,
+            request.y,
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/delete-journey-point")
+def delete_world_journey_point(
+    project_id: str, request: WorldEditDeleteJourneyPointRequest
+) -> dict[str, Any]:
+    """Delete one interior journey-segment point (BG-21; >= 2 floor)."""
+    try:
+        return _service().delete_world_journey_point(
+            project_id, request.journey_id, request.segment_index, request.point_index
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/set-journey-segment-visible")
+def set_world_journey_segment_visible(
+    project_id: str, request: WorldEditSetJourneySegmentVisibleRequest
+) -> dict[str, Any]:
+    """Set one journey segment's persisted ``visible`` flag (BG-21)."""
+    try:
+        return _service().set_world_journey_segment_visible(
+            project_id, request.journey_id, request.segment_index, request.visible
+        )
     except TerraForgeError as exc:
         raise _world_edit_http_error(exc) from exc
 

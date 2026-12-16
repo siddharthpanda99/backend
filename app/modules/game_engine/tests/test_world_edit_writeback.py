@@ -169,6 +169,49 @@ def _world_body() -> dict:
                     "entity_id": None,
                 },
             ],
+            # BG-21 additive fixture rows: journey 1 (BG-17 lite +
+            # two typed segments — segment 0 carries 3 points so it
+            # has an interior point, segment 1 exactly 2 points, the
+            # delete floor) and journey 2 (legacy lite row with NO
+            # ``segments`` key).
+            "journeys": [
+                {
+                    "id": 1,
+                    "name": "Alpha Town to Beta Town",
+                    "route_points": [[0.1, 0.1], [0.4, 0.2], [0.8, 0.8], [0.9, 0.9]],
+                    "burg_ids": [1, 2],
+                    "transport": "horse",
+                    "segments": [
+                        {
+                            "id": 1,
+                            "name": "Alpha Town → Beta Town",
+                            "from_burg_id": 1,
+                            "to_burg_id": 2,
+                            "from_cell_id": 0,
+                            "to_cell_id": 2,
+                            "transport": "horse",
+                            "points": [[0.1, 0.1], [0.4, 0.2], [0.8, 0.8]],
+                        },
+                        {
+                            "id": 2,
+                            "name": "Beta Town → Beta Town",
+                            "from_burg_id": 2,
+                            "to_burg_id": 2,
+                            "from_cell_id": 2,
+                            "to_cell_id": 2,
+                            "transport": "foot",
+                            "points": [[0.8, 0.8], [0.9, 0.9]],
+                        },
+                    ],
+                },
+                {
+                    "id": 2,
+                    "name": "Legacy Walk",
+                    "route_points": [[0.1, 0.1], [0.8, 0.8]],
+                    "burg_ids": [1, 2],
+                    "transport": "foot",
+                },
+            ],
         },
     }
 
@@ -731,3 +774,398 @@ class TestEntityEditsBG20Guards:
         stored = projects.get(pid)
         assert stored["semantic_world"]["routes"] == before["routes"]
         assert stored["semantic_world"]["provinces"] == before["provinces"]
+
+
+class TestJourneyEditsBG21Roundtrip:
+    """BG-21 journey-segment point edits + persisted visibility."""
+
+    def test_move_journey_point_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        resp = _edit(
+            client,
+            pid,
+            "move-journey-point",
+            {
+                "journey_id": 1,
+                "segment_index": 0,
+                "point_index": 1,
+                "x": 0.25,
+                "y": 0.75,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "move_journey_point"
+        assert body["journey_id"] == 1 and body["segment_index"] == 0
+        assert body["point_index"] == 1
+        assert body["previous"] == pytest.approx([0.4, 0.2])
+        assert body["x"] == 0.25 and body["y"] == 0.75
+        assert body["point_count"] == 3
+
+        journey = _row(_get_world(client, pid)["journeys"], 1)
+        segment = journey["segments"][0]
+        assert segment["points"][1] == pytest.approx([0.25, 0.75])
+        # Endpoints (burg coords) + sibling segment untouched.
+        assert segment["points"][0] == pytest.approx([0.1, 0.1])
+        assert segment["points"][2] == pytest.approx([0.8, 0.8])
+        assert journey["segments"][1]["points"] == [[0.8, 0.8], [0.9, 0.9]]
+        # The lite journey polyline is NOT rewritten by a segment edit.
+        assert journey["route_points"] == [
+            [0.1, 0.1],
+            [0.4, 0.2],
+            [0.8, 0.8],
+            [0.9, 0.9],
+        ]
+        assert journey["burg_ids"] == [1, 2]
+        # A point edit adds no ``visible`` key to the BG-17 row.
+        assert "visible" not in segment
+
+    def test_insert_then_delete_journey_point_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        inserted = _edit(
+            client,
+            pid,
+            "insert-journey-point",
+            {"journey_id": 1, "segment_index": 0, "after_index": 1, "x": 0.6, "y": 0.5},
+        )
+        assert inserted.status_code == 200, inserted.text
+        body = inserted.json()
+        assert body["op"] == "insert_journey_point"
+        assert body["after_index"] == 1 and body["point_index"] == 2
+        assert body["point_count"] == 4
+        journey = _row(_get_world(client, pid)["journeys"], 1)
+        assert journey["segments"][0]["points"] == [
+            [0.1, 0.1],
+            [0.4, 0.2],
+            [0.6, 0.5],
+            [0.8, 0.8],
+        ]
+
+        deleted = _edit(
+            client,
+            pid,
+            "delete-journey-point",
+            {"journey_id": 1, "segment_index": 0, "point_index": 2},
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["previous"] == pytest.approx([0.6, 0.5])
+        assert deleted.json()["point_count"] == 3
+        journey = _row(_get_world(client, pid)["journeys"], 1)
+        assert journey["segments"][0]["points"] == [[0.1, 0.1], [0.4, 0.2], [0.8, 0.8]]
+
+    def test_delete_interior_journey_point_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        resp = _edit(
+            client,
+            pid,
+            "delete-journey-point",
+            {"journey_id": 1, "segment_index": 0, "point_index": 1},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["previous"] == pytest.approx([0.4, 0.2])
+        journey = _row(_get_world(client, pid)["journeys"], 1)
+        assert journey["segments"][0]["points"] == [[0.1, 0.1], [0.8, 0.8]]
+
+    def test_set_journey_segment_visible_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        hidden = _edit(
+            client,
+            pid,
+            "set-journey-segment-visible",
+            {"journey_id": 1, "segment_index": 0, "visible": False},
+        )
+        assert hidden.status_code == 200, hidden.text
+        body = hidden.json()
+        assert body["op"] == "set_journey_segment_visible"
+        assert body["journey_id"] == 1 and body["segment_index"] == 0
+        assert body["visible"] is False
+        # Key was absent before the edit (BG-17 default-visible).
+        assert body["previous_visible"] is None
+
+        journey = _row(_get_world(client, pid)["journeys"], 1)
+        assert journey["segments"][0]["visible"] is False
+        # Only the edited segment gained the key.
+        assert "visible" not in journey["segments"][1]
+        assert journey["segments"][0]["points"] == [[0.1, 0.1], [0.4, 0.2], [0.8, 0.8]]
+
+        shown = _edit(
+            client,
+            pid,
+            "set-journey-segment-visible",
+            {"journey_id": 1, "segment_index": 0, "visible": True},
+        )
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["previous_visible"] is False
+        journey = _row(_get_world(client, pid)["journeys"], 1)
+        assert journey["segments"][0]["visible"] is True
+        # The legacy journey still carries no ``segments``/``visible``.
+        legacy = _row(_get_world(client, pid)["journeys"], 2)
+        assert "segments" not in legacy
+
+
+class TestJourneyEditsBG21Guards:
+    def test_endpoint_move_and_delete_refused_400_endpoint_locked(
+        self, client, edit_root
+    ):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        cases = [
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "point_index": 0,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+            ),
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "point_index": 2,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+            ),
+            (
+                "delete-journey-point",
+                {"journey_id": 1, "segment_index": 0, "point_index": 0},
+            ),
+            (
+                "delete-journey-point",
+                {"journey_id": 1, "segment_index": 0, "point_index": 2},
+            ),
+        ]
+        for op, body in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 400, (op, body, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["field"] == "point_index", (op, details)
+            assert details["reason"] == "endpoint-locked", (op, details)
+            assert details["journey_id"] == 1 and details["segment_index"] == 0
+        assert _get_world(client, pid) == before
+
+    def test_delete_two_point_segment_refused_400_min_points(self, client, edit_root):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        # Segment 1 stores exactly 2 points: the floor fires BEFORE
+        # the endpoint lock (TF-ED-27 guard order).
+        resp = _edit(
+            client,
+            pid,
+            "delete-journey-point",
+            {"journey_id": 1, "segment_index": 1, "point_index": 0},
+        )
+        assert resp.status_code == 400, resp.text
+        details = resp.json()["detail"]["details"]
+        assert details["field"] == "point_index"
+        assert details["reason"] == "min-points"
+        assert details["journey_id"] == 1 and details["segment_index"] == 1
+        assert details["point_count"] == 2
+        assert _get_world(client, pid) == before
+
+    def test_index_and_coord_guards_400_field_pinned(self, client, edit_root):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        cases = [
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "point_index": 99,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+                "point_index",
+            ),
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "point_index": -1,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+                "point_index",
+            ),
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "point_index": 1,
+                    "x": 1.5,
+                    "y": 0.5,
+                },
+                "x",
+            ),
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "point_index": 1,
+                    "x": 0.5,
+                    "y": -0.1,
+                },
+                "y",
+            ),
+            (
+                "insert-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "after_index": 2,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+                "after_index",
+            ),
+            (
+                "insert-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 0,
+                    "after_index": -1,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+                "after_index",
+            ),
+            (
+                "delete-journey-point",
+                {"journey_id": 1, "segment_index": 0, "point_index": 99},
+                "point_index",
+            ),
+        ]
+        for op, body, field in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 400, (op, body, resp.text)
+            assert resp.json()["detail"]["details"]["field"] == field, (
+                op,
+                body,
+                resp.text,
+            )
+        assert _get_world(client, pid) == before
+
+    def test_unknown_journey_and_segment_404_with_kind(self, client, edit_root):
+        pid = _create_project(client)
+        journey_cases = [
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 999,
+                    "segment_index": 0,
+                    "point_index": 1,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+            ),
+            (
+                "insert-journey-point",
+                {
+                    "journey_id": 999,
+                    "segment_index": 0,
+                    "after_index": 0,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+            ),
+            (
+                "delete-journey-point",
+                {"journey_id": 999, "segment_index": 0, "point_index": 1},
+            ),
+            (
+                "set-journey-segment-visible",
+                {"journey_id": 999, "segment_index": 0, "visible": False},
+            ),
+        ]
+        for op, body in journey_cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 404, (op, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["kind"] == "journey", (op, details)
+            assert details["journey_id"] == 999, (op, details)
+
+        segment_cases = [
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 99,
+                    "point_index": 1,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+            ),
+            (
+                "insert-journey-point",
+                {
+                    "journey_id": 1,
+                    "segment_index": 99,
+                    "after_index": 0,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+            ),
+            (
+                "delete-journey-point",
+                {"journey_id": 1, "segment_index": 99, "point_index": 1},
+            ),
+            (
+                "set-journey-segment-visible",
+                {"journey_id": 1, "segment_index": 99, "visible": False},
+            ),
+            # Legacy journey 2 carries no ``segments`` key at all.
+            (
+                "set-journey-segment-visible",
+                {"journey_id": 2, "segment_index": 0, "visible": False},
+            ),
+            (
+                "move-journey-point",
+                {
+                    "journey_id": 2,
+                    "segment_index": 0,
+                    "point_index": 1,
+                    "x": 0.5,
+                    "y": 0.5,
+                },
+            ),
+        ]
+        for op, body in segment_cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 404, (op, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["kind"] == "journey_segment", (op, details)
+            assert details["journey_id"] == body["journey_id"], (op, details)
+            assert details["segment_index"] == body["segment_index"], (op, details)
+            assert details["journey_segment_id"] == body["segment_index"], (op, details)
+
+    def test_flag_off_503_and_nothing_written(self, client, edit_root, monkeypatch):
+        _root, projects, _versions = edit_root
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        monkeypatch.setenv("TERRAFORGE_ENABLED", "0")
+        resp = _edit(
+            client,
+            pid,
+            "move-journey-point",
+            {"journey_id": 1, "segment_index": 0, "point_index": 1, "x": 0.5, "y": 0.5},
+        )
+        assert resp.status_code == 503, resp.text
+        resp = _edit(
+            client,
+            pid,
+            "set-journey-segment-visible",
+            {"journey_id": 1, "segment_index": 0, "visible": False},
+        )
+        assert resp.status_code == 503, resp.text
+        # Nothing written (checked via the store: GET is itself 503
+        # while the flag is off).
+        stored = projects.get(pid)
+        assert stored["semantic_world"]["journeys"] == before["journeys"]
