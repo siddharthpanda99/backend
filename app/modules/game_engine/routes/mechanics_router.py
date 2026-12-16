@@ -212,6 +212,28 @@ persist/restore). Its router singleton is constructed with
 ``snapshot_store=get_default_save_service()`` (see ``_service_for``)
 so ``persist_snapshot`` / ``restore_snapshot`` are wired to the save
 registry instead of typed-erroring not-configured.
+SETTLEMENT-BUILDER-ROUTES adds 17 rows (481 -> 498 routes) completing
+the existing ``settlement`` segment over ``SettlementMechanicsService``
+(``mechanics/settlement/service_api.py``): the 8 supply-lines/themes
+rows (``transport-report-to-supply-edges`` / ``shared-stocks-by-class`` /
+``cover-deficit`` / ``settlement-theme-catalogue`` /
+``settlement-themes-for`` / ``settlement-theme-by-id`` /
+``catalogue-is-disjoint-from-ssot-c`` / ``select-settlement-theme``),
+the 8 builder rows (``building-catalogue`` / ``building-def-by-id`` /
+``settlement-presets`` / ``adapt-parcel`` / ``place-building`` /
+``store-building`` / ``scrap-building`` / ``move-building``, gated inside
+the service by ``SETTLEMENT_BUILDER_ENABLED`` parent-chained to
+``GAME_ENGINE_ENABLED``) and ``restore-on-start`` (the builder
+persistence host op; ``profile_id`` rides the builder request models'
+explicit field into the service). The segment joins
+``_STATEFUL_SEGMENTS``: the router singleton owns the settlement
+persistence store (in-memory by default; durable when the service is
+constructed with a ``db_url``) that ``restore-on-start`` reads across
+POSTs — the stateless sim rows are unaffected by sharing it.
+``building-catalogue`` binds the shared ``_TenantOnlyRequest``
+(tenant-only method, no service request model — the loot/equipment
+empty-body pattern); every other new row binds its service request
+model verbatim (audited).
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -1163,10 +1185,26 @@ from common_lib.modules.game_engine.mechanics.security.service_api import (
     TriggerAlarmRequest,
 )
 from common_lib.modules.game_engine.mechanics.settlement.service_api import (
+    AdaptParcelRequest,
+    BuildingDefByIdRequest,
+    CoverDeficitRequest,
+    MoveBuildingRequest,
+    PlaceBuildingRequest,
+    RestoreOnStartRequest,
+    ScrapBuildingRequest,
+    SelectSettlementThemeRequest,
     SettlementMechanicsService,
+    SettlementPresetsRequest,
+    SettlementThemeByIdRequest,
+    SettlementThemeCatalogueRequest,
+    SettlementThemeDisjointRequest,
+    SettlementThemesForRequest,
+    SharedStocksByClassRequest,
     SolveUtilitiesRequest,
+    StoreBuildingRequest,
     SupplySharingRequest,
     TickSimulationRequest,
+    TransportReportToSupplyEdgesRequest,
     ValidatePlacementRequest,
 )
 from common_lib.modules.game_engine.mechanics.social.service_api import (
@@ -2370,6 +2408,84 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         TickSimulationRequest,
     ),
     ("settlement", "supply_sharing", SettlementMechanicsService, SupplySharingRequest),
+    # settlement supply-lines / themes / builder remainders (T050 routes;
+    # segment is STATEFUL now — the singleton owns the persistence store
+    # restore_on_start reads; the stateless sim ops above are unaffected.
+    # building_catalogue is tenant-only -> shared _TenantOnlyRequest, the
+    # loot/equipment empty-body pattern. Builder ops gate additionally on
+    # SETTLEMENT_BUILDER_ENABLED inside the service.)
+    (
+        "settlement",
+        "transport_report_to_supply_edges",
+        SettlementMechanicsService,
+        TransportReportToSupplyEdgesRequest,
+    ),
+    (
+        "settlement",
+        "shared_stocks_by_class",
+        SettlementMechanicsService,
+        SharedStocksByClassRequest,
+    ),
+    ("settlement", "cover_deficit", SettlementMechanicsService, CoverDeficitRequest),
+    (
+        "settlement",
+        "settlement_theme_catalogue",
+        SettlementMechanicsService,
+        SettlementThemeCatalogueRequest,
+    ),
+    (
+        "settlement",
+        "settlement_themes_for",
+        SettlementMechanicsService,
+        SettlementThemesForRequest,
+    ),
+    (
+        "settlement",
+        "settlement_theme_by_id",
+        SettlementMechanicsService,
+        SettlementThemeByIdRequest,
+    ),
+    (
+        "settlement",
+        "catalogue_is_disjoint_from_ssot_c",
+        SettlementMechanicsService,
+        SettlementThemeDisjointRequest,
+    ),
+    (
+        "settlement",
+        "select_settlement_theme",
+        SettlementMechanicsService,
+        SelectSettlementThemeRequest,
+    ),
+    (
+        "settlement",
+        "building_catalogue",
+        SettlementMechanicsService,
+        _TenantOnlyRequest,
+    ),
+    (
+        "settlement",
+        "building_def_by_id",
+        SettlementMechanicsService,
+        BuildingDefByIdRequest,
+    ),
+    (
+        "settlement",
+        "settlement_presets",
+        SettlementMechanicsService,
+        SettlementPresetsRequest,
+    ),
+    ("settlement", "adapt_parcel", SettlementMechanicsService, AdaptParcelRequest),
+    ("settlement", "place_building", SettlementMechanicsService, PlaceBuildingRequest),
+    ("settlement", "store_building", SettlementMechanicsService, StoreBuildingRequest),
+    ("settlement", "scrap_building", SettlementMechanicsService, ScrapBuildingRequest),
+    ("settlement", "move_building", SettlementMechanicsService, MoveBuildingRequest),
+    (
+        "settlement",
+        "restore_on_start",
+        SettlementMechanicsService,
+        RestoreOnStartRequest,
+    ),
     # magic
     ("magic", "can_cast", MagicMechanicsService, CanCastRequest),
     ("magic", "pay_cast", MagicMechanicsService, PayCastRequest),
@@ -3996,6 +4112,7 @@ _STATEFUL_SEGMENTS = frozenset(
         "rpg-condition",
         "save",
         "security",
+        "settlement",
         "space",
         "stealth-sensors",
         "survival",

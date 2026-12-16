@@ -171,8 +171,19 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # bind where the service_api layer defines none or a service
     # model's field names mismatch the method signature, per the
     # router docstring's Signature deviations).
-    assert len(post_routes) == 481
-    assert len(router.routes) == 481
+    # + 17 SETTLEMENT-BUILDER-ROUTES rows on the existing settlement
+    # segment over SettlementMechanicsService: 8 supply-lines/themes
+    # (transport-report-to-supply-edges / shared-stocks-by-class /
+    # cover-deficit / settlement-theme-catalogue / settlement-themes-for /
+    # settlement-theme-by-id / catalogue-is-disjoint-from-ssot-c /
+    # select-settlement-theme) + 8 builder rows (building-catalogue /
+    # building-def-by-id / settlement-presets / adapt-parcel /
+    # place-building / store-building / scrap-building / move-building,
+    # gated by SETTLEMENT_BUILDER_ENABLED inside the service) +
+    # restore-on-start; the segment is now STATEFUL (its singleton owns
+    # the builder persistence store restore-on-start reads).
+    assert len(post_routes) == 498
+    assert len(router.routes) == 498
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -1094,6 +1105,82 @@ def test_builds_create_profile_happy(client):
     body = resp.json()
     assert body["status"] == "ok"
     assert body["build_id"] == "r5-build-1"
+
+
+# --- settlement builder segment (SETTLEMENT-BUILDER-ROUTES) ---
+# The segment is stateful (router singleton owns the persistence
+# store), so place -> restore continuity holds across POSTs; unique
+# profile ids keep these rows independent of the shared singleton.
+
+
+def test_settlement_builder_catalogue_presets_200(client):
+    resp = client.post(f"{BASE}/settlement/building-catalogue", json={})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["count"] == 12
+
+    resp = client.post(f"{BASE}/settlement/settlement-presets", json={})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["count"] == 4
+
+
+def test_settlement_place_restore_continuity(client):
+    state = {
+        "id": "routes-s1",
+        "parcels": [
+            {
+                "parcel_id": 1,
+                "zone": "residential",
+                "bounds": {"x": 0, "y": 0, "w": 40, "d": 40},
+            }
+        ],
+        "buildings": [],
+        "stocks": {"wood": 10.0, "steel": 10.0, "components": 5.0},
+        "population": 0,
+        "preset": "survival",
+        "build_budget": 1000.0,
+    }
+    resp = client.post(
+        f"{BASE}/settlement/place-building",
+        json={
+            "state": state,
+            "building_def_id": "bed",
+            "footprint": {"x": 0, "y": 0, "w": 2, "d": 1},
+            "parcel": state["parcels"][0],
+            "bounds": {"x": 0, "y": 0, "w": 100, "d": 100},
+            "actor": "player-1",
+            "profile_id": "routes-profile-s1",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["ok"] is True
+    assert body["state"]["stocks"]["wood"] == 8.0
+
+    # restore-on-start reads the state the place op persisted (the
+    # settlement singleton's store outlives the single request).
+    resp = client.post(
+        f"{BASE}/settlement/restore-on-start",
+        json={"profile_id": "routes-profile-s1"},
+    )
+    assert resp.status_code == 200, resp.text
+    restored = resp.json()
+    assert restored["found"] is True
+    assert restored["state"] == body["state"]
+    assert restored["resources"]["wood"] == 8.0
+
+
+def test_settlement_builder_flag_off_503_typed(client, monkeypatch):
+    # Builder ops gate on SETTLEMENT_BUILDER_ENABLED (parent-chained);
+    # with the master flag off the typed 503 names the master flag.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(f"{BASE}/settlement/building-catalogue", json={})
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
 
 
 def test_mechanics_r5_flag_off_503_typed(client, monkeypatch):
