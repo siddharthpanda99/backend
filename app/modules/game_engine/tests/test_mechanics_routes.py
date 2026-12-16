@@ -139,8 +139,28 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # the system_at_tick alias and clear_registry helper excluded).
     # Count measured live from the imported router 2026-12-15 (255),
     # updated for WAVE0-2/6-ROUTES (+89 = 344) and R2 (+15 = 359).
-    assert len(post_routes) == 359
-    assert len(router.routes) == 359
+    # + 8 WAVE5C-ROUTES rows on the new space segment over
+    # SpaceMechanicsService (register-ship / get-ship / plan-burn /
+    # apply-burn / refuel-ship / propagate-ship / scan-salvage /
+    # claim-salvage; space is STATEFUL — it owns its ship + salvage
+    # registries, and gates on GAME_ENGINE_ENABLED inside the service
+    # with no sub-flag; plan-burn binds the route-local model
+    # (_SpacePlanBurnRequest — the service model names to_orbit but
+    # the method takes to_orbit_or_delta_v); the propagate alias and
+    # the clear_registry test helper are excluded).
+    # + 27 MECHANICS-R4-ROUTES rows (medical 3 over
+    # MedicalMechanicsService — triage / apply-treatment / tick-patient,
+    # NOT stateful, patient dict threaded by the caller; missions 8
+    # over MissionGraphService — STATEFUL, graph + fact store +
+    # profile states, load-state binds the route-local model
+    # (_MissionsLoadStateRequest — the service model names state but
+    # the method takes snapshot) and dump-state the aliased model, the
+    # set_fact alias excluded; detective-evidence 16 over
+    # DetectiveEvidenceService — STATEFUL, custody/feed/hypothesis
+    # registries, every method binds a route-local model because the
+    # service_api layer defines none, the reset helper excluded).
+    assert len(post_routes) == 394
+    assert len(router.routes) == 394
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -290,7 +310,7 @@ def test_wave0_2_6_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 359 == len(router.routes)
+    assert len(post_paths) == 394 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WAVE0_2_6_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -481,7 +501,7 @@ def test_mining_cosmos_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 359 == len(router.routes)
+    assert len(post_paths) == 394 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MINING_COSMOS_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -603,3 +623,275 @@ def test_cosmos_flag_off_names_subflag(client, monkeypatch):
     detail = resp.json()["detail"]
     assert "TERRAFORGE_COSMOS_ENABLED" in detail["error"]
     assert detail["details"] == {"flag": "TERRAFORGE_COSMOS_ENABLED"}
+
+
+# ----------------------------------------------------------------------
+# WAVE5C-ROUTES: space registration (8 rows, 359 -> 367). The facade
+# is stateful (ship + salvage registries) and gates on
+# GAME_ENGINE_ENABLED directly inside the service (no sub-flag);
+# plan-burn binds the route-local model (to_orbit_or_delta_v, not the
+# service model's to_orbit — see router docstring).
+# ----------------------------------------------------------------------
+
+SPACE_SEGMENT_COUNTS = {
+    "space": 8,
+}
+
+
+def test_space_registered_counts_and_stateful(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 394 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    for segment, expected in SPACE_SEGMENT_COUNTS.items():
+        actual = {p for p in paths if p.startswith(f"/{segment}/")}
+        assert len(actual) == expected, segment
+    # Singleton decision: the facade owns the ship + salvage registries
+    # its register -> burn/propagate -> scan/claim flow depends on.
+    assert "space" in _STATEFUL_SEGMENTS
+    # Exclusions: the propagate brief-alias and the clear_registry
+    # test-isolation helper get no route (ephemeris / reset_state
+    # precedents); the canonical propagate-ship does.
+    assert "/space/propagate" not in paths
+    assert "/space/clear-registry" not in paths
+    assert "/space/propagate-ship" in paths
+
+
+def test_space_register_plan_propagate_continuity(client):
+    # Stateful segment: the ship registered in one POST resolves in
+    # later POSTs (plan-burn / propagate / get) on the one shared
+    # instance. Unique ship_id: the router singleton outlives the test.
+    ship_id = "wave5c-space-1"
+    registered = client.post(
+        f"{BASE}/space/register-ship",
+        json={
+            "ship": {
+                "ship_id": ship_id,
+                "dry_mass_kg": 10000.0,
+                "propellant_kg": 200000.0,
+                "propellant_capacity_kg": 200000.0,
+                "orbit": {"semi_major_axis_au": 1.0},
+            }
+        },
+    )
+    assert registered.status_code == 200, registered.text
+    rbody = registered.json()
+    assert rbody["status"] == "ok"
+    assert rbody["ship"]["ship_id"] == ship_id
+    assert rbody["ship"]["delta_v_budget_m_s"] > 0
+
+    # Route-local model: the target rides to_orbit_or_delta_v (the
+    # service model's to_orbit field is not accepted by the method).
+    planned = client.post(
+        f"{BASE}/space/plan-burn",
+        json={"ship_id": ship_id, "to_orbit_or_delta_v": {"semi_major_axis_au": 1.5}},
+    )
+    assert planned.status_code == 200, planned.text
+    pbody = planned.json()
+    assert pbody["status"] == "ok"
+    assert pbody["feasible"] is True
+    assert pbody["dv1_m_s"] > 0 and pbody["dv2_m_s"] > 0
+    assert pbody["fuel_required_kg"] > 0
+
+    propagated = client.post(
+        f"{BASE}/space/propagate-ship",
+        json={"ship_id": ship_id, "dt_years": 0.1},
+    )
+    assert propagated.status_code == 200, propagated.text
+    prbody = propagated.json()
+    assert prbody["status"] == "ok"
+    assert prbody["ship"]["ship_id"] == ship_id
+    assert len(prbody["position"]["position_au"]) == 3
+
+    fetched = client.post(f"{BASE}/space/get-ship", json={"ship_id": ship_id})
+    assert fetched.status_code == 200, fetched.text
+    fbody = fetched.json()
+    assert fbody["status"] == "ok"
+    assert fbody["ship"]["ship_id"] == ship_id
+    # Propagation persisted on the registry entry (epoch advanced).
+    assert fbody["ship"]["orbit"]["epoch_tick_years"] == pytest.approx(0.1)
+
+
+def test_space_flag_off_503_typed(client, monkeypatch):
+    # space gates on GAME_ENGINE_ENABLED directly inside the service
+    # (no sub-flag, unlike cosmos/vehicles-combat).
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/space/register-ship",
+        json={
+            "ship": {
+                "ship_id": "wave5c-flag-off",
+                "dry_mass_kg": 10000.0,
+                "propellant_kg": 200000.0,
+                "propellant_capacity_kg": 200000.0,
+                "orbit": {"semi_major_axis_au": 1.0},
+            }
+        },
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+# ----------------------------------------------------------------------
+# MECHANICS-R4-ROUTES: medical / missions / detective-evidence
+# registrations (27 rows, 367 -> 394). medical is stateless (patient
+# dict threaded by the caller); missions (graph + fact store +
+# profile states) and detective-evidence (custody/feed/hypothesis
+# registries) are stateful router singletons. missions load-state
+# binds the route-local model (snapshot, not the service model's
+# state); every detective-evidence method binds a route-local model
+# (the service_api layer defines none).
+# ----------------------------------------------------------------------
+
+MECHANICS_R4_SEGMENT_COUNTS = {
+    "medical": 3,
+    "missions": 8,
+    "detective-evidence": 16,
+}
+
+
+def test_mechanics_r4_registered_counts_and_stateful(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 394 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    for segment, expected in MECHANICS_R4_SEGMENT_COUNTS.items():
+        actual = {p for p in paths if p.startswith(f"/{segment}/")}
+        assert len(actual) == expected, segment
+    # Singleton decisions: missions + detective-evidence own registries
+    # their op sequences depend on between POSTs; medical is stateless
+    # (no __init__, patient dict threaded by the caller).
+    assert {"missions", "detective-evidence"} <= set(_STATEFUL_SEGMENTS)
+    assert "medical" not in _STATEFUL_SEGMENTS
+    # Exclusions: the set_fact alias and the evidence reset helper get
+    # no route (ephemeris / reset_state precedents).
+    assert "/missions/set-fact" not in paths
+    assert "/detective-evidence/reset-default-detective-evidence-service" not in paths
+    assert "/missions/record-fact" in paths
+    assert "/detective-evidence/custody-collect" in paths
+
+
+def test_medical_triage_tick_happy(client):
+    # Stateless segment: the patient dict travels in/out per request;
+    # triage is a pure read, tick-patient returns the updated patient.
+    triaged = client.post(
+        f"{BASE}/medical/triage",
+        json={"patient": {"patient_id": "r4-patient-1"}},
+    )
+    assert triaged.status_code == 200, triaged.text
+    tbody = triaged.json()
+    assert tbody["status"] == "ok"
+    assert tbody["patient_id"] == "r4-patient-1"
+    assert "consciousness" in tbody
+    assert "priority" in tbody
+
+    ticked = client.post(
+        f"{BASE}/medical/tick-patient",
+        json={"patient": {"patient_id": "r4-patient-1"}, "dt_ticks": 1.0},
+    )
+    assert ticked.status_code == 200, ticked.text
+    kbody = ticked.json()
+    assert kbody["status"] == "ok"
+    assert kbody["patient"]["patient_id"] == "r4-patient-1"
+    assert "assessment" in kbody
+
+
+def test_missions_register_available_state_continuity(client):
+    # Stateful segment: the graph registered in one POST is visible to
+    # available-missions / get-mission-state in later POSTs on the one
+    # shared MissionGraphService instance.
+    registered = client.post(
+        f"{BASE}/missions/register-graph",
+        json={
+            "graph": {
+                "graph_id": "r4-graph",
+                "version": "1",
+                "nodes": [{"id": "r4-m1", "objectives": [{"id": "r4-obj-1"}]}],
+            }
+        },
+    )
+    assert registered.status_code == 200, registered.text
+    rbody = registered.json()
+    assert rbody["status"] == "ok"
+    assert rbody["graph_id"] == "r4-graph"
+    assert rbody["mission_count"] == 1
+
+    available = client.post(
+        f"{BASE}/missions/available-missions",
+        json={"profile_id": "r4-profile-1"},
+    )
+    assert available.status_code == 200, available.text
+    abody = available.json()
+    assert abody["status"] == "ok"
+    assert "r4-m1" in abody["available_ids"]
+
+    state = client.post(
+        f"{BASE}/missions/get-mission-state",
+        json={"profile_id": "r4-profile-1"},
+    )
+    assert state.status_code == 200, state.text
+    sbody = state.json()
+    assert sbody["status"] == "ok"
+    assert sbody["graph_registered"] is True
+    assert sbody["graph_id"] == "r4-graph"
+    assert "r4-m1" in sbody["available_ids"]
+
+
+def test_detective_evidence_custody_collect_verify_continuity(client):
+    # Stateful segment: the chain seeded by custody-collect in one POST
+    # verifies intact in a later POST on the one shared
+    # DetectiveEvidenceService instance. Unique evidence_id: the
+    # router singleton outlives the test.
+    import uuid
+
+    evidence_id = f"r4-evidence-{uuid.uuid4().hex[:8]}"
+    collected = client.post(
+        f"{BASE}/detective-evidence/custody-collect",
+        json={
+            "evidence_id": evidence_id,
+            "holder": "r4-officer",
+            "tick": 1.0,
+            "note": "seeded by route test",
+        },
+    )
+    assert collected.status_code == 200, collected.text
+    cbody = collected.json()
+    assert cbody["status"] == "ok"
+    assert cbody["evidence_id"] == evidence_id
+    assert cbody["chain_length"] == 1
+    assert cbody["current_holder"] == "r4-officer"
+
+    verified = client.post(
+        f"{BASE}/detective-evidence/custody-verify",
+        json={"evidence_id": evidence_id},
+    )
+    assert verified.status_code == 200, verified.text
+    vbody = verified.json()
+    assert vbody["status"] == "ok"
+    assert vbody["intact"] is True
+
+
+def test_mechanics_r4_flag_off_503_typed(client, monkeypatch):
+    # medical gates on GAME_ENGINE_ENABLED directly inside the service
+    # (no sub-flag, like space) — the wave0/space 503 pattern.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/medical/triage",
+        json={"patient": {"patient_id": "r4-flag-off"}},
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}

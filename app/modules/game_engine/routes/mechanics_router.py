@@ -147,6 +147,34 @@ gate). Excluded deliberately (see Signature deviations): the
 ephemeris precedent) and ``cosmos.clear_registry`` (a test-isolation
 helper, the ``reset_state`` precedent — no @node either); mining has
 no alias/helper surface to exclude — all 11 public methods bind.
+WAVE5C-ROUTES adds 8 rows (359 -> 367 routes) registering the
+``space`` segment over ``SpaceMechanicsService``
+(``mechanics/space/service_api.py`` — ship registry, rocket-equation
+burn planning/application, Kepler propagation, refuel, seeded salvage
+scan/claim; gated inside the service by ``GAME_ENGINE_ENABLED``
+directly, no sub-flag). Excluded deliberately (see Signature
+deviations): the ``propagate`` brief-alias of ``propagate_ship``
+(the ephemeris precedent) and ``clear_registry`` (the
+``reset_state``/cosmos test-isolation helper precedent — no @node
+either); the other 8 public methods bind.
+MECHANICS-R4-ROUTES adds 27 rows (367 -> 394 routes) registering the
+round-4 facades: ``medical`` (3 rows over ``MedicalMechanicsService``,
+``mechanics/medical/service_api.py`` — triage / apply-treatment /
+tick-patient; *stateless*, see below), ``missions`` (8 rows over
+``MissionGraphService``, ``mechanics/quests/service_api_missions.py``
+— register-graph / record-fact / get-facts / available-missions /
+resolve-outcomes / get-mission-state / dump-state / load-state;
+*stateful*) and ``detective-evidence`` (16 rows over
+``DetectiveEvidenceService``, ``mechanics/detective/service_api_evidence.py``
+— the 7 ``custody_*`` + 5 ``surveillance_*`` + 4 ``hypothesis_*`` methods;
+*stateful*, own kebab segment beside the pre-existing stateless
+``detective`` segment). Excluded deliberately (see Signature
+deviations): the ``missions.set_fact`` alias of ``record_fact`` (the
+ephemeris precedent) and ``detective-evidence``'s module-level
+``reset_default_detective_evidence_service`` test-isolation helper
+(the ``reset_state`` precedent — no @node route either). Every round-4
+service gates on ``GAME_ENGINE_ENABLED`` inside the service; the
+router adds no second gate.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -330,6 +358,35 @@ singleton), and ``CosmosMechanicsService.__init__`` owns the
 ``_STATEFUL_SEGMENTS`` (router-local singletons per service class,
 distinct instances from the facades' ``get_default_*``/``_SERVICE``
 @node singletons, the WAVE0-2/6 mechanism).
+``space`` (WAVE5C-ROUTES) is stateful the same way — verified
+as-read in ``mechanics/space/service_api.py``:
+``SpaceMechanicsService.__init__`` owns the ``_ships`` registry plus
+the ``_salvage`` registry its register -> plan/apply/propagate ->
+scan -> claim flow depends on between POSTs (its ``nodes.py``
+likewise keeps a module ``_SERVICE`` singleton) — so ``space`` joins
+``_STATEFUL_SEGMENTS`` (router-local singleton per service class,
+distinct from the facade's @node singleton, the mining/cosmos
+mechanism).
+``medical`` (MECHANICS-R4-ROUTES) is deliberately *not* stateful —
+verified as-read in ``mechanics/medical/service_api.py``:
+``MedicalMechanicsService`` defines no ``__init__`` and no method
+assigns instance state — the only ``self`` use is the static ``_run``
+logging helper; the patient travels as a plain ``to_dict()`` dict
+in/out (deep-copied per call, never mutated), so the caller threads
+the returned ``patient`` dict between POSTs (the detective/time
+pattern its docstring declares). ``missions`` and
+``detective-evidence`` (MECHANICS-R4-ROUTES) are stateful the same
+way as ``space`` — verified as-read in their ``service_api`` files:
+``MissionGraphService.__init__`` owns the registered ``MissionGraph``
+plus the ``NarrativeFactStore`` and per-profile mission states its
+register -> record-fact -> available/resolve flow depends on between
+POSTs (its ``get_default_mission_graph_service`` @node singleton is a
+distinct instance), and ``DetectiveEvidenceService.__init__`` owns
+the custody-record list, the ``{camera_id: SurveillanceFeed}``
+registry and the ``HypothesisEngine`` its custody/surveillance/
+hypothesis sequences depend on between POSTs — so both join
+``_STATEFUL_SEGMENTS`` (router-local singletons per service class,
+the mining/cosmos/space mechanism).
 The data-driven table supports both lifetimes via
 ``_service_for`` — no hand-written handlers needed.
 
@@ -469,6 +526,51 @@ edits — out of scope for this router):
   ``vehicles-combat``; the router adds no second gate. Every
   ``mining`` request-model field is accepted by its method verbatim
   (audited; no route-local mining model was needed).
+- ``space.plan_burn`` (WAVE5C-ROUTES): the service request model
+  ``PlanBurnRequest`` declares a ``to_orbit`` field but the method
+  takes ``to_orbit_or_delta_v`` (an orbit dict/elements/radius or a
+  bare delta-v number — the @node wrapper passes it positionally), so
+  the generated kwargs handler passing ``request.model_dump()``
+  wholesale would raise ``TypeError``; route-local
+  ``_SpacePlanBurnRequest`` mirrors the method signature verbatim
+  (``from_orbit`` / ``to_orbit_or_delta_v`` / ``ship`` / ``delta_v_m_s``
+  / ``isp_s`` / ``ship_id``) — the hunting/vendor-price-breakdown
+  pattern. Every other space request-model field is accepted by its
+  method verbatim (audited). The ``propagate`` alias method gets no
+  second route (the ``ephemeris`` precedent) and ``clear_registry``
+  gets no route (the ``reset_state`` precedent).
+- ``space`` (WAVE5C-ROUTES) is gated by ``GAME_ENGINE_ENABLED``
+  (no sub-flag) inside the service, like every other segment's
+  service-level gate; the router adds no second gate.
+- ``missions.load_state`` (MECHANICS-R4-ROUTES): the service request
+  model ``LoadStateRequest`` names its field ``state`` but the method
+  takes ``snapshot`` (the @node wrapper passes it positionally), so
+  the generated kwargs handler passing ``request.model_dump()``
+  wholesale would raise ``TypeError``; route-local
+  ``_MissionsLoadStateRequest`` mirrors the method signature verbatim
+  (``snapshot`` / ``tenant_id``) — the hunting/vendor-price-breakdown
+  pattern. ``missions.dump_state`` binds ``DumpStateRequest`` imported
+  aliased as ``MissionsDumpStateRequest`` (``security.DumpStateRequest``
+  name collision, the assets precedent). Every other missions
+  request-model field is accepted by its method verbatim (audited).
+  The ``set_fact`` alias method gets no second route (the
+  ``ephemeris`` precedent).
+- ``detective-evidence`` (MECHANICS-R4-ROUTES): the
+  ``service_api_evidence`` layer defines *no* request models at all
+  (the vendor-price-breakdown case for every method), so route-local
+  models mirror each method signature verbatim
+  (``_DetectiveEvidenceCustodyHolderRequest`` shared by the four
+  identical holder signatures ``custody_collect`` / ``custody_seal`` /
+  ``custody_open`` / ``custody_store`` — the vendor-buy/sell shared-model
+  precedent — plus transfer / verify / list-chain and the
+  surveillance/hypothesis models). ``reset_default_detective_evidence_service``
+  is a module-level test-isolation helper and gets no route (the
+  ``reset_state`` precedent).
+- ``medical`` (MECHANICS-R4-ROUTES): every ``TriageRequest`` /
+  ``ApplyTreatmentRequest`` / ``TickPatientRequest`` field is accepted
+  by its method verbatim (audited; no route-local medical model was
+  needed). ``medical`` is gated by ``GAME_ENGINE_ENABLED`` (no
+  sub-flag) inside the service, like ``space``.
 """
 
 from __future__ import annotations
@@ -609,6 +711,9 @@ from common_lib.modules.game_engine.mechanics.detective.service_api import (
     DeductionReportRequest,
     DetectiveMechanicsService,
 )
+from common_lib.modules.game_engine.mechanics.detective.service_api_evidence import (
+    DetectiveEvidenceService,
+)
 from common_lib.modules.game_engine.mechanics.dishonored.service_api import (
     ApplyAttributionRequest,
     BlinkResolveRequest,
@@ -721,6 +826,12 @@ from common_lib.modules.game_engine.mechanics.magic.service_api import (
     ShieldApplyDamageRequest,
     ValidateTeleportRequest,
 )
+from common_lib.modules.game_engine.mechanics.medical.service_api import (
+    ApplyTreatmentRequest,
+    MedicalMechanicsService,
+    TickPatientRequest,
+    TriageRequest,
+)
 from common_lib.modules.game_engine.mechanics.minigames.service_api import (
     ApplyMoveRequest,
     CreateSessionRequest,
@@ -820,6 +931,16 @@ from common_lib.modules.game_engine.mechanics.quests.service_api_ledger import (
     RecordDiscoveryRequest,
     VerifyDiscoveryRequest,
 )
+from common_lib.modules.game_engine.mechanics.quests.service_api_missions import (
+    DumpStateRequest as MissionsDumpStateRequest,
+    GetMissionStateRequest,
+    GetNarrativeFactsRequest,
+    ListAvailableMissionsRequest,
+    MissionGraphService,
+    RecordNarrativeFactRequest,
+    RegisterMissionGraphRequest,
+    ResolveMissionOutcomesRequest,
+)
 from common_lib.modules.game_engine.mechanics.rpg.service_api import (
     ApplyXpRequest,
     ComputeStatsRequest,
@@ -896,6 +1017,16 @@ from common_lib.modules.game_engine.mechanics.social.service_api import (
     SyncDiplomacyPairRequest,
     SyncFactionToEdgeRequest,
     SocialMechanicsService,
+)
+from common_lib.modules.game_engine.mechanics.space.service_api import (
+    ApplyBurnRequest,
+    ClaimSalvageRequest,
+    GetShipRequest,
+    PropagateShipRequest,
+    RefuelShipRequest,
+    RegisterShipRequest,
+    ScanSalvageRequest,
+    SpaceMechanicsService,
 )
 from common_lib.modules.game_engine.mechanics.stealth.service_api import (
     DisguiseCheckRequest,
@@ -1160,6 +1291,190 @@ class _CosmosAtmosphereQueryRequest(BaseModel):
     altitude_m: float = 0.0
     system_id: str | None = None
     system: Any = None
+    tenant_id: str | None = None
+
+
+class _SpacePlanBurnRequest(BaseModel):
+    """Route-local model for ``space.plan_burn`` (mirrors signature).
+
+    The service model ``PlanBurnRequest`` declares ``to_orbit`` but
+    the method takes ``to_orbit_or_delta_v`` (orbit dict / radius /
+    bare delta-v number) — see module docstring, Signature
+    deviations.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    from_orbit: Any = None
+    to_orbit_or_delta_v: Any = None
+    ship: Any = None
+    delta_v_m_s: float | None = None
+    isp_s: float | None = None
+    ship_id: str | None = None
+    tenant_id: str | None = None
+
+
+class _MissionsLoadStateRequest(BaseModel):
+    """Route-local model for ``missions.load_state`` (mirrors signature).
+
+    The service model ``LoadStateRequest`` names its field ``state``
+    but the method takes ``snapshot`` — see module docstring,
+    Signature deviations.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    snapshot: Any = None
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceCustodyHolderRequest(BaseModel):
+    """Route-local model for the custody holder ops (mirrors signature).
+
+    Shared by ``custody_collect`` / ``custody_seal`` / ``custody_open``
+    / ``custody_store`` (identical signatures — the vendor-buy/sell
+    shared-model precedent); the service_api layer defines no request
+    models for any detective-evidence method (see module docstring).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    evidence_id: str = ""
+    holder: str = ""
+    tick: float = 0.0
+    note: str = ""
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceCustodyTransferRequest(BaseModel):
+    """Route-local model for ``detective-evidence.custody_transfer``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    evidence_id: str = ""
+    from_holder: str = ""
+    to_holder: str = ""
+    tick: float = 0.0
+    note: str = ""
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceCustodyVerifyRequest(BaseModel):
+    """Route-local model for ``detective-evidence.custody_verify``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    evidence_id: str = ""
+    records: Any = None
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceCustodyListChainRequest(BaseModel):
+    """Route-local model for ``detective-evidence.custody_list_chain``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    evidence_id: str = ""
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceSurveillanceRegisterFeedRequest(BaseModel):
+    """Route-local model for ``surveillance_register_feed``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    camera_id: str = ""
+    zone: str = ""
+    retention_ticks: float = 0.0
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceSurveillanceAddSegmentRequest(BaseModel):
+    """Route-local model for ``surveillance_add_segment``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    camera_id: str = ""
+    segment: Any = None
+    tick_from: Any = None
+    tick_to: Any = None
+    subjects_present: Any = None
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceSurveillanceQueryFootageRequest(BaseModel):
+    """Route-local model for ``surveillance_query_footage``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    zone: str = ""
+    tick_from: float = 0.0
+    tick_to: float = 0.0
+    camera_id: str | None = None
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceSurveillanceAdvanceRetentionRequest(BaseModel):
+    """Route-local model for ``surveillance_advance_retention``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    tick: float = 0.0
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceSurveillanceSubjectSeenRequest(BaseModel):
+    """Route-local model for ``surveillance_subject_seen``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    camera_id: str = ""
+    subject: str = ""
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceHypothesisCreateRequest(BaseModel):
+    """Route-local model for ``hypothesis_create``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    hypothesis_id: str = ""
+    statement: str = ""
+    case_id: str = ""
+    supporting_clue_ids: Any = None
+    contradicting_clue_ids: Any = None
+    reliabilities: Any = None
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceHypothesisLinkEvidenceRequest(BaseModel):
+    """Route-local model for ``hypothesis_link_evidence``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    hypothesis_id: str = ""
+    clue_id: str = ""
+    polarity: str = "support"
+    reliability: Any = None
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceHypothesisRecomputeRequest(BaseModel):
+    """Route-local model for ``hypothesis_recompute``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    hypothesis_id: str = ""
+    reliabilities: Any = None
+    tenant_id: str | None = None
+
+
+class _DetectiveEvidenceHypothesisRankRequest(BaseModel):
+    """Route-local model for ``hypothesis_rank``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    case_id: str = ""
     tenant_id: str | None = None
 
 
@@ -2211,6 +2526,170 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         CosmosMechanicsService,
         _CosmosAtmosphereQueryRequest,
     ),
+    # space (WAVE5C-ROUTES, STATEFUL — owned ship + salvage registries,
+    # space IN _STATEFUL_SEGMENTS; gated by GAME_ENGINE_ENABLED inside
+    # the service; plan-burn binds the route-local model, the
+    # propagate alias and the clear_registry test helper excluded —
+    # see module docstring)
+    ("space", "register_ship", SpaceMechanicsService, RegisterShipRequest),
+    ("space", "get_ship", SpaceMechanicsService, GetShipRequest),
+    ("space", "plan_burn", SpaceMechanicsService, _SpacePlanBurnRequest),
+    ("space", "apply_burn", SpaceMechanicsService, ApplyBurnRequest),
+    ("space", "refuel_ship", SpaceMechanicsService, RefuelShipRequest),
+    ("space", "propagate_ship", SpaceMechanicsService, PropagateShipRequest),
+    ("space", "scan_salvage", SpaceMechanicsService, ScanSalvageRequest),
+    ("space", "claim_salvage", SpaceMechanicsService, ClaimSalvageRequest),
+    # medical (MECHANICS-R4-ROUTES, stateless — MedicalMechanicsService
+    # defines no __init__ / assigns no instance state; the patient dict
+    # is threaded by the caller between POSTs, medical NOT in
+    # _STATEFUL_SEGMENTS; service request models bind verbatim)
+    ("medical", "triage", MedicalMechanicsService, TriageRequest),
+    (
+        "medical",
+        "apply_treatment",
+        MedicalMechanicsService,
+        ApplyTreatmentRequest,
+    ),
+    ("medical", "tick_patient", MedicalMechanicsService, TickPatientRequest),
+    # missions (MECHANICS-R4-ROUTES, STATEFUL — owned MissionGraph +
+    # NarrativeFactStore + per-profile states, missions IN
+    # _STATEFUL_SEGMENTS; load-state binds the route-local model,
+    # dump-state the aliased model, set_fact alias excluded — see
+    # module docstring)
+    (
+        "missions",
+        "register_graph",
+        MissionGraphService,
+        RegisterMissionGraphRequest,
+    ),
+    (
+        "missions",
+        "record_fact",
+        MissionGraphService,
+        RecordNarrativeFactRequest,
+    ),
+    ("missions", "get_facts", MissionGraphService, GetNarrativeFactsRequest),
+    (
+        "missions",
+        "available_missions",
+        MissionGraphService,
+        ListAvailableMissionsRequest,
+    ),
+    (
+        "missions",
+        "resolve_outcomes",
+        MissionGraphService,
+        ResolveMissionOutcomesRequest,
+    ),
+    (
+        "missions",
+        "get_mission_state",
+        MissionGraphService,
+        GetMissionStateRequest,
+    ),
+    ("missions", "dump_state", MissionGraphService, MissionsDumpStateRequest),
+    ("missions", "load_state", MissionGraphService, _MissionsLoadStateRequest),
+    # detective-evidence (MECHANICS-R4-ROUTES, STATEFUL — owned custody
+    # records + feed registry + HypothesisEngine, detective-evidence IN
+    # _STATEFUL_SEGMENTS on its own segment beside the stateless
+    # detective segment; all methods bind route-local models — the
+    # service_api layer defines none; reset helper excluded)
+    (
+        "detective-evidence",
+        "custody_collect",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceCustodyHolderRequest,
+    ),
+    (
+        "detective-evidence",
+        "custody_transfer",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceCustodyTransferRequest,
+    ),
+    (
+        "detective-evidence",
+        "custody_seal",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceCustodyHolderRequest,
+    ),
+    (
+        "detective-evidence",
+        "custody_open",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceCustodyHolderRequest,
+    ),
+    (
+        "detective-evidence",
+        "custody_store",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceCustodyHolderRequest,
+    ),
+    (
+        "detective-evidence",
+        "custody_verify",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceCustodyVerifyRequest,
+    ),
+    (
+        "detective-evidence",
+        "custody_list_chain",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceCustodyListChainRequest,
+    ),
+    (
+        "detective-evidence",
+        "surveillance_register_feed",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceSurveillanceRegisterFeedRequest,
+    ),
+    (
+        "detective-evidence",
+        "surveillance_add_segment",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceSurveillanceAddSegmentRequest,
+    ),
+    (
+        "detective-evidence",
+        "surveillance_query_footage",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceSurveillanceQueryFootageRequest,
+    ),
+    (
+        "detective-evidence",
+        "surveillance_advance_retention",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceSurveillanceAdvanceRetentionRequest,
+    ),
+    (
+        "detective-evidence",
+        "surveillance_subject_seen",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceSurveillanceSubjectSeenRequest,
+    ),
+    (
+        "detective-evidence",
+        "hypothesis_create",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceHypothesisCreateRequest,
+    ),
+    (
+        "detective-evidence",
+        "hypothesis_link_evidence",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceHypothesisLinkEvidenceRequest,
+    ),
+    (
+        "detective-evidence",
+        "hypothesis_recompute",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceHypothesisRecomputeRequest,
+    ),
+    (
+        "detective-evidence",
+        "hypothesis_rank",
+        DetectiveEvidenceService,
+        _DetectiveEvidenceHypothesisRankRequest,
+    ),
 )
 
 
@@ -2273,12 +2752,21 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # ``mining`` / ``cosmos`` (WAVE0-2/6-ROUTES-R2) are likewise present —
 # mining owns its deposit/cell/survey/packet/lot registries + sequence
 # counters, cosmos owns its system registry + surface cache.
+# ``space`` (WAVE5C-ROUTES) is likewise present — it owns its ship +
+# salvage registries.
+# ``missions`` / ``detective-evidence`` (MECHANICS-R4-ROUTES) are
+# likewise present — missions owns its graph + fact store + profile
+# states, detective-evidence its custody/feed/hypothesis registries.
+# ``medical`` (MECHANICS-R4-ROUTES) is likewise absent — no
+# ``__init__``, no instance mutation beyond the static ``_run``
+# helper; the patient dict is threaded by the caller.
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset(
     {
         "collaboration",
         "cosmos",
         "crowd",
+        "detective-evidence",
         "discovery",
         "events",
         "factions",
@@ -2286,9 +2774,11 @@ _STATEFUL_SEGMENTS = frozenset(
         "law",
         "minigames",
         "mining",
+        "missions",
         "psych",
         "save",
         "security",
+        "space",
         "survival",
         "vehicles",
         "vehicles-combat",

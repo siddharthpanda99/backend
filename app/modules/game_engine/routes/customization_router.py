@@ -519,6 +519,40 @@ def get_morph_catalogue(
         raise _http_error(exc) from exc
 
 
+@router.get("/character/morph-library/profiles/{profile_id}/catalogue-metadata")
+def get_morph_catalogue_metadata(
+    profile_id: str, rev: int | None = None, tenant_id: str | None = None
+) -> dict[str, Any]:
+    """Light catalogue metadata {profile_id, rev, vertexCount, morphs[]} — no indices/deltas (404 typed when missing)."""
+    try:
+        return _morph_service().get_morph_catalogue_metadata(
+            profile_id, rev, tenant_id=tenant_id
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/morph-library/profiles/{profile_id}/morphs/{morph_id}/delta")
+def get_morph_delta(
+    profile_id: str,
+    morph_id: str,
+    rev: int | None = None,
+    base_body_id: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """One morph's sparse delta {id, indices, deltas, normalDeltas} for lazy loading (404 typed when unknown)."""
+    try:
+        return _morph_service().get_morph_delta(
+            morph_id,
+            profile_id=profile_id,
+            profile_rev=rev,
+            base_body_id=base_body_id,
+            tenant_id=tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
 @router.get("/character/morph-library/taxonomy")
 def get_morph_taxonomy(tenant_id: str | None = None) -> dict[str, Any]:
     """Taxonomy seed (partial in P1) with concept map."""
