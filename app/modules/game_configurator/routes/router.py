@@ -148,6 +148,12 @@ async def get_profile(entity_key: str) -> Any:
     return _call(_service().get_profile, entity_key)
 
 
+@router.delete("/profiles/{entity_key}")
+async def delete_profile(entity_key: str) -> Any:
+    """Delete one entity profile."""
+    return _call(_service().delete_profile, entity_key)
+
+
 # ----------------------------------------------------------------------
 # Attachments
 # ----------------------------------------------------------------------
@@ -199,6 +205,12 @@ async def list_skill_trees(
 async def get_skill_tree(owner_key: str, skill_id: str) -> Any:
     """Fetch one skill tree (404 typed when missing)."""
     return _call(_service().get_skill_tree, owner_key, skill_id)
+
+
+@router.delete("/skills/{owner_key}/{skill_id}")
+async def delete_skill_tree(owner_key: str, skill_id: str) -> Any:
+    """Delete one skill tree."""
+    return _call(_service().delete_skill_tree, owner_key, skill_id)
 
 
 # ----------------------------------------------------------------------
@@ -255,6 +267,12 @@ async def get_dialogue_tree(tree_id: str) -> Any:
     return _call(_service().get_dialogue_tree, tree_id)
 
 
+@router.delete("/dialogues/{tree_id}")
+async def delete_dialogue_tree(tree_id: str) -> Any:
+    """Delete one dialogue tree."""
+    return _call(_service().delete_dialogue_tree, tree_id)
+
+
 # ----------------------------------------------------------------------
 # Quests & triggers
 # ----------------------------------------------------------------------
@@ -278,6 +296,12 @@ async def get_quest(quest_id: str) -> Any:
     return _call(_service().get_quest, quest_id)
 
 
+@router.delete("/quests/{quest_id}")
+async def delete_quest(quest_id: str) -> Any:
+    """Delete one quest."""
+    return _call(_service().delete_quest, quest_id)
+
+
 @router.post("/triggers")
 async def upsert_trigger(body: GcQuestTriggerUpsert) -> Any:
     """Create-or-replace one quest trigger (id minted when omitted)."""
@@ -296,6 +320,12 @@ async def list_triggers(
 async def get_trigger(trigger_id: str) -> Any:
     """Fetch one trigger (404 typed when missing)."""
     return _call(_service().get_trigger, trigger_id)
+
+
+@router.delete("/triggers/{trigger_id}")
+async def delete_trigger(trigger_id: str) -> Any:
+    """Delete one quest trigger."""
+    return _call(_service().delete_trigger, trigger_id)
 
 
 # ----------------------------------------------------------------------
@@ -348,6 +378,22 @@ async def list_relationships(
 ) -> Any:
     """List relationships (entity_key matches either endpoint)."""
     return _call(_service().list_relationships, entity_key=entity_key, kind=kind)
+
+
+@router.delete("/relationships")
+async def delete_relationship(
+    from_key: str = Query(...),
+    to_key: str = Query(...),
+    kind: str = Query(...),
+) -> Any:
+    """Delete one relationship edge.
+
+    Query-param keying (``?from_key=&to_key=&kind=``): the edge PK is
+    the composite ``(from_key, to_key, kind)`` — same keying as
+    ``upsert_relationship``, but a three-segment path would be awkward
+    and ambiguous with values containing ``/``.
+    """
+    return _call(_service().delete_relationship, from_key, to_key, kind)
 
 
 @router.post("/mechanics")
@@ -464,6 +510,12 @@ async def load_envelope(slot_id: str) -> Any:
     return _call(_service().load_envelope, slot_id)
 
 
+@router.delete("/saves/{slot_id}")
+async def delete_save_envelope(slot_id: str) -> Any:
+    """Delete one save slot envelope."""
+    return _call(_service().delete_save_envelope, slot_id)
+
+
 # ----------------------------------------------------------------------
 # History
 # ----------------------------------------------------------------------
@@ -514,6 +566,12 @@ async def upsert_agent_def(body: GcAgentDefUpsert) -> Any:
 async def get_agent_def(entity_key: str) -> Any:
     """Fetch one agent definition (404 typed when missing)."""
     return _call(_service().get_agent_def, entity_key)
+
+
+@router.delete("/agents/defs/{entity_key}")
+async def delete_agent_def(entity_key: str) -> Any:
+    """Delete one static agent definition."""
+    return _call(_service().delete_agent_def, entity_key)
 
 
 @router.get("/agents/memories/{entity_key}")
