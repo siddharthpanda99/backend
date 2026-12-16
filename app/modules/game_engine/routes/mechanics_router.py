@@ -175,6 +175,43 @@ ephemeris precedent) and ``detective-evidence``'s module-level
 (the ``reset_state`` precedent — no @node route either). Every round-4
 service gates on ``GAME_ENGINE_ENABLED`` inside the service; the
 router adds no second gate.
+MECHANICS-R5-ROUTES adds 87 rows (394 -> 481 routes) registering the
+round-5 facades, every one stateful (router-local singletons via
+``_STATEFUL_SEGMENTS`` — each service owns instance registries its
+op sequences depend on between POSTs): ``table-games`` (8 rows over
+``TableGamesService``, ``mechanics/minigames/service_api_table.py`` —
+the service_api layer defines no request models, so every method
+binds a route-local model; gated inside the service by
+``GAME_MECHANICS_TABLE_GAMES_ENABLED``, parent-chained), ``mobility``
+(4 over ``MobilityMechanicsService``), ``training`` (6 over
+``SurvivalTrainingService`` — no service request models, route-local
+models bind), ``rpg-condition`` (3 over ``RpgConditionService``),
+``combat-flanking`` (15 over ``CombatFlankingService`` — no service
+request models, route-local models bind; gated by
+``GAME_ENGINE_ENABLED``), ``stealth-sensors`` (5 over
+``SensorContractService`` — route-local models bind),
+``factions-logistics`` (10 over ``LogisticsService`` incl.
+dump/load-state), ``infection-mutations`` (4 over ``MutationService``),
+``destruction-nav`` (11 over ``DestructionNavService`` — see below),
+``law-evidence`` (14 over ``LawEvidenceService``) and ``builds``
+(7 over ``BuildsMechanicsService`` incl. dump/load-state routes).
+Excluded deliberately (see Signature deviations): ``flanking.reset``
+(the ``reset_state`` precedent), the ``mobility`` / ``training`` /
+``rpg-condition`` host dump/load ops (not in the FE hooks' facades),
+the ``law-evidence.record_crime_heat`` alias and its host
+export/restore-state ops, and the remaining ``DestructionNavService``
+ops the FE nav hook does not consume (``configure_grid`` /
+``register_debris`` / ``apply_collapse_event`` / ``clear_debris`` /
+``is_reachable``). The ``destruction-nav`` segment did not exist in
+this router before this slice (verified as-read: only the stateless
+``destruction`` segment was registered), so this slice creates it
+with the 11 ops the on-disk FE hook
+``mechanics/destructionnav/hooks/useDestructionNav.ts`` specifies —
+a superset of the 5 newest ops (``repair_cells`` + dump/load/
+persist/restore). Its router singleton is constructed with
+``snapshot_store=get_default_save_service()`` (see ``_service_for``)
+so ``persist_snapshot`` / ``restore_snapshot`` are wired to the save
+registry instead of typed-erroring not-configured.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -571,6 +608,92 @@ edits — out of scope for this router):
   by its method verbatim (audited; no route-local medical model was
   needed). ``medical`` is gated by ``GAME_ENGINE_ENABLED`` (no
   sub-flag) inside the service, like ``space``.
+- ``table-games`` (MECHANICS-R5-ROUTES): the ``service_api_table``
+  layer defines *no* request models at all, so route-local models
+  mirror each method signature verbatim (the detective-evidence
+  pattern), with ``get_session`` / ``verify_session`` sharing one
+  model (identical signatures, the vendor-buy/sell shared-model
+  precedent). ``_TableGamesSessionRequest`` etc. ``table-games`` is
+  gated by ``GAME_MECHANICS_TABLE_GAMES_ENABLED`` (parent-chained to
+  ``GAME_MECHANICS_MINIGAMES_ENABLED`` -> ``GAME_ENGINE_ENABLED``)
+  inside the service; the router adds no second gate.
+- ``mobility`` / ``rpg-condition`` / ``infection-mutations``
+  (MECHANICS-R5-ROUTES): every service request-model field is
+  accepted by its method verbatim (audited; no route-local model was
+  needed). The mobility/rpg-condition host ``dump_state`` /
+  ``load_state`` ops are not in this slice's op lists (their FE hooks
+  consume only the listed ops) and get no route.
+- ``training`` (MECHANICS-R5-ROUTES): the ``service_api_training``
+  layer defines no request models, so route-local models mirror each
+  method verbatim (``get_skills`` / ``list_achievements`` share one
+  profile-only model). ``dump_profile`` / ``load_profile`` are not in
+  the slice's op list and get no route.
+- ``combat-flanking`` (MECHANICS-R5-ROUTES): no service request
+  models exist, so route-local models mirror each method verbatim
+  (``flank_detect`` / ``flank_angle`` share one model;
+  ``get_orders`` / ``effective_order`` share one model;
+  ``list_units`` binds the shared ``_TenantOnlyRequest``).
+  ``flank_angle`` is registered as its own route per the slice's
+  explicit op list even though it is a class-level alias of
+  ``flank_detect`` (a documented deviation from the ephemeris
+  alias precedent — both names are public FE contract).
+  ``effective_order`` may legitimately return ``None`` (no order
+  delivered yet) and ``list_units`` returns a plain list; the
+  generated handlers pass both through unshaped. ``reset`` is a
+  test-isolation helper with no route (the ``reset_state``
+  precedent).
+- ``stealth-sensors`` (MECHANICS-R5-ROUTES): no service request
+  models exist, so route-local models mirror each method verbatim
+  (the detective-evidence pattern).
+- ``factions-logistics`` (MECHANICS-R5-ROUTES): ``get_state`` binds
+  route-local ``_FactionsLogisticsGetStateRequest``
+  (``state`` / ``faction_state`` — the service ``StockpilesRequest``
+  would pass a ``faction`` kwarg the method does not accept) and
+  ``load_state`` binds route-local
+  ``_FactionsLogisticsLoadStateRequest`` (``snapshot`` — the service
+  ``LoadStateRequest`` names its field ``state`` but the method takes
+  ``snapshot``, the missions pattern). ``dump_state`` binds the
+  service ``DumpStateRequest`` imported aliased (security name
+  collision, the assets precedent). Every other logistics
+  request-model field is accepted verbatim (audited).
+- ``destruction-nav`` (MECHANICS-R5-ROUTES): the new segment's
+  ``grid_info`` / ``dump_state`` bind the shared ``_TenantOnlyRequest``
+  (tenant-only methods, no service request model for either — the
+  loot/equipment empty-body pattern); the other 9 FE-spec ops bind
+  their ``DestructionNav*Request`` service models verbatim (audited).
+  The router singleton is constructed in ``_service_for`` with
+  ``snapshot_store=get_default_save_service()`` (the save
+  ``SaveMechanicsService`` singleton, duck-typed ``put_snapshot`` /
+  ``get_snapshot``) so persist/restore work over HTTP instead of
+  raising the service's typed not-configured error.
+- ``law-evidence`` (MECHANICS-R5-ROUTES): 6 ops bind their service
+  request models verbatim (``RegisterEvidenceRequest`` /
+  ``LinkEvidenceRequest`` / ``AnalyzeEvidenceRequest`` /
+  ``MatchIdentityRequest`` / ``SetJurisdictionZoneRequest`` /
+  ``OfferBribeRequest`` — audited); the other 8 ops have no service
+  request model, so route-local models mirror each method signature
+  verbatim (the vendor-price-breakdown pattern). The
+  ``record_crime_heat`` alias of ``record_jurisdiction_crime`` gets
+  no second route (the ephemeris precedent) and the host
+  ``export_state`` / ``restore_state`` ops are not in this slice's
+  op list.
+- ``builds`` (MECHANICS-R5-ROUTES): ``create_build_profile`` binds
+  route-local ``_BuildsCreateProfileRequest`` (``profile`` defaults
+  to ``None``, mirroring the method — the service model's
+  ``profile: dict = {}`` default would force the empty-dict profile
+  path on explicit-field creates); ``derive_build`` binds
+  route-local ``_BuildsDeriveBuildRequest`` (``parent`` / ``mods`` /
+  ``build_id`` / ``name`` — the service ``DeriveBuildRequest`` names
+  a ``parent_build_id`` field the method does not accept, the
+  hunting pattern); ``load_state`` binds route-local
+  ``_BuildsLoadStateRequest`` (``data``, the method's parameter
+  name); ``dump_state`` binds the shared ``_TenantOnlyRequest``
+  (tenant-only, no service request model). ``get_build_profile`` /
+  ``record_performance`` / ``get_difficulty`` bind their service
+  models verbatim (audited). The host dump/load ops ARE routed here
+  per the slice instruction (the law ``export_state`` precedent of
+  WAVE0-2/6-ROUTES), unlike the unlisted mobility/training/
+  rpg-condition host ops above.
 """
 
 from __future__ import annotations
@@ -606,6 +729,12 @@ from common_lib.modules.game_engine.mechanics.assets.service_api import (
     FixtureHarnessRequest,
     PresetCatalogueRequest,
     ValidateManifestRequest as AssetsValidateManifestRequest,
+)
+from common_lib.modules.game_engine.mechanics.builds.service_api import (
+    BuildsMechanicsService,
+    GetBuildProfileRequest,
+    GetDifficultyRequest,
+    RecordPerformanceRequest,
 )
 from common_lib.modules.game_engine.mechanics.camera.service_api import (
     BoomCollideRequest,
@@ -656,6 +785,9 @@ from common_lib.modules.game_engine.mechanics.combat.service_api import (
     TagCallAssistRequest,
     TagResolveTagRequest,
 )
+from common_lib.modules.game_engine.mechanics.combat.service_api_flanking import (
+    CombatFlankingService,
+)
 from common_lib.modules.game_engine.mechanics.cosmetics.service_api import (
     CatalogueListRequest,
     CollectionStatusRequest,
@@ -702,6 +834,16 @@ from common_lib.modules.game_engine.mechanics.destruction.service_api import (
     ApplyDeltaRequest,
     CollapseOrderRequest,
     DestructionMechanicsService,
+    DestructionNavBlockCellsRequest,
+    DestructionNavFindPathRequest,
+    DestructionNavGetBlockedCellsRequest,
+    DestructionNavIsCellBlockedRequest,
+    DestructionNavLoadStateRequest,
+    DestructionNavPersistSnapshotRequest,
+    DestructionNavRepairCellsRequest,
+    DestructionNavRestoreSnapshotRequest,
+    DestructionNavService,
+    DestructionNavUnblockCellsRequest,
     ValidateDeltaLogRequest,
 )
 from common_lib.modules.game_engine.mechanics.detective.service_api import (
@@ -763,6 +905,17 @@ from common_lib.modules.game_engine.mechanics.factions.service_api import (
     TerritoryMapRequest,
     TickFactionSystemRequest,
 )
+from common_lib.modules.game_engine.mechanics.factions.service_api_logistics import (
+    ConvoyRequest,
+    CreateRouteNetworkRequest,
+    DispatchConvoyRequest,
+    DumpStateRequest as FactionsLogisticsDumpStateRequest,
+    LogisticsService,
+    RegisterRouteRequest,
+    ShortestPathRequest,
+    StockpilesRequest,
+    TickLogisticsRequest,
+)
 from common_lib.modules.game_engine.mechanics.farming.service_api import (
     AdvanceWorkOrderRequest,
     FarmingMechanicsService,
@@ -786,6 +939,13 @@ from common_lib.modules.game_engine.mechanics.hunting.service_api import (
     SpawnPreyRequest,
     TickRequest as HuntingTickRequest,
 )
+from common_lib.modules.game_engine.mechanics.infection.service_api_mutation import (
+    ApplyStimulusRequest,
+    GetMutantRequest,
+    MutationService,
+    RegisterMutantRequest,
+    TickMutationsRequest,
+)
 from common_lib.modules.game_engine.mechanics.inventory.service_api import (
     AddItemRequest,
     CanCarryRequest,
@@ -805,6 +965,15 @@ from common_lib.modules.game_engine.mechanics.law.service_api import (
     ResolveEncounterRequest,
     ServeSentenceRequest,
     TickLawRequest,
+)
+from common_lib.modules.game_engine.mechanics.law.service_api_law2 import (
+    AnalyzeEvidenceRequest,
+    LawEvidenceService,
+    LinkEvidenceRequest,
+    MatchIdentityRequest,
+    OfferBribeRequest,
+    RegisterEvidenceRequest,
+    SetJurisdictionZoneRequest,
 )
 from common_lib.modules.game_engine.mechanics.llm_dialogue.service_api import (
     AssembleContextRequest,
@@ -838,6 +1007,9 @@ from common_lib.modules.game_engine.mechanics.minigames.service_api import (
     EscrowStakesRequest,
     MinigamesMechanicsService,
     SettleSessionRequest,
+)
+from common_lib.modules.game_engine.mechanics.minigames.service_api_table import (
+    TableGamesService,
 )
 from common_lib.modules.game_engine.mechanics.mining.service_api import (
     AdvanceDepositRequest,
@@ -949,6 +1121,15 @@ from common_lib.modules.game_engine.mechanics.rpg.service_api import (
     SpendSkillPointsRequest,
     TickStatusesRequest,
 )
+from common_lib.modules.game_engine.mechanics.rpg.service_api_condition import (
+    ConditionScoreRequest,
+    GetPerformanceHistoryRequest,
+    RecordPerformanceHistoryRequest,
+    RpgConditionService,
+)
+from common_lib.modules.game_engine.mechanics.rpg.service_api_training import (
+    SurvivalTrainingService,
+)
 from common_lib.modules.game_engine.mechanics.sailing.service_api import (
     BoatSpeedRequest,
     CanBoardRequest,
@@ -962,6 +1143,7 @@ from common_lib.modules.game_engine.mechanics.save.service_api import (
     LoadSaveRequest,
     MigrateSaveRequest,
     SaveMechanicsService,
+    get_default_save_service,
 )
 from common_lib.modules.game_engine.mechanics.security.service_api import (
     AcknowledgeAlarmRequest,
@@ -1042,6 +1224,9 @@ from common_lib.modules.game_engine.mechanics.stealth.service_api import (
     StealthMechanicsService,
     TickAwarenessRequest,
 )
+from common_lib.modules.game_engine.mechanics.stealth.service_api_sensors import (
+    SensorContractService,
+)
 from common_lib.modules.game_engine.mechanics.survival.service_api import (
     ApplyCoolRequest,
     ApplyDrinkRequest,
@@ -1073,6 +1258,13 @@ from common_lib.modules.game_engine.mechanics.traversal.service_api import (
     UnwrapRopeRequest,
     ValidateWrapRequest,
     WrapRopeRequest,
+)
+from common_lib.modules.game_engine.mechanics.traversal.service_api_mobility import (
+    GetRehabPlanRequest,
+    MobilityMechanicsService,
+    MobilityProfileRequest,
+    RehabPlanStartRequest,
+    RehabProgressTickRequest,
 )
 from common_lib.modules.game_engine.mechanics.ui.service_api import (
     HackingGuessRequest,
@@ -1475,6 +1667,502 @@ class _DetectiveEvidenceHypothesisRankRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     case_id: str = ""
+    tenant_id: str | None = None
+
+
+class _TableGamesCreateSessionRequest(BaseModel):
+    """Route-local model for ``table-games.create_session`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    game: Any = "chess_lite.classic"
+    players: Any = None
+    stake: Any = None
+    stakes: Any = None
+    purses: Any = None
+    seed: str = ""
+    engine_config: Any = None
+    session_id: str | None = None
+    tenant_id: str | None = None
+
+
+class _TableGamesSubmitMoveRequest(BaseModel):
+    """Route-local model for ``table-games.submit_move`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    session_id: str = ""
+    player: str = ""
+    move: Any = None
+    idempotency_key: str | None = None
+    tenant_id: str | None = None
+
+
+class _TableGamesSessionRequest(BaseModel):
+    """Route-local model for ``table-games.get_session`` / ``verify_session``.
+
+    Shared by both ops (identical signatures — the vendor-buy/sell
+    shared-model precedent); the service_api layer defines no request
+    models for any table-games method (see module docstring).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    session_id: str = ""
+    tenant_id: str | None = None
+
+
+class _TableGamesAbandonSessionRequest(BaseModel):
+    """Route-local model for ``table-games.abandon_session``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    session_id: str = ""
+    refund_rule: str = "full"
+    tenant_id: str | None = None
+
+
+class _TableGamesCreateTournamentRequest(BaseModel):
+    """Route-local model for ``table-games.create_tournament``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    entrants: Any = None
+    name: str = ""
+    game: Any = None
+    stake_per_player: int = 0
+    shuffle_seed: str | None = None
+    tenant_id: str | None = None
+
+
+class _TableGamesReportMatchResultRequest(BaseModel):
+    """Route-local model for ``table-games.report_match_result``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    tournament_id: str = ""
+    match_id: str = ""
+    winner: Any = None
+    session_id: str | None = None
+    tenant_id: str | None = None
+
+
+class _TableGamesGetTournamentRequest(BaseModel):
+    """Route-local model for ``table-games.get_tournament``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    tournament_id: str = ""
+    tenant_id: str | None = None
+
+
+class _TrainingStartTrainingRequest(BaseModel):
+    """Route-local model for ``training.start_training`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str = ""
+    skill_id: str = ""
+    target_level: Any = None
+    sessions_required: Any = None
+    xp_per_session: Any = None
+    fatigue_cost: Any = None
+    tenant_id: str | None = None
+
+
+class _TrainingPracticeTrainingRequest(BaseModel):
+    """Route-local model for ``training.practice_training``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str = ""
+    skill_id: str = ""
+    roll: Any = 1.0
+    fatigue_available: Any = None
+    tenant_id: str | None = None
+
+
+class _TrainingProfileRequest(BaseModel):
+    """Route-local model for ``training.get_skills`` / ``list_achievements``.
+
+    Shared by both ops (identical profile-only signatures).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str = ""
+    tenant_id: str | None = None
+
+
+class _TrainingSkillCheckRequest(BaseModel):
+    """Route-local model for ``training.skill_check``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str = ""
+    skill_id: str = ""
+    difficulty: Any = 0
+    roll: Any = None
+    tenant_id: str | None = None
+
+
+class _TrainingRecordAchievementEventRequest(BaseModel):
+    """Route-local model for ``training.record_achievement_event``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str = ""
+    kind: str = ""
+    value: Any = 1.0
+    tick: Any = None
+    tenant_id: str | None = None
+
+
+class _FlankingRegisterUnitRequest(BaseModel):
+    """Route-local model for ``combat-flanking.register_unit``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    unit_id: str = ""
+    commander_id: str | None = None
+    squad_id: str | None = None
+    pos: Any = None
+    facing: Any = None
+    facing_deg: float | None = None
+    tenant_id: str | None = None
+
+
+class _FlankingRegisterSquadRequest(BaseModel):
+    """Route-local model for ``combat-flanking.register_squad``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    squad_id: str = ""
+    unit_ids: Any = None
+    leader_id: str | None = None
+    tenant_id: str | None = None
+
+
+class _FlankingGetUnitRequest(BaseModel):
+    """Route-local model for ``combat-flanking.get_unit``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    unit_id: str = ""
+    tenant_id: str | None = None
+
+
+class _FlankingGetSquadRequest(BaseModel):
+    """Route-local model for ``combat-flanking.get_squad``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    squad_id: str = ""
+    tenant_id: str | None = None
+
+
+class _FlankingCoverScoreRequest(BaseModel):
+    """Route-local model for ``combat-flanking.cover_score``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    position: Any = None
+    threat_pos: Any = None
+    obstacles: Any = ()
+    sample_count: int | None = None
+    defender_radius_m: float | None = None
+    tenant_id: str | None = None
+
+
+class _FlankingFlankDetectRequest(BaseModel):
+    """Route-local model for ``combat-flanking.flank_detect`` / ``flank_angle``.
+
+    Shared by both ops (identical signatures; ``flank_angle`` is a
+    class-level alias of ``flank_detect`` in the service).
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    attacker_pos: Any = None
+    defender_pos: Any = None
+    defender_facing: Any = None
+    tenant_id: str | None = None
+
+
+class _FlankingRecordFlankEventRequest(BaseModel):
+    """Route-local model for ``combat-flanking.record_flank_event``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    defender_id: str = ""
+    flank: Any = None
+    side: str | None = None
+    attacker_pos: Any = None
+    tick: int | None = None
+    tenant_id: str | None = None
+
+
+class _FlankingCountermeasurePostureRequest(BaseModel):
+    """Route-local model for ``combat-flanking.countermeasure_posture``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    defender_id: str = ""
+    attacker_side: str | None = None
+    tenant_id: str | None = None
+
+
+class _FlankingTickCountermeasuresRequest(BaseModel):
+    """Route-local model for ``combat-flanking.tick_countermeasures``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    defender_id: str | None = None
+    tick: int | None = None
+    attacker_pos: Any = None
+    tenant_id: str | None = None
+
+
+class _FlankingAdvanceTickRequest(BaseModel):
+    """Route-local model for ``combat-flanking.advance_tick``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    tick: int = 0
+    tenant_id: str | None = None
+
+
+class _FlankingIssueOrderRequest(BaseModel):
+    """Route-local model for ``combat-flanking.issue_order``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    commander_id: str = ""
+    unit_id: str = ""
+    order: Any = None
+    order_type: str | None = None
+    target_pos: Any = None
+    tick: int | None = None
+    tenant_id: str | None = None
+
+
+class _FlankingGetOrdersRequest(BaseModel):
+    """Route-local model for ``combat-flanking.get_orders`` / ``effective_order``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    unit_id: str = ""
+    tick: int | None = None
+    tenant_id: str | None = None
+
+
+class _SensorsRegisterProfileRequest(BaseModel):
+    """Route-local model for ``stealth-sensors.register_profile``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile: Any = None
+    tenant_id: str | None = None
+
+
+class _SensorsGetProfileRequest(BaseModel):
+    """Route-local model for ``stealth-sensors.get_profile``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: Any = ""
+    tenant_id: str | None = None
+
+
+class _SensorsObserveRequest(BaseModel):
+    """Route-local model for ``stealth-sensors.observe``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    observer_id: Any = ""
+    target_id: Any = ""
+    sense: Any = "vision"
+    observer_pos: Any = None
+    target_pos: Any = None
+    profile: Any = None
+    profile_id: Any = None
+    facing_yaw_deg: float = 0.0
+    occluders: Any = None
+    obstacles: Any = None
+    modifiers: Any = None
+    impairment: Any = None
+    wind_dir: Any = None
+    wind_speed: float = 0.0
+    tick: Any = 0
+    tenant_id: str | None = None
+
+
+class _SensorsOcclusionQueryRequest(BaseModel):
+    """Route-local model for ``stealth-sensors.occlusion_query``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    from_pos: Any = None
+    to_pos: Any = None
+    obstacles: Any = None
+    tenant_id: str | None = None
+
+
+class _SensorsProfileWithEquipmentRequest(BaseModel):
+    """Route-local model for ``stealth-sensors.profile_with_equipment``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile: Any = None
+    equipment_ids: Any = None
+    profile_id: Any = None
+    tenant_id: str | None = None
+
+
+class _FactionsLogisticsGetStateRequest(BaseModel):
+    """Route-local model for ``factions-logistics.get_state`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    state: Any = None
+    faction_state: Any = None
+    tenant_id: str | None = None
+
+
+class _FactionsLogisticsLoadStateRequest(BaseModel):
+    """Route-local model for ``factions-logistics.load_state`` (mirrors signature).
+
+    The service model names the field ``state`` but the method takes
+    ``snapshot`` — see module docstring, Signature deviations.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    snapshot: Any = None
+    tenant_id: str | None = None
+
+
+class _LawEvidenceGetEvidenceRequest(BaseModel):
+    """Route-local model for ``law-evidence.get_evidence`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    evidence_id: str = ""
+    tenant_id: str | None = None
+
+
+class _LawEvidenceListEvidenceRequest(BaseModel):
+    """Route-local model for ``law-evidence.list_evidence``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    crime_id: str = ""
+    profile_id: str = ""
+    tenant_id: str | None = None
+
+
+class _LawEvidenceExpungeRequest(BaseModel):
+    """Route-local model for ``law-evidence.expunge_expired_evidence``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    current_tick: Any = None
+    tenant_id: str | None = None
+
+
+class _LawEvidenceRegisterSubjectRequest(BaseModel):
+    """Route-local model for ``law-evidence.register_subject``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    subject_id: str = ""
+    features: Any = None
+    tenant_id: str | None = None
+
+
+class _LawEvidenceRecordJurisdictionCrimeRequest(BaseModel):
+    """Route-local model for ``law-evidence.record_jurisdiction_crime``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str = ""
+    zone: str = ""
+    heat_gain: Any = 0.0
+    crime_id: str = ""
+    tick: Any = None
+    tenant_id: str | None = None
+
+
+class _LawEvidenceGetJurisdictionWantedRequest(BaseModel):
+    """Route-local model for ``law-evidence.get_jurisdiction_wanted``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    profile_id: str = ""
+    tenant_id: str | None = None
+
+
+class _LawEvidenceTickJurisdictionRequest(BaseModel):
+    """Route-local model for ``law-evidence.tick_jurisdiction``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    dt: Any = 1
+    profile_zones: Any = None
+    seen_profile_ids: Any = None
+    tenant_id: str | None = None
+
+
+class _LawEvidenceRegisterOfficialRequest(BaseModel):
+    """Route-local model for ``law-evidence.register_official``."""
+
+    model_config = ConfigDict(extra="allow")
+
+    official_id: str = ""
+    jurisdiction_id: str = ""
+    authority_level: Any = 1
+    tenant_id: str | None = None
+
+
+class _BuildsCreateProfileRequest(BaseModel):
+    """Route-local model for ``builds.create_build_profile`` (mirrors signature).
+
+    ``profile`` defaults to ``None`` like the method (the service
+    model's ``{}`` default would force the empty-profile path) —
+    see module docstring, Signature deviations.
+    """
+
+    model_config = ConfigDict(extra="allow")
+
+    profile: Any = None
+    build_id: str = ""
+    name: str = ""
+    stat_mods: Any = None
+    capability_overrides: Any = None
+    equipment_refs: Any = None
+    entity_refs: Any = None
+    metadata: Any = None
+    tenant_id: str | None = None
+
+
+class _BuildsDeriveBuildRequest(BaseModel):
+    """Route-local model for ``builds.derive_build`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    parent: Any = None
+    mods: Any = None
+    build_id: str | None = None
+    name: str | None = None
+    tenant_id: str | None = None
+
+
+class _BuildsLoadStateRequest(BaseModel):
+    """Route-local model for ``builds.load_state`` (mirrors signature)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    data: Any = None
     tenant_id: str | None = None
 
 
@@ -2690,6 +3378,522 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         DetectiveEvidenceService,
         _DetectiveEvidenceHypothesisRankRequest,
     ),
+    # table-games (MECHANICS-R5-ROUTES, STATEFUL — owned SessionManager +
+    # session/tournament registries, table-games IN _STATEFUL_SEGMENTS;
+    # every method binds a route-local model — the service_api layer
+    # defines none; gated by GAME_MECHANICS_TABLE_GAMES_ENABLED inside
+    # the service — see module docstring)
+    (
+        "table-games",
+        "create_session",
+        TableGamesService,
+        _TableGamesCreateSessionRequest,
+    ),
+    (
+        "table-games",
+        "submit_move",
+        TableGamesService,
+        _TableGamesSubmitMoveRequest,
+    ),
+    ("table-games", "get_session", TableGamesService, _TableGamesSessionRequest),
+    (
+        "table-games",
+        "verify_session",
+        TableGamesService,
+        _TableGamesSessionRequest,
+    ),
+    (
+        "table-games",
+        "abandon_session",
+        TableGamesService,
+        _TableGamesAbandonSessionRequest,
+    ),
+    (
+        "table-games",
+        "create_tournament",
+        TableGamesService,
+        _TableGamesCreateTournamentRequest,
+    ),
+    (
+        "table-games",
+        "report_match_result",
+        TableGamesService,
+        _TableGamesReportMatchResultRequest,
+    ),
+    (
+        "table-games",
+        "get_tournament",
+        TableGamesService,
+        _TableGamesGetTournamentRequest,
+    ),
+    # mobility (MECHANICS-R5-ROUTES, STATEFUL — owned per-profile
+    # mobility/rehab records, mobility IN _STATEFUL_SEGMENTS; service
+    # request models bind verbatim; host dump/load excluded per the
+    # slice op list)
+    (
+        "mobility",
+        "mobility_profile",
+        MobilityMechanicsService,
+        MobilityProfileRequest,
+    ),
+    (
+        "mobility",
+        "rehab_plan_start",
+        MobilityMechanicsService,
+        RehabPlanStartRequest,
+    ),
+    (
+        "mobility",
+        "rehab_progress_tick",
+        MobilityMechanicsService,
+        RehabProgressTickRequest,
+    ),
+    (
+        "mobility",
+        "get_rehab_plan",
+        MobilityMechanicsService,
+        GetRehabPlanRequest,
+    ),
+    # training (MECHANICS-R5-ROUTES, STATEFUL — owned per-profile skill
+    # /plan/achievement registry, training IN _STATEFUL_SEGMENTS;
+    # route-local models bind; host dump/load-profile excluded)
+    (
+        "training",
+        "start_training",
+        SurvivalTrainingService,
+        _TrainingStartTrainingRequest,
+    ),
+    (
+        "training",
+        "practice_training",
+        SurvivalTrainingService,
+        _TrainingPracticeTrainingRequest,
+    ),
+    ("training", "get_skills", SurvivalTrainingService, _TrainingProfileRequest),
+    (
+        "training",
+        "skill_check",
+        SurvivalTrainingService,
+        _TrainingSkillCheckRequest,
+    ),
+    (
+        "training",
+        "record_achievement_event",
+        SurvivalTrainingService,
+        _TrainingRecordAchievementEventRequest,
+    ),
+    (
+        "training",
+        "list_achievements",
+        SurvivalTrainingService,
+        _TrainingProfileRequest,
+    ),
+    # rpg-condition (MECHANICS-R5-ROUTES, STATEFUL — owned condition +
+    # performance-history registries, rpg-condition IN
+    # _STATEFUL_SEGMENTS on its own segment beside the stateless rpg
+    # segment; service request models bind verbatim; host dump/load
+    # excluded per the slice op list)
+    (
+        "rpg-condition",
+        "condition_score",
+        RpgConditionService,
+        ConditionScoreRequest,
+    ),
+    (
+        "rpg-condition",
+        "record_performance_history",
+        RpgConditionService,
+        RecordPerformanceHistoryRequest,
+    ),
+    (
+        "rpg-condition",
+        "get_performance_history",
+        RpgConditionService,
+        GetPerformanceHistoryRequest,
+    ),
+    # combat-flanking (MECHANICS-R5-ROUTES, STATEFUL — owned unit/squad
+    # registries + order queue, combat-flanking IN _STATEFUL_SEGMENTS
+    # on its own segment beside the stateless combat segment;
+    # route-local models bind; flank_angle alias routed per the slice
+    # op list (documented deviation); reset excluded)
+    (
+        "combat-flanking",
+        "register_unit",
+        CombatFlankingService,
+        _FlankingRegisterUnitRequest,
+    ),
+    (
+        "combat-flanking",
+        "register_squad",
+        CombatFlankingService,
+        _FlankingRegisterSquadRequest,
+    ),
+    ("combat-flanking", "get_unit", CombatFlankingService, _FlankingGetUnitRequest),
+    ("combat-flanking", "list_units", CombatFlankingService, _TenantOnlyRequest),
+    (
+        "combat-flanking",
+        "get_squad",
+        CombatFlankingService,
+        _FlankingGetSquadRequest,
+    ),
+    (
+        "combat-flanking",
+        "cover_score",
+        CombatFlankingService,
+        _FlankingCoverScoreRequest,
+    ),
+    (
+        "combat-flanking",
+        "flank_detect",
+        CombatFlankingService,
+        _FlankingFlankDetectRequest,
+    ),
+    (
+        "combat-flanking",
+        "flank_angle",
+        CombatFlankingService,
+        _FlankingFlankDetectRequest,
+    ),
+    (
+        "combat-flanking",
+        "record_flank_event",
+        CombatFlankingService,
+        _FlankingRecordFlankEventRequest,
+    ),
+    (
+        "combat-flanking",
+        "countermeasure_posture",
+        CombatFlankingService,
+        _FlankingCountermeasurePostureRequest,
+    ),
+    (
+        "combat-flanking",
+        "tick_countermeasures",
+        CombatFlankingService,
+        _FlankingTickCountermeasuresRequest,
+    ),
+    (
+        "combat-flanking",
+        "advance_tick",
+        CombatFlankingService,
+        _FlankingAdvanceTickRequest,
+    ),
+    (
+        "combat-flanking",
+        "issue_order",
+        CombatFlankingService,
+        _FlankingIssueOrderRequest,
+    ),
+    (
+        "combat-flanking",
+        "get_orders",
+        CombatFlankingService,
+        _FlankingGetOrdersRequest,
+    ),
+    (
+        "combat-flanking",
+        "effective_order",
+        CombatFlankingService,
+        _FlankingGetOrdersRequest,
+    ),
+    # stealth-sensors (MECHANICS-R5-ROUTES, STATEFUL — owned sensor
+    # profile registry, stealth-sensors IN _STATEFUL_SEGMENTS on its
+    # own segment beside the stateless stealth segment; route-local
+    # models bind)
+    (
+        "stealth-sensors",
+        "register_profile",
+        SensorContractService,
+        _SensorsRegisterProfileRequest,
+    ),
+    (
+        "stealth-sensors",
+        "get_profile",
+        SensorContractService,
+        _SensorsGetProfileRequest,
+    ),
+    ("stealth-sensors", "observe", SensorContractService, _SensorsObserveRequest),
+    (
+        "stealth-sensors",
+        "occlusion_query",
+        SensorContractService,
+        _SensorsOcclusionQueryRequest,
+    ),
+    (
+        "stealth-sensors",
+        "profile_with_equipment",
+        SensorContractService,
+        _SensorsProfileWithEquipmentRequest,
+    ),
+    # factions-logistics (MECHANICS-R5-ROUTES, STATEFUL — the owned
+    # LogisticsSystem holder mutates when state is omitted,
+    # factions-logistics IN _STATEFUL_SEGMENTS on its own segment
+    # beside the factions segment; get-state/load-state bind
+    # route-local models, dump-state the aliased service model)
+    (
+        "factions-logistics",
+        "register_route",
+        LogisticsService,
+        RegisterRouteRequest,
+    ),
+    (
+        "factions-logistics",
+        "create_route_network",
+        LogisticsService,
+        CreateRouteNetworkRequest,
+    ),
+    (
+        "factions-logistics",
+        "dispatch_convoy",
+        LogisticsService,
+        DispatchConvoyRequest,
+    ),
+    (
+        "factions-logistics",
+        "tick_logistics",
+        LogisticsService,
+        TickLogisticsRequest,
+    ),
+    (
+        "factions-logistics",
+        "get_stockpiles",
+        LogisticsService,
+        StockpilesRequest,
+    ),
+    ("factions-logistics", "get_convoy", LogisticsService, ConvoyRequest),
+    (
+        "factions-logistics",
+        "find_shortest_path",
+        LogisticsService,
+        ShortestPathRequest,
+    ),
+    (
+        "factions-logistics",
+        "get_state",
+        LogisticsService,
+        _FactionsLogisticsGetStateRequest,
+    ),
+    (
+        "factions-logistics",
+        "dump_state",
+        LogisticsService,
+        FactionsLogisticsDumpStateRequest,
+    ),
+    (
+        "factions-logistics",
+        "load_state",
+        LogisticsService,
+        _FactionsLogisticsLoadStateRequest,
+    ),
+    # infection-mutations (MECHANICS-R5-ROUTES, STATEFUL — owned mutant
+    # registry + stimuli, infection-mutations IN _STATEFUL_SEGMENTS;
+    # service request models bind verbatim)
+    (
+        "infection-mutations",
+        "register_mutant",
+        MutationService,
+        RegisterMutantRequest,
+    ),
+    (
+        "infection-mutations",
+        "tick_mutations",
+        MutationService,
+        TickMutationsRequest,
+    ),
+    (
+        "infection-mutations",
+        "apply_stimulus",
+        MutationService,
+        ApplyStimulusRequest,
+    ),
+    ("infection-mutations", "get_mutant", MutationService, GetMutantRequest),
+    # destruction-nav (MECHANICS-R5-ROUTES, STATEFUL — owned grid +
+    # stored-query registry, destruction-nav IN _STATEFUL_SEGMENTS on
+    # its own new segment beside the stateless destruction segment;
+    # the 11 ops the FE nav hook specifies; grid-info/dump-state bind
+    # the tenant-only model, the rest their service models verbatim;
+    # singleton wired with the save snapshot store — see _service_for)
+    ("destruction-nav", "grid_info", DestructionNavService, _TenantOnlyRequest),
+    (
+        "destruction-nav",
+        "get_blocked_cells",
+        DestructionNavService,
+        DestructionNavGetBlockedCellsRequest,
+    ),
+    (
+        "destruction-nav",
+        "find_path",
+        DestructionNavService,
+        DestructionNavFindPathRequest,
+    ),
+    (
+        "destruction-nav",
+        "is_cell_blocked",
+        DestructionNavService,
+        DestructionNavIsCellBlockedRequest,
+    ),
+    (
+        "destruction-nav",
+        "block_cells",
+        DestructionNavService,
+        DestructionNavBlockCellsRequest,
+    ),
+    (
+        "destruction-nav",
+        "unblock_cells",
+        DestructionNavService,
+        DestructionNavUnblockCellsRequest,
+    ),
+    (
+        "destruction-nav",
+        "repair_cells",
+        DestructionNavService,
+        DestructionNavRepairCellsRequest,
+    ),
+    ("destruction-nav", "dump_state", DestructionNavService, _TenantOnlyRequest),
+    (
+        "destruction-nav",
+        "load_state",
+        DestructionNavService,
+        DestructionNavLoadStateRequest,
+    ),
+    (
+        "destruction-nav",
+        "persist_snapshot",
+        DestructionNavService,
+        DestructionNavPersistSnapshotRequest,
+    ),
+    (
+        "destruction-nav",
+        "restore_snapshot",
+        DestructionNavService,
+        DestructionNavRestoreSnapshotRequest,
+    ),
+    # law-evidence (MECHANICS-R5-ROUTES, STATEFUL — owned evidence /
+    # jurisdiction / corruption worlds, law-evidence IN
+    # _STATEFUL_SEGMENTS on its own segment beside the law segment;
+    # 6 ops bind service models, 8 bind route-local models;
+    # record_crime_heat alias + host export/restore excluded)
+    (
+        "law-evidence",
+        "register_evidence",
+        LawEvidenceService,
+        RegisterEvidenceRequest,
+    ),
+    (
+        "law-evidence",
+        "link_evidence_crime",
+        LawEvidenceService,
+        LinkEvidenceRequest,
+    ),
+    (
+        "law-evidence",
+        "analyze_evidence",
+        LawEvidenceService,
+        AnalyzeEvidenceRequest,
+    ),
+    (
+        "law-evidence",
+        "get_evidence",
+        LawEvidenceService,
+        _LawEvidenceGetEvidenceRequest,
+    ),
+    (
+        "law-evidence",
+        "list_evidence",
+        LawEvidenceService,
+        _LawEvidenceListEvidenceRequest,
+    ),
+    (
+        "law-evidence",
+        "expunge_expired_evidence",
+        LawEvidenceService,
+        _LawEvidenceExpungeRequest,
+    ),
+    (
+        "law-evidence",
+        "register_subject",
+        LawEvidenceService,
+        _LawEvidenceRegisterSubjectRequest,
+    ),
+    (
+        "law-evidence",
+        "match_identity",
+        LawEvidenceService,
+        MatchIdentityRequest,
+    ),
+    (
+        "law-evidence",
+        "set_jurisdiction_zone",
+        LawEvidenceService,
+        SetJurisdictionZoneRequest,
+    ),
+    (
+        "law-evidence",
+        "record_jurisdiction_crime",
+        LawEvidenceService,
+        _LawEvidenceRecordJurisdictionCrimeRequest,
+    ),
+    (
+        "law-evidence",
+        "get_jurisdiction_wanted",
+        LawEvidenceService,
+        _LawEvidenceGetJurisdictionWantedRequest,
+    ),
+    (
+        "law-evidence",
+        "tick_jurisdiction",
+        LawEvidenceService,
+        _LawEvidenceTickJurisdictionRequest,
+    ),
+    (
+        "law-evidence",
+        "register_official",
+        LawEvidenceService,
+        _LawEvidenceRegisterOfficialRequest,
+    ),
+    (
+        "law-evidence",
+        "offer_bribe",
+        LawEvidenceService,
+        OfferBribeRequest,
+    ),
+    # builds (MECHANICS-R5-ROUTES, STATEFUL — owned build-profile +
+    # director registries, builds IN _STATEFUL_SEGMENTS; create/derive/
+    # load bind route-local models, dump-state the tenant-only model,
+    # the rest their service models verbatim — see module docstring)
+    (
+        "builds",
+        "create_build_profile",
+        BuildsMechanicsService,
+        _BuildsCreateProfileRequest,
+    ),
+    (
+        "builds",
+        "get_build_profile",
+        BuildsMechanicsService,
+        GetBuildProfileRequest,
+    ),
+    (
+        "builds",
+        "derive_build",
+        BuildsMechanicsService,
+        _BuildsDeriveBuildRequest,
+    ),
+    (
+        "builds",
+        "record_performance",
+        BuildsMechanicsService,
+        RecordPerformanceRequest,
+    ),
+    (
+        "builds",
+        "get_difficulty",
+        BuildsMechanicsService,
+        GetDifficultyRequest,
+    ),
+    ("builds", "dump_state", BuildsMechanicsService, _TenantOnlyRequest),
+    ("builds", "load_state", BuildsMechanicsService, _BuildsLoadStateRequest),
 )
 
 
@@ -2760,26 +3964,43 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
 # ``medical`` (MECHANICS-R4-ROUTES) is likewise absent — no
 # ``__init__``, no instance mutation beyond the static ``_run``
 # helper; the patient dict is threaded by the caller.
+# All eleven MECHANICS-R5-ROUTES segments are present — each facade
+# owns instance registries its op sequences depend on between POSTs
+# (table sessions/tournaments, mobility/rehab records, training
+# profiles, condition histories, flanking units/orders, sensor
+# profiles, the logistics system holder, the mutant registry, the
+# nav grid, the law-evidence worlds, build profiles/directors).
 # See module docstring.
 _STATEFUL_SEGMENTS = frozenset(
     {
+        "builds",
         "collaboration",
+        "combat-flanking",
         "cosmos",
         "crowd",
+        "destruction-nav",
         "detective-evidence",
         "discovery",
         "events",
         "factions",
+        "factions-logistics",
         "hunting",
+        "infection-mutations",
         "law",
+        "law-evidence",
         "minigames",
         "mining",
         "missions",
+        "mobility",
         "psych",
+        "rpg-condition",
         "save",
         "security",
         "space",
+        "stealth-sensors",
         "survival",
+        "table-games",
+        "training",
         "vehicles",
         "vehicles-combat",
         "economy",
@@ -2799,7 +4020,16 @@ def _service_for(segment: str, service_class: type) -> Any:
         return service_class()
     service = _SERVICE_SINGLETONS.get(service_class)
     if service is None:
-        service = service_class()
+        if segment == "destruction-nav":
+            # MECHANICS-R5-ROUTES: wire the save registry singleton as
+            # the nav service's duck-typed snapshot store
+            # (put_snapshot/get_snapshot) so persist_snapshot /
+            # restore_snapshot work over HTTP instead of raising the
+            # service's typed not-configured error. Destruction-nav
+            # only — every other segment keeps the no-arg construction.
+            service = service_class(snapshot_store=get_default_save_service())
+        else:
+            service = service_class()
         _SERVICE_SINGLETONS[service_class] = service
     return service
 

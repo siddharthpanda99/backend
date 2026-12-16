@@ -159,8 +159,20 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # DetectiveEvidenceService — STATEFUL, custody/feed/hypothesis
     # registries, every method binds a route-local model because the
     # service_api layer defines none, the reset helper excluded).
-    assert len(post_routes) == 394
-    assert len(router.routes) == 394
+    # + 87 MECHANICS-R5-ROUTES rows (table-games 8 / mobility 4 /
+    # training 6 / rpg-condition 3 / combat-flanking 15 /
+    # stealth-sensors 5 / factions-logistics 10 / infection-mutations
+    # 4 / destruction-nav 11 / law-evidence 14 / builds 7 — the
+    # round-5 facades; ALL eleven segments are STATEFUL and join
+    # _STATEFUL_SEGMENTS, each owning instance registries its op
+    # sequences depend on between POSTs; destruction-nav is a new
+    # segment (its router singleton is wired with the save snapshot
+    # store — see mechanics_router._service_for); route-local models
+    # bind where the service_api layer defines none or a service
+    # model's field names mismatch the method signature, per the
+    # router docstring's Signature deviations).
+    assert len(post_routes) == 481
+    assert len(router.routes) == 481
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -310,7 +322,7 @@ def test_wave0_2_6_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 394 == len(router.routes)
+    assert len(post_paths) == 481 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WAVE0_2_6_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -501,7 +513,7 @@ def test_mining_cosmos_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 394 == len(router.routes)
+    assert len(post_paths) == 481 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MINING_COSMOS_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -646,7 +658,7 @@ def test_space_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 394 == len(router.routes)
+    assert len(post_paths) == 481 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in SPACE_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -765,7 +777,7 @@ def test_mechanics_r4_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 394 == len(router.routes)
+    assert len(post_paths) == 481 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MECHANICS_R4_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -890,6 +902,207 @@ def test_mechanics_r4_flag_off_503_typed(client, monkeypatch):
     resp = client.post(
         f"{BASE}/medical/triage",
         json={"patient": {"patient_id": "r4-flag-off"}},
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+# ----------------------------------------------------------------------
+# MECHANICS-R5-ROUTES: table-games / mobility / training /
+# rpg-condition / combat-flanking / stealth-sensors /
+# factions-logistics / infection-mutations / destruction-nav /
+# law-evidence / builds registrations (87 rows, 394 -> 481). Every
+# segment is stateful (router-local singleton per service class).
+# Route-local models bind where a service_api layer defines none
+# (table-games / training / combat-flanking / stealth-sensors) or a
+# service model's field names mismatch the method signature
+# (factions-logistics get/load-state, builds create/derive/load,
+# 8 law-evidence ops) — see mechanics_router.py Signature deviations.
+# ----------------------------------------------------------------------
+
+MECHANICS_R5_SEGMENT_COUNTS = {
+    "table-games": 8,
+    "mobility": 4,
+    "training": 6,
+    "rpg-condition": 3,
+    "combat-flanking": 15,
+    "stealth-sensors": 5,
+    "factions-logistics": 10,
+    "infection-mutations": 4,
+    "destruction-nav": 11,
+    "law-evidence": 14,
+    "builds": 7,
+}
+
+
+def test_mechanics_r5_registered_counts_and_stateful(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 481 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    for segment, expected in MECHANICS_R5_SEGMENT_COUNTS.items():
+        actual = {p for p in paths if p.startswith(f"/{segment}/")}
+        assert len(actual) == expected, segment
+    # Singleton decisions: every round-5 facade owns instance state
+    # its op sequences depend on between POSTs.
+    assert set(MECHANICS_R5_SEGMENT_COUNTS) <= set(_STATEFUL_SEGMENTS)
+    # Exclusions: the flanking reset test helper, the law-evidence
+    # record_crime_heat alias and the host export/restore-state ops
+    # get no route (reset_state / ephemeris precedents); the
+    # canonical names do.
+    assert "/combat-flanking/reset" not in paths
+    assert "/law-evidence/record-crime-heat" not in paths
+    assert "/law-evidence/export-state" not in paths
+    assert "/combat-flanking/flank-angle" in paths
+    assert "/law-evidence/record-jurisdiction-crime" in paths
+    # destruction-nav is a NEW segment in this slice (the pre-existing
+    # stateless destruction segment is untouched).
+    assert "/destruction-nav/repair-cells" in paths
+    assert "/destruction-nav/persist-snapshot" in paths
+    assert "/destruction/apply-delta" in paths
+
+
+def test_table_games_create_session_happy(client):
+    # Stateful segment: the session created via the route-local model
+    # is owned by the one shared TableGamesService instance.
+    resp = client.post(
+        f"{BASE}/table-games/create-session",
+        json={
+            "game": "token_race.classic",
+            "players": ["r5-tg-p1", "r5-tg-p2"],
+            "seed": "r5-seed",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["session"]["id"]
+
+
+def test_mobility_profile_happy(client):
+    resp = client.post(
+        f"{BASE}/mobility/mobility-profile",
+        json={"profile_id": "r5-mob-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["profile_id"] == "r5-mob-1"
+    assert "mobility" in body
+
+
+def test_training_get_skills_happy(client):
+    resp = client.post(
+        f"{BASE}/training/get-skills",
+        json={"profile_id": "r5-train-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["profile_id"] == "r5-train-1"
+    assert "catalogue" in body
+
+
+def test_rpg_condition_score_happy(client):
+    resp = client.post(
+        f"{BASE}/rpg-condition/condition-score",
+        json={"profile_id": "r5-cond-1"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["profile_id"] == "r5-cond-1"
+    assert "score" in body
+
+
+def test_combat_flanking_register_unit_happy(client):
+    # Unique unit id: the router singleton outlives the test.
+    resp = client.post(
+        f"{BASE}/combat-flanking/register-unit",
+        json={"unit_id": "r5-flank-unit-1", "pos": [0.0, 0.0], "facing_deg": 0.0},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["unit_id"] == "r5-flank-unit-1"
+
+
+def test_stealth_sensors_occlusion_query_happy(client):
+    resp = client.post(
+        f"{BASE}/stealth-sensors/occlusion-query",
+        json={"from_pos": [0.0, 0.0], "to_pos": [1.0, 0.0], "obstacles": []},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["blocked"] is False
+
+
+def test_factions_logistics_get_state_happy(client):
+    # Route-local model: state/faction_state only (no faction field).
+    resp = client.post(f"{BASE}/factions-logistics/get-state", json={})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "state" in body
+
+
+def test_infection_mutations_tick_happy(client):
+    resp = client.post(
+        f"{BASE}/infection-mutations/tick-mutations",
+        json={"dt": 1},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+
+
+def test_destruction_nav_grid_info_happy(client):
+    resp = client.post(f"{BASE}/destruction-nav/grid-info", json={})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "grid" in body
+
+
+def test_law_evidence_register_happy(client):
+    # Unique evidence id: the router singleton outlives the test.
+    resp = client.post(
+        f"{BASE}/law-evidence/register-evidence",
+        json={"evidence_id": "r5-evidence-1", "kind": "physical", "reliability": 0.9},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["evidence"]["evidence_id"] == "r5-evidence-1"
+
+
+def test_builds_create_profile_happy(client):
+    # Route-local model: profile defaults to None, so the explicit
+    # build_id/name fields drive the create (see router docstring).
+    resp = client.post(
+        f"{BASE}/builds/create-build-profile",
+        json={"build_id": "r5-build-1", "name": "R5 Build"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["build_id"] == "r5-build-1"
+
+
+def test_mechanics_r5_flag_off_503_typed(client, monkeypatch):
+    # mobility gates on GAME_ENGINE_ENABLED directly inside the
+    # service (no sub-flag) — the medical/space 503 pattern.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/mobility/mobility-profile",
+        json={"profile_id": "r5-flag-off"},
     )
     assert resp.status_code == 503
     detail = resp.json()["detail"]
