@@ -259,6 +259,29 @@ a restore failure — damaged snapshot, store unavailable, flag off
 at first request — must never break router startup; the singleton
 is kept with whatever in-memory state it has and later ops gate /
 persist through the normal service paths.
+DETECTIVE-TICK-ROUTES adds 1 row (500 -> 501 routes) on the existing
+``detective`` segment over ``DetectiveTickService``
+(``mechanics/detective/service_api_tick.py`` — ``tick-case``,
+@node ``game_engine.detective_tick_case``). The service binds its
+``TickCaseRequest`` model verbatim (audited: ``case`` / ``tick`` /
+``links`` / ``solution`` / ``previous_tick`` / ``expiry_window_ticks``
+/ ``tenant_id`` exactly the ``tick_case`` signature) and is
+*stateless* like ``DetectiveMechanicsService`` (no ``__init__`` /
+no instance state; the case dict is threaded in/out by the caller
+and carries its ``current_tick`` stamp), so ``detective`` stays
+deliberately *not* in ``_STATEFUL_SEGMENTS``.
+ACTIVITY-MINIGAME-ROUTES (T059 follow-up) adds 5 rows (501 -> 506
+routes) on the existing ``ui`` segment over ``UiMechanicsService``
+(``mechanics/ui/service_api.py`` — ``fishing-session-run`` /
+``qte-generate-sequence`` / ``qte-evaluate`` / ``rhythm-generate-grid``
+/ ``rhythm-score``, EXP-UI-07), binding their service request models
+verbatim (audited: every request-model field is accepted by its
+method). The segment stays *stateless* — ``UiMechanicsService``
+defines no ``__init__`` and no method assigns instance state; the
+activity methods rebuild a ``FishingSession`` / ``QteSequence`` /
+``RhythmGrid`` per call from the caller's seed/params/script (the
+docstrings' "stateless rebuild-then-apply" pattern), so ``ui`` stays
+deliberately *not* in ``_STATEFUL_SEGMENTS``.
 
 Service-instance lifetime (INT-3g, extended INT-3h): the INT-3c
 handlers below instantiate ``service_class`` per request — correct
@@ -917,6 +940,10 @@ from common_lib.modules.game_engine.mechanics.detective.service_api import (
 from common_lib.modules.game_engine.mechanics.detective.service_api_evidence import (
     DetectiveEvidenceService,
 )
+from common_lib.modules.game_engine.mechanics.detective.service_api_tick import (
+    DetectiveTickService,
+    TickCaseRequest,
+)
 from common_lib.modules.game_engine.mechanics.dishonored.service_api import (
     ApplyAttributionRequest,
     BlinkResolveRequest,
@@ -1349,9 +1376,14 @@ from common_lib.modules.game_engine.mechanics.traversal.service_api_mobility imp
     RehabProgressTickRequest,
 )
 from common_lib.modules.game_engine.mechanics.ui.service_api import (
+    FishingSessionRunRequest,
     HackingGuessRequest,
     HudEmitRequest,
     LockpickAttemptRequest,
+    QteEvaluateRequest,
+    QteGenerateSequenceRequest,
+    RhythmGenerateGridRequest,
+    RhythmScoreRequest,
     StackOpsRequest,
     UiMechanicsService,
 )
@@ -2728,6 +2760,24 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("ui", "lockpick_attempt", UiMechanicsService, LockpickAttemptRequest),
     ("ui", "hacking_guess", UiMechanicsService, HackingGuessRequest),
     ("ui", "hud_emit", UiMechanicsService, HudEmitRequest),
+    # activity minigames (T059 follow-up, EXP-UI-07; stateless
+    # rebuild-then-apply — UiMechanicsService has no __init__ / no
+    # instance state, so ui stays OUT of _STATEFUL_SEGMENTS)
+    ("ui", "fishing_session_run", UiMechanicsService, FishingSessionRunRequest),
+    (
+        "ui",
+        "qte_generate_sequence",
+        UiMechanicsService,
+        QteGenerateSequenceRequest,
+    ),
+    ("ui", "qte_evaluate", UiMechanicsService, QteEvaluateRequest),
+    (
+        "ui",
+        "rhythm_generate_grid",
+        UiMechanicsService,
+        RhythmGenerateGridRequest,
+    ),
+    ("ui", "rhythm_score", UiMechanicsService, RhythmScoreRequest),
     # crafting
     ("crafting", "craft_recipe", CraftingMechanicsService, CraftRecipeRequest),
     ("crafting", "discover_mix", CraftingMechanicsService, DiscoverMixRequest),
@@ -2989,6 +3039,12 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
         AccusationScoreRequest,
     ),
     ("detective", "case_report", DetectiveMechanicsService, CaseReportRequest),
+    # detective tick (DETECTIVE-TICK-ROUTES; existing segment —
+    # DetectiveTickService is likewise stateless: no __init__ / no
+    # instance state, the case dict (with its current_tick stamp) is
+    # threaded by the caller; NOT in _STATEFUL_SEGMENTS. Binds its
+    # TickCaseRequest service model verbatim, audited)
+    ("detective", "tick_case", DetectiveTickService, TickCaseRequest),
     # assets acceptance (L2-ROUTES-14 / EXP-P2-56; new segment — no
     # collision with the existing segments (audited: no "/assets/"
     # rows pre-slice); stateless — AssetsMechanicsService has no

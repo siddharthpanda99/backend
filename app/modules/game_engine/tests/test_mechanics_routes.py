@@ -186,8 +186,18 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # WorldHostService (tick-world / get-world-state; dump/load/
     # register-adapter host ops excluded — no @node, composition-time).
     # world-host is STATEFUL (singleton = get_default_host()).
-    assert len(post_routes) == 500
-    assert len(router.routes) == 500
+    # + 1 DETECTIVE-TICK-ROUTES row on the existing detective segment
+    # over DetectiveTickService (tick-case; stateLESS like the other
+    # detective rows — case dict threaded by the caller, binds its
+    # TickCaseRequest service model verbatim).
+    # + 5 ACTIVITY-MINIGAME-ROUTES rows (T059 follow-up) on the existing
+    # ui segment over UiMechanicsService (fishing-session-run /
+    # qte-generate-sequence / qte-evaluate / rhythm-generate-grid /
+    # rhythm-score; stateLESS — no __init__ / no instance state, the
+    # activity methods rebuild their session/sequence/grid per call;
+    # each binds its service request model verbatim).
+    assert len(post_routes) == 506
+    assert len(router.routes) == 506
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -337,7 +347,7 @@ def test_wave0_2_6_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 500 == len(router.routes)
+    assert len(post_paths) == 506 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WAVE0_2_6_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -528,7 +538,7 @@ def test_mining_cosmos_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 500 == len(router.routes)
+    assert len(post_paths) == 506 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MINING_COSMOS_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -673,7 +683,7 @@ def test_space_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 500 == len(router.routes)
+    assert len(post_paths) == 506 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in SPACE_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -792,7 +802,7 @@ def test_mechanics_r4_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 500 == len(router.routes)
+    assert len(post_paths) == 506 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MECHANICS_R4_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -960,7 +970,7 @@ def test_mechanics_r5_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 500 == len(router.routes)
+    assert len(post_paths) == 506 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MECHANICS_R5_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -1226,7 +1236,7 @@ def test_world_host_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 500 == len(router.routes)
+    assert len(post_paths) == 506 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WORLD_HOST_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -1328,3 +1338,192 @@ def test_survival_psych_router_singleton_persistence_wiring():
     finally:
         for row in new_rows:
             save_service.delete_snapshot(row["snapshot_id"])
+
+
+# ----------------------------------------------------------------------
+# DETECTIVE-TICK-ROUTES: detective tick-case registration (1 row,
+# 500 -> 501). tick_case over DetectiveTickService
+# (mechanics/detective/service_api_tick.py; @node
+# game_engine.detective_tick_case) on the existing detective segment.
+# The service is stateless (no __init__ / no instance state — the
+# case dict is threaded in/out and carries its current_tick stamp),
+# so detective stays out of _STATEFUL_SEGMENTS; TickCaseRequest
+# binds verbatim.
+# ----------------------------------------------------------------------
+
+
+def test_detective_tick_case_registered_stateless(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 506 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    assert "/detective/tick-case" in paths
+    # Singleton decision: DetectiveTickService holds no registry —
+    # the pre-existing detective stateless verdict is unchanged.
+    assert "detective" not in _STATEFUL_SEGMENTS
+
+
+def test_detective_tick_case_200_shape(client):
+    # One clue expiring at tick 5, ticked to 10: the clue reports
+    # newly expired and the returned case carries the stamp.
+    resp = client.post(
+        f"{BASE}/detective/tick-case",
+        json={
+            "case": {
+                "case_id": "case-tick-1",
+                "clues": [
+                    {
+                        "clue_id": "clue-1",
+                        "kind": "forensic",
+                        "reliability": 0.8,
+                        "source_id": "lab",
+                        "discovered_at_tick": 0.0,
+                        "expires_tick": 5.0,
+                    }
+                ],
+            },
+            "tick": 10.0,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["case_id"] == "case-tick-1"
+    assert body["tick"] == pytest.approx(10.0)
+    assert body["newly_expired_clue_ids"] == ["clue-1"]
+    assert body["newlyExpiredClueIds"] == ["clue-1"]
+    assert body["case"]["case_id"] == "case-tick-1"
+    assert body["case"]["current_tick"] == pytest.approx(10.0)
+
+
+def test_detective_tick_case_flag_off_503_typed(client, monkeypatch):
+    # Registered route (503, not 404) gated inside the service on
+    # GAME_ENGINE_ENABLED (no sub-flag) — the wave0/space pattern.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/detective/tick-case",
+        json={"case": {"case_id": "case-tick-off"}, "tick": 1.0},
+    )
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+# ----------------------------------------------------------------------
+# ACTIVITY-MINIGAME-ROUTES (T059 follow-up): ui activity registration
+# (5 rows, 501 -> 506). fishing_session_run / qte_generate_sequence /
+# qte_evaluate / rhythm_generate_grid / rhythm_score over
+# UiMechanicsService (mechanics/ui/service_api.py, EXP-UI-07) on the
+# existing ui segment. The service is stateless (no __init__ / no
+# instance state — each activity method rebuilds its
+# FishingSession / QteSequence / RhythmGrid per call from the
+# caller's seed/params/script), so ui stays out of
+# _STATEFUL_SEGMENTS; each row binds its service request model
+# verbatim.
+# ----------------------------------------------------------------------
+
+_ACTIVITY_PATHS = {
+    "/ui/fishing-session-run",
+    "/ui/qte-generate-sequence",
+    "/ui/qte-evaluate",
+    "/ui/rhythm-generate-grid",
+    "/ui/rhythm-score",
+}
+
+
+def test_ui_activity_minigames_registered_stateless(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import (
+        _STATEFUL_SEGMENTS,
+        router,
+    )
+
+    post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
+    paths = set(post_paths)
+    assert len(post_paths) == 506 == len(router.routes)
+    assert len(paths) == len(post_paths)  # no duplicate registrations
+    assert _ACTIVITY_PATHS <= paths
+    # Singleton decision: UiMechanicsService holds no registry —
+    # the pre-existing ui stateless verdict is unchanged.
+    assert "ui" not in _STATEFUL_SEGMENTS
+
+
+def test_ui_fishing_session_run_200_shape(client):
+    # Empty step script reads as the untouched idle snapshot.
+    resp = client.post(f"{BASE}/ui/fishing-session-run", json={"seed": 7})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["steps_applied"] == 0
+    assert isinstance(body["session"], dict)
+
+
+def test_ui_qte_generate_sequence_200_shape(client):
+    resp = client.post(
+        f"{BASE}/ui/qte-generate-sequence", json={"seed": 7, "difficulty": "normal"}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert len(body["sequence"]["prompts"]) > 0
+
+
+def test_ui_qte_evaluate_200_shape(client):
+    # Thread a generated sequence into the evaluator (the FE flow).
+    gen = client.post(
+        f"{BASE}/ui/qte-generate-sequence", json={"seed": 7, "difficulty": "normal"}
+    )
+    assert gen.status_code == 200, gen.text
+    resp = client.post(
+        f"{BASE}/ui/qte-evaluate",
+        json={"sequence": gen.json()["sequence"], "inputs": []},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "score" in body
+
+
+def test_ui_rhythm_generate_grid_200_shape(client):
+    resp = client.post(
+        f"{BASE}/ui/rhythm-generate-grid", json={"seed": 7, "bpm": 120.0}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["grid"]["bpm"] == pytest.approx(120.0)
+    assert isinstance(body["grid"]["notes"], list)
+
+
+def test_ui_rhythm_score_200_shape(client):
+    resp = client.post(
+        f"{BASE}/ui/rhythm-score",
+        json={
+            "grid": {
+                "notes": [{"step_index": 0, "time_ms": 0.0, "key": "A"}],
+                "bpm": 120.0,
+                "steps": 16,
+            },
+            "inputs": [{"t_ms": 0.0, "key": "A"}],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert "score" in body
+
+
+def test_ui_activity_minigame_flag_off_503_typed(client, monkeypatch):
+    # Registered route (503, not 404) gated inside the service on
+    # GAME_ENGINE_ENABLED (no sub-flag) — the detective pattern.
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(f"{BASE}/ui/fishing-session-run", json={"seed": 7})
+    assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
