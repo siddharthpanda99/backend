@@ -4301,6 +4301,22 @@ def generate_world_and_bake(request: GenerateWorldAndBakeRequest) -> dict[str, A
 #                                          delta required raise/lower,
 #                                          elevation required set, in
 #                                          [-1, 1]; TF-ED-01 semantics)
+# - BG-20 ``POST .../world-edits/move-route-point``
+#   {route_id, point_index, x, y}         (x/y in [0, 1]; TF-ED-05)
+# - BG-20 ``POST .../world-edits/insert-route-point``
+#   {route_id, after_index, x, y}         (after_index = segment index,
+#                                          valid 0..len-2; TF-ED-05)
+# - BG-20 ``POST .../world-edits/delete-route-point``
+#   {route_id, point_index}               (>= 2 points floor, typed 400)
+# - BG-20 ``POST .../world-edits/move-river-point``
+#   {river_id, point_index, x, y}         (VectorRiver has no segment
+#                                          rows as-read — river_id only)
+# - BG-20 ``POST .../world-edits/rename-province``
+#   {province_id, name}
+# - BG-20``POST .../world-edits/move-marker``
+#   {marker_id, x, y}                     (SemanticWorld.story_markers)
+# - BG-20 ``POST .../world-edits/rename-label``
+#   {label_id, text}                      (SemanticWorld.labels text)
 #
 # Store choice: the service operates on the *project-stored* world
 # (``ProjectFile.semantic_world`` via the existing projects store —
@@ -4535,6 +4551,174 @@ def repaint_world_cell_elevation(
             delta=request.delta,
             elevation=request.elevation,
         )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+class WorldEditMoveRoutePointRequest(BaseModel):
+    """Route-local request for ``.../world-edits/move-route-point`` (BG-20).
+
+    ``x``/``y`` carry no range constraint here: the service owns the
+    [0, 1] check as a typed 400 naming the field (BG-11 precedent).
+    """
+
+    route_id: int
+    point_index: int
+    x: float
+    y: float
+
+
+class WorldEditInsertRoutePointRequest(BaseModel):
+    """Route-local request for ``.../world-edits/insert-route-point`` (BG-20).
+
+    ``after_index`` is the 0-based segment index (TF-ED-05): the new
+    point lands at ``after_index + 1``. Range validation lives in
+    the service as a typed 400 naming ``after_index``.
+    """
+
+    route_id: int
+    after_index: int
+    x: float
+    y: float
+
+
+class WorldEditDeleteRoutePointRequest(BaseModel):
+    """Route-local request for ``.../world-edits/delete-route-point`` (BG-20)."""
+
+    route_id: int
+    point_index: int
+
+
+class WorldEditMoveRiverPointRequest(BaseModel):
+    """Route-local request for ``.../world-edits/move-river-point`` (BG-20).
+
+    As-read ``VectorRiver`` carries one ``points`` polyline per river
+    id and NO segment rows, so there is no segment id field here —
+    ``river_id`` + ``point_index`` address the point.
+    """
+
+    river_id: int
+    point_index: int
+    x: float
+    y: float
+
+
+class WorldEditRenameProvinceRequest(BaseModel):
+    """Route-local request for ``.../world-edits/rename-province`` (BG-20)."""
+
+    province_id: int
+    name: str
+
+
+class WorldEditMoveMarkerRequest(BaseModel):
+    """Route-local request for ``.../world-edits/move-marker`` (BG-20).
+
+    Addresses ``SemanticWorld.story_markers`` rows (the stored
+    markers list as-read). ``x``/``y`` range validation lives in
+    the service as a typed 400 naming the field.
+    """
+
+    marker_id: int
+    x: float
+    y: float
+
+
+class WorldEditRenameLabelRequest(BaseModel):
+    """Route-local request for ``.../world-edits/rename-label`` (BG-20).
+
+    Addresses ``SemanticWorld.labels`` rows; ``text`` is the stored
+    ``LabelSpec.text`` (the owning entity row is not renamed).
+    """
+
+    label_id: int
+    text: str
+
+
+@router.post("/projects/{project_id}/world-edits/move-route-point")
+def move_world_route_point(
+    project_id: str, request: WorldEditMoveRoutePointRequest
+) -> dict[str, Any]:
+    """Move one route control point (BG-20 ``move_route_point``)."""
+    try:
+        return _service().move_world_route_point(
+            project_id, request.route_id, request.point_index, request.x, request.y
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/insert-route-point")
+def insert_world_route_point(
+    project_id: str, request: WorldEditInsertRoutePointRequest
+) -> dict[str, Any]:
+    """Insert one route point after a segment (BG-20 ``insert_route_point``)."""
+    try:
+        return _service().insert_world_route_point(
+            project_id, request.route_id, request.after_index, request.x, request.y
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/delete-route-point")
+def delete_world_route_point(
+    project_id: str, request: WorldEditDeleteRoutePointRequest
+) -> dict[str, Any]:
+    """Delete one route point (BG-20 ``delete_route_point``; >= 2 floor)."""
+    try:
+        return _service().delete_world_route_point(
+            project_id, request.route_id, request.point_index
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/move-river-point")
+def move_world_river_point(
+    project_id: str, request: WorldEditMoveRiverPointRequest
+) -> dict[str, Any]:
+    """Move one river point (BG-20 ``move_river_point``)."""
+    try:
+        return _service().move_world_river_point(
+            project_id, request.river_id, request.point_index, request.x, request.y
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/rename-province")
+def rename_world_province(
+    project_id: str, request: WorldEditRenameProvinceRequest
+) -> dict[str, Any]:
+    """Rename one province in the stored world (BG-20 ``rename_province``)."""
+    try:
+        return _service().rename_world_province(
+            project_id, request.province_id, request.name
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/move-marker")
+def move_world_marker(
+    project_id: str, request: WorldEditMoveMarkerRequest
+) -> dict[str, Any]:
+    """Move one story marker (BG-20 ``move_marker``)."""
+    try:
+        return _service().move_world_marker(
+            project_id, request.marker_id, request.x, request.y
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/rename-label")
+def rename_world_label(
+    project_id: str, request: WorldEditRenameLabelRequest
+) -> dict[str, Any]:
+    """Rename one stored label's text (BG-20 ``rename_label``)."""
+    try:
+        return _service().rename_world_label(project_id, request.label_id, request.text)
     except TerraForgeError as exc:
         raise _world_edit_http_error(exc) from exc
 

@@ -119,6 +119,56 @@ def _world_body() -> dict:
                 {"id": 1, "name": "Alpha Town", "cell_id": 0, "x": 0.1, "y": 0.1},
                 {"id": 2, "name": "Beta Town", "cell_id": 2, "x": 0.8, "y": 0.8},
             ],
+            # BG-20 additive fixture rows: route 1 (3 points) + route 2
+            # (2 points, the delete floor), river 0 (VectorRiver has no
+            # segment rows as-read), one story marker, two labels.
+            "routes": [
+                {
+                    "id": 1,
+                    "route_type": "road",
+                    "points": [[0.1, 0.1], [0.4, 0.2], [0.8, 0.8]],
+                },
+                {
+                    "id": 2,
+                    "route_type": "trail",
+                    "points": [[0.2, 0.2], [0.6, 0.6]],
+                },
+            ],
+            "rivers": [
+                {
+                    "id": 0,
+                    "name": "Test River",
+                    "points": [[0.1, 0.5], [0.5, 0.5], [0.9, 0.5]],
+                },
+            ],
+            "story_markers": [
+                {
+                    "id": 1,
+                    "type": "treasure",
+                    "name": "Test Treasure",
+                    "x": 0.3,
+                    "y": 0.3,
+                    "note": "buried",
+                },
+            ],
+            "labels": [
+                {
+                    "id": 1,
+                    "kind": "state",
+                    "text": "Alpha",
+                    "x": 0.1,
+                    "y": 0.1,
+                    "entity_id": 1,
+                },
+                {
+                    "id": 2,
+                    "kind": "ocean",
+                    "text": "Great Ocean",
+                    "x": 0.9,
+                    "y": 0.1,
+                    "entity_id": None,
+                },
+            ],
         },
     }
 
@@ -443,3 +493,241 @@ class TestTypedErrors:
         assert resp.status_code == 503
         stored = projects.get(pid)
         assert stored["semantic_world"]["burgs"][0]["name"] == "Alpha Town"
+
+
+class TestEntityEditsBG20Roundtrip:
+    """BG-20 route/river points + province rename + marker/label edits."""
+
+    def test_move_insert_delete_route_point_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+
+        moved = _edit(
+            client,
+            pid,
+            "move-route-point",
+            {"route_id": 1, "point_index": 1, "x": 0.25, "y": 0.75},
+        )
+        assert moved.status_code == 200, moved.text
+        body = moved.json()
+        assert body["op"] == "move_route_point"
+        assert body["previous"] == pytest.approx([0.4, 0.2])
+        assert body["x"] == 0.25 and body["y"] == 0.75
+        route = _row(_get_world(client, pid)["routes"], 1)
+        assert route["points"][1] == pytest.approx([0.25, 0.75])
+        assert route["points"][0] == pytest.approx([0.1, 0.1])
+
+        inserted = _edit(
+            client,
+            pid,
+            "insert-route-point",
+            {"route_id": 1, "after_index": 0, "x": 0.3, "y": 0.3},
+        )
+        assert inserted.status_code == 200, inserted.text
+        assert inserted.json()["point_index"] == 1
+        route = _row(_get_world(client, pid)["routes"], 1)
+        assert len(route["points"]) == 4
+        assert route["points"][1] == pytest.approx([0.3, 0.3])
+        assert route["points"][2] == pytest.approx([0.25, 0.75])
+
+        deleted = _edit(
+            client, pid, "delete-route-point", {"route_id": 1, "point_index": 1}
+        )
+        assert deleted.status_code == 200, deleted.text
+        assert deleted.json()["previous"] == pytest.approx([0.3, 0.3])
+        route = _row(_get_world(client, pid)["routes"], 1)
+        expected_points = [[0.1, 0.1], [0.25, 0.75], [0.8, 0.8]]
+        assert len(route["points"]) == len(expected_points)
+        for got, want in zip(route["points"], expected_points):
+            assert got == pytest.approx(want)
+
+    def test_move_river_point_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        resp = _edit(
+            client,
+            pid,
+            "move-river-point",
+            {"river_id": 0, "point_index": 1, "x": 0.5, "y": 0.6},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "move_river_point"
+        assert body["river_id"] == 0
+        assert body["previous"] == pytest.approx([0.5, 0.5])
+        river = _row(_get_world(client, pid)["rivers"], 0)
+        assert river["points"][1] == pytest.approx([0.5, 0.6])
+        assert river["points"][0] == pytest.approx([0.1, 0.5])
+        assert river["name"] == "Test River"
+
+    def test_rename_province_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        resp = _edit(
+            client,
+            pid,
+            "rename-province",
+            {"province_id": 1, "name": "  Alpha North Prime  "},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "rename_province"
+        assert body["province_id"] == 1
+        assert body["province_name"] == "Alpha North Prime"
+        world = _get_world(client, pid)
+        assert _row(world["provinces"], 1)["name"] == "Alpha North Prime"
+        # Cells keep their province link; the owning state is untouched.
+        assert _row(world["cells"], 0)["province_id"] == 1
+        assert _row(world["states"], 1)["name"] == "Alpha"
+
+    def test_move_marker_and_rename_label_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        moved = _edit(
+            client, pid, "move-marker", {"marker_id": 1, "x": 0.15, "y": 0.85}
+        )
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["op"] == "move_marker"
+        assert moved.json()["previous"] == pytest.approx([0.3, 0.3])
+        marker = _row(_get_world(client, pid)["story_markers"], 1)
+        assert marker["x"] == 0.15 and marker["y"] == 0.85
+        assert marker["name"] == "Test Treasure"
+
+        renamed = _edit(
+            client, pid, "rename-label", {"label_id": 1, "text": "Alpha Label"}
+        )
+        assert renamed.status_code == 200, renamed.text
+        assert renamed.json()["op"] == "rename_label"
+        assert renamed.json()["label_text"] == "Alpha Label"
+        world = _get_world(client, pid)
+        assert _row(world["labels"], 1)["text"] == "Alpha Label"
+        # Renaming label text does NOT rename the owning state row.
+        assert _row(world["states"], 1)["name"] == "Alpha"
+
+
+class TestEntityEditsBG20Guards:
+    def test_delete_route_point_floor_refused_400(self, client, edit_root):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        # Route 2 stores exactly 2 points: any delete hits the floor.
+        resp = _edit(
+            client, pid, "delete-route-point", {"route_id": 2, "point_index": 0}
+        )
+        assert resp.status_code == 400, resp.text
+        details = resp.json()["detail"]["details"]
+        assert details["field"] == "point_index"
+        assert details["reason"] == "min-points"
+        assert details["route_id"] == 2 and details["point_count"] == 2
+        assert _get_world(client, pid) == before
+
+    def test_index_and_coord_guards_400_field_pinned(self, client, edit_root):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        cases = [
+            (
+                "move-route-point",
+                {"route_id": 1, "point_index": 99, "x": 0.5, "y": 0.5},
+                "point_index",
+            ),
+            (
+                "move-route-point",
+                {"route_id": 1, "point_index": -1, "x": 0.5, "y": 0.5},
+                "point_index",
+            ),
+            (
+                "move-route-point",
+                {"route_id": 1, "point_index": 0, "x": 1.5, "y": 0.5},
+                "x",
+            ),
+            (
+                "move-route-point",
+                {"route_id": 1, "point_index": 0, "x": 0.5, "y": -0.1},
+                "y",
+            ),
+            (
+                "insert-route-point",
+                {"route_id": 1, "after_index": 2, "x": 0.5, "y": 0.5},
+                "after_index",
+            ),
+            (
+                "insert-route-point",
+                {"route_id": 1, "after_index": -1, "x": 0.5, "y": 0.5},
+                "after_index",
+            ),
+            (
+                "delete-route-point",
+                {"route_id": 1, "point_index": 99},
+                "point_index",
+            ),
+            (
+                "move-river-point",
+                {"river_id": 0, "point_index": 99, "x": 0.5, "y": 0.5},
+                "point_index",
+            ),
+            ("rename-province", {"province_id": 1, "name": "  "}, "name"),
+            ("rename-label", {"label_id": 1, "text": " "}, "text"),
+            ("move-marker", {"marker_id": 1, "x": 0.5, "y": 1.5}, "y"),
+        ]
+        for op, body, field in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 400, (op, body, resp.text)
+            assert resp.json()["detail"]["details"]["field"] == field, (
+                op,
+                body,
+                resp.text,
+            )
+        assert _get_world(client, pid) == before
+
+    def test_unknown_entities_404_with_kind(self, client, edit_root):
+        pid = _create_project(client)
+        cases = [
+            (
+                "move-route-point",
+                {"route_id": 999, "point_index": 0, "x": 0.5, "y": 0.5},
+                "route",
+                999,
+            ),
+            (
+                "insert-route-point",
+                {"route_id": 999, "after_index": 0, "x": 0.5, "y": 0.5},
+                "route",
+                999,
+            ),
+            ("delete-route-point", {"route_id": 999, "point_index": 0}, "route", 999),
+            (
+                "move-river-point",
+                {"river_id": 999, "point_index": 0, "x": 0.5, "y": 0.5},
+                "river",
+                999,
+            ),
+            ("rename-province", {"province_id": 999, "name": "X"}, "province", 999),
+            (
+                "move-marker",
+                {"marker_id": 999, "x": 0.5, "y": 0.5},
+                "marker",
+                999,
+            ),
+            ("rename-label", {"label_id": 999, "text": "X"}, "label", 999),
+        ]
+        for op, body, kind, entity_id in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 404, (op, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["kind"] == kind, (op, details)
+            assert details[f"{kind}_id"] == entity_id, (op, details)
+
+    def test_flag_off_503_and_nothing_written(self, client, edit_root, monkeypatch):
+        _root, projects, _versions = edit_root
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        monkeypatch.setenv("TERRAFORGE_ENABLED", "0")
+        resp = _edit(
+            client,
+            pid,
+            "move-route-point",
+            {"route_id": 1, "point_index": 0, "x": 0.5, "y": 0.5},
+        )
+        assert resp.status_code == 503, resp.text
+        resp = _edit(client, pid, "rename-province", {"province_id": 1, "name": "Nope"})
+        assert resp.status_code == 503, resp.text
+        # Nothing written (checked via the store: GET is itself 503
+        # while the flag is off).
+        stored = projects.get(pid)
+        assert stored["semantic_world"]["routes"] == before["routes"]
+        assert stored["semantic_world"]["provinces"] == before["provinces"]
