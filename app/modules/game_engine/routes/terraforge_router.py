@@ -4335,6 +4335,19 @@ def generate_world_and_bake(request: GenerateWorldAndBakeRequest) -> dict[str, A
 #                                         (persisted additive
 #                                          ``visible`` key on the
 #                                          BG-17 segment dict)
+# - BG-22 ``POST .../world-edits/create-burg``
+#   {x, y, name?, rank?, state_id?, province_id?, culture_id?,
+#    population?}                        (land-only; rank vocab
+#                                          capital|city|town|village)
+# - BG-22 ``POST .../world-edits/create-marker``
+#   {x, y, label?}                        (label -> marker ``name``)
+# - BG-22 ``POST .../world-edits/create-label``
+#   {x, y, text}                          (blank text -> typed 400)
+# - BG-22 ``POST .../world-edits/move-label``
+#   {label_id, x, y}
+# - BG-22 ``POST .../world-edits/create-route``
+#   {from_burg_id, to_burg_id, kind?}     (kind defaults ``road``;
+#                                          stored as ``route_type``)
 #
 # Store choice: the service operates on the *project-stored* world
 # (``ProjectFile.semantic_world`` via the existing projects store —
@@ -4868,6 +4881,176 @@ def set_world_journey_segment_visible(
     try:
         return _service().set_world_journey_segment_visible(
             project_id, request.journey_id, request.segment_index, request.visible
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# BG-22 entity creation (thin; appended after the BG-21 handlers,
+# sole owner this wave)
+# ----------------------------------------------------------------------
+#
+# World-edit creation contract (TF-ED-45 builds to this exactly):
+# every handler calls ONE ``TerraForgeService`` create/move method;
+# responses are the BG-11 projector shape (save record +
+# ``project_id`` + ``op`` + audit + re-read ``project``). Audits:
+# create-burg ``{burg_id, x, y, previous: null}``; create-marker
+# ``{marker_id, x, y}``; create-label ``{label_id, x, y, text}``;
+# move-label ``{label_id, previous: [x, y]}``; create-route
+# ``{route_id, from_burg_id, to_burg_id, kind, point_count}``.
+# Stored rows use as-read spec names (``route_type``/``from_burg``/
+# ``to_burg`` for the request/audit ``kind``/``*_burg_id`` names).
+# Unknown referenced ids -> ``WorldEditNotFoundError`` 404 via
+# ``_world_edit_http_error`` (kinds state/province/culture/burg/
+# label); scalar guards (coords, ocean, rank, population, text,
+# self-route, kind vocab) -> typed 400 naming the field; flag
+# gate (503) lives in the service. Request models carry NO range/
+# vocab constraints: validation stays typed-400-not-422 in the
+# service (BG-11/BG-18/BG-20/BG-21 precedent).
+
+
+class WorldEditCreateBurgRequest(BaseModel):
+    """Route-local request for ``.../world-edits/create-burg`` (BG-22).
+
+    All fields beyond ``x``/``y`` are optional: omitted ``name``
+    stores ``""``, omitted ``rank`` defaults ``village``, omitted
+    ids default from the anchor cell in the service, omitted
+    ``population`` defaults ``0.0``. Range/vocab/existence checks
+    live in the service as typed errors.
+    """
+
+    x: float
+    y: float
+    name: str | None = None
+    rank: str | None = None
+    state_id: int | None = None
+    province_id: int | None = None
+    culture_id: int | None = None
+    population: float | None = None
+
+
+class WorldEditCreateMarkerRequest(BaseModel):
+    """Route-local request for ``.../world-edits/create-marker`` (BG-22).
+
+    ``label`` (optional) stores as the marker ``name``; coords are
+    validated in the service as typed 400s naming the field.
+    """
+
+    x: float
+    y: float
+    label: str | None = None
+
+
+class WorldEditCreateLabelRequest(BaseModel):
+    """Route-local request for ``.../world-edits/create-label`` (BG-22).
+
+    ``text`` is required; blank text is refused in the service as
+    a typed 400 naming ``text``.
+    """
+
+    x: float
+    y: float
+    text: str
+
+
+class WorldEditMoveLabelRequest(BaseModel):
+    """Route-local request for ``.../world-edits/move-label`` (BG-22).
+
+    ``x``/``y`` carry no range constraint here: the service owns
+    the [0, 1] check as a typed 400 naming the field.
+    """
+
+    label_id: int
+    x: float
+    y: float
+
+
+class WorldEditCreateRouteRequest(BaseModel):
+    """Route-local request for ``.../world-edits/create-route`` (BG-22).
+
+    ``kind`` (optional) is the request name for the stored
+    ``VectorRoute.route_type``; omitted defaults ``road`` in the
+    service. Self-route / unknown-kind / unknown-burg guards live
+    in the service as typed errors.
+    """
+
+    from_burg_id: int
+    to_burg_id: int
+    kind: str | None = None
+
+
+@router.post("/projects/{project_id}/world-edits/create-burg")
+def create_world_burg(
+    project_id: str, request: WorldEditCreateBurgRequest
+) -> dict[str, Any]:
+    """Create one burg at normalised (x, y) (BG-22 ``create_burg``)."""
+    try:
+        return _service().create_world_burg(
+            project_id,
+            request.x,
+            request.y,
+            name=request.name,
+            rank=request.rank,
+            state_id=request.state_id,
+            province_id=request.province_id,
+            culture_id=request.culture_id,
+            population=request.population,
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/create-marker")
+def create_world_marker(
+    project_id: str, request: WorldEditCreateMarkerRequest
+) -> dict[str, Any]:
+    """Create one story marker at normalised (x, y) (BG-22 ``create_marker``)."""
+    try:
+        return _service().create_world_marker(
+            project_id, request.x, request.y, label=request.label
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/create-label")
+def create_world_label(
+    project_id: str, request: WorldEditCreateLabelRequest
+) -> dict[str, Any]:
+    """Create one free label at normalised (x, y) (BG-22 ``create_label``)."""
+    try:
+        return _service().create_world_label(
+            project_id, request.x, request.y, request.text
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/move-label")
+def move_world_label(
+    project_id: str, request: WorldEditMoveLabelRequest
+) -> dict[str, Any]:
+    """Move one stored label to normalised (x, y) (BG-22 ``move_label``)."""
+    try:
+        return _service().move_world_label(
+            project_id, request.label_id, request.x, request.y
+        )
+    except TerraForgeError as exc:
+        raise _world_edit_http_error(exc) from exc
+
+
+@router.post("/projects/{project_id}/world-edits/create-route")
+def create_world_route(
+    project_id: str, request: WorldEditCreateRouteRequest
+) -> dict[str, Any]:
+    """Create one route between two burgs (BG-22 ``create_route``)."""
+    try:
+        return _service().create_world_route(
+            project_id,
+            request.from_burg_id,
+            request.to_burg_id,
+            kind=request.kind,
         )
     except TerraForgeError as exc:
         raise _world_edit_http_error(exc) from exc

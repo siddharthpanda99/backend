@@ -1169,3 +1169,229 @@ class TestJourneyEditsBG21Guards:
         # while the flag is off).
         stored = projects.get(pid)
         assert stored["semantic_world"]["journeys"] == before["journeys"]
+
+
+class TestEntityCreatesBG22Roundtrip:
+    """BG-22 create-burg/marker/label/route + move-label roundtrips."""
+
+    def test_create_burg_roundtrip_and_defaults(self, client, edit_root):
+        pid = _create_project(client)
+        resp = _edit(
+            client,
+            pid,
+            "create-burg",
+            {
+                "x": 0.4,
+                "y": 0.2,
+                "name": "  New Burg  ",
+                "rank": "town",
+                "state_id": 1,
+                "province_id": 1,
+                "culture_id": 1,
+                "population": 42,
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "create_burg"
+        assert body["burg_id"] == 3
+        assert body["x"] == pytest.approx(0.4) and body["y"] == pytest.approx(0.2)
+        assert body["previous"] is None
+
+        burg = _row(_get_world(client, pid)["burgs"], 3)
+        assert burg["name"] == "New Burg"
+        assert burg["rank"] == "town"
+        assert burg["population"] == pytest.approx(42.0)
+        assert burg["state_id"] == 1 and burg["province_id"] == 1
+        assert burg["culture_id"] == 1
+        # (0.4, 0.2) is exactly cell 1's centre: the anchor cell.
+        assert burg["cell_id"] == 1
+
+        # Minimal create: defaults only (name "", rank village,
+        # population 0.0, ids from anchor cell 0).
+        resp = _edit(client, pid, "create-burg", {"x": 0.1, "y": 0.1})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["burg_id"] == 4
+        burg = _row(_get_world(client, pid)["burgs"], 4)
+        assert burg["name"] == "" and burg["rank"] == "village"
+        assert burg["population"] == 0.0
+        assert burg["cell_id"] == 0
+        assert burg["state_id"] == 1 and burg["province_id"] == 1
+        assert burg["culture_id"] == 1
+
+    def test_create_marker_and_create_move_label_roundtrip(self, client, edit_root):
+        pid = _create_project(client)
+        resp = _edit(
+            client, pid, "create-marker", {"x": 0.3, "y": 0.3, "label": "  Cairn  "}
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "create_marker"
+        assert body["marker_id"] == 2
+        marker = _row(_get_world(client, pid)["story_markers"], 2)
+        assert marker["name"] == "Cairn"
+        assert marker["type"] == "" and marker["burg_id"] is None
+
+        resp = _edit(client, pid, "create-marker", {"x": 0.2, "y": 0.2})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["marker_id"] == 3
+        assert _row(_get_world(client, pid)["story_markers"], 3)["name"] == ""
+
+        resp = _edit(
+            client,
+            pid,
+            "create-label",
+            {"x": 0.5, "y": 0.5, "text": "  Free Label  "},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "create_label"
+        assert body["label_id"] == 3 and body["text"] == "Free Label"
+        label = _row(_get_world(client, pid)["labels"], 3)
+        assert label["text"] == "Free Label"
+        assert label["kind"] == "" and label["entity_id"] is None
+        # Nearest cell centre to (0.5, 0.5) is cell 1 (0.4, 0.2).
+        assert label["cell_id"] == 1
+
+        resp = _edit(client, pid, "move-label", {"label_id": 1, "x": 0.15, "y": 0.85})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "move_label"
+        assert body["label_id"] == 1
+        assert body["previous"] == pytest.approx([0.1, 0.1])
+        label = _row(_get_world(client, pid)["labels"], 1)
+        assert label["x"] == pytest.approx(0.15) and label["y"] == pytest.approx(0.85)
+        assert label["text"] == "Alpha"  # text untouched by a move
+
+    def test_create_route_roundtrip_default_and_kind(self, client, edit_root):
+        pid = _create_project(client)
+        # Fixture cells carry no neighbours, so the economy builder
+        # cannot resolve a path: documented straight fallback.
+        resp = _edit(
+            client,
+            pid,
+            "create-route",
+            {"from_burg_id": 1, "to_burg_id": 2},
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "create_route"
+        assert body["route_id"] == 3
+        assert body["from_burg_id"] == 1 and body["to_burg_id"] == 2
+        assert body["kind"] == "road" and body["point_count"] == 2
+        route = _row(_get_world(client, pid)["routes"], 3)
+        assert route["route_type"] == "road"
+        assert route["from_burg"] == 1 and route["to_burg"] == 2
+        assert route["points"][0] == pytest.approx([0.1, 0.1])
+        assert route["points"][1] == pytest.approx([0.8, 0.8])
+        assert route["width_m"] == pytest.approx(6.0)
+
+        resp = _edit(
+            client,
+            pid,
+            "create-route",
+            {"from_burg_id": 2, "to_burg_id": 1, "kind": "trail"},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["route_id"] == 4
+        assert resp.json()["kind"] == "trail"
+        route = _row(_get_world(client, pid)["routes"], 4)
+        assert route["route_type"] == "trail"
+        assert route["width_m"] == pytest.approx(3.0)
+
+
+class TestEntityCreatesBG22Guards:
+    def test_create_guards_400_field_pinned_and_nothing_written(
+        self, client, edit_root
+    ):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        cases = [
+            # Ocean refusal: (0.9, 0.1) is cell 3's centre (ocean).
+            ("create-burg", {"x": 0.9, "y": 0.1}, "x", "ocean"),
+            ("create-burg", {"x": 1.5, "y": 0.5}, "x", None),
+            ("create-burg", {"x": 0.5, "y": -0.1}, "y", None),
+            ("create-burg", {"x": 0.1, "y": 0.1, "name": "  "}, "name", None),
+            ("create-burg", {"x": 0.1, "y": 0.1, "rank": "mega"}, "rank", None),
+            (
+                "create-burg",
+                {"x": 0.1, "y": 0.1, "population": -1},
+                "population",
+                None,
+            ),
+            ("create-marker", {"x": 0.5, "y": 1.5}, "y", None),
+            ("create-label", {"x": 0.5, "y": 0.5, "text": "  "}, "text", None),
+            ("create-label", {"x": -0.5, "y": 0.5, "text": "Ok"}, "x", None),
+            ("move-label", {"label_id": 1, "x": 0.5, "y": 2.0}, "y", None),
+            (
+                "create-route",
+                {"from_burg_id": 1, "to_burg_id": 1},
+                "to_burg_id",
+                "self-route",
+            ),
+            (
+                "create-route",
+                {"from_burg_id": 1, "to_burg_id": 2, "kind": "canal"},
+                "kind",
+                None,
+            ),
+        ]
+        for op, body, field, reason in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 400, (op, body, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["field"] == field, (op, body, details)
+            if reason is not None:
+                assert details["reason"] == reason, (op, body, details)
+        assert _get_world(client, pid) == before
+
+    def test_create_unknown_refs_404_kind_pinned(self, client, edit_root):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        cases = [
+            ("create-burg", {"x": 0.1, "y": 0.1, "state_id": 999}, "state", 999),
+            ("create-burg", {"x": 0.1, "y": 0.1, "province_id": 999}, "province", 999),
+            ("create-burg", {"x": 0.1, "y": 0.1, "culture_id": 999}, "culture", 999),
+            (
+                "create-route",
+                {"from_burg_id": 999, "to_burg_id": 2},
+                "burg",
+                999,
+            ),
+            (
+                "create-route",
+                {"from_burg_id": 1, "to_burg_id": 999},
+                "burg",
+                999,
+            ),
+            ("move-label", {"label_id": 999, "x": 0.5, "y": 0.5}, "label", 999),
+        ]
+        for op, body, kind, entity_id in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 404, (op, body, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["kind"] == kind, (op, details)
+            assert details[f"{kind}_id"] == entity_id, (op, details)
+        assert _get_world(client, pid) == before
+
+    def test_flag_off_503_and_nothing_written(self, client, edit_root, monkeypatch):
+        _root, projects, _versions = edit_root
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        monkeypatch.setenv("TERRAFORGE_ENABLED", "0")
+        for op, body in [
+            ("create-burg", {"x": 0.1, "y": 0.1}),
+            ("create-marker", {"x": 0.5, "y": 0.5}),
+            ("create-label", {"x": 0.5, "y": 0.5, "text": "Nope"}),
+            ("move-label", {"label_id": 1, "x": 0.5, "y": 0.5}),
+            ("create-route", {"from_burg_id": 1, "to_burg_id": 2}),
+        ]:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 503, (op, resp.text)
+        # Nothing written (checked via the store: GET is itself 503
+        # while the flag is off).
+        stored = projects.get(pid)
+        assert stored["semantic_world"]["burgs"] == before["burgs"]
+        assert stored["semantic_world"]["story_markers"] == before["story_markers"]
+        assert stored["semantic_world"]["labels"] == before["labels"]
+        assert stored["semantic_world"]["routes"] == before["routes"]
