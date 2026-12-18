@@ -31,9 +31,11 @@ router = APIRouter(
 )  # NO own prefix; ROUTER_DEFINITIONS adds /life-cycle-assessment (single layer, cf. etrm)
 
 # Singleton service — stateless because it opens its own session per call.
-from common_lib.modules.life_cycle_assessment import service as service_mod
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
+    LCAService,
+)
 
-_lca_service = service_mod.LCAService()
+_lca_service = LCAService()
 
 
 @router.get("/health", summary="Module health and flag state")

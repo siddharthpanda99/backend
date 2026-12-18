@@ -31,15 +31,15 @@ from decimal import Decimal
 import pytest
 from sqlmodel import Session, create_engine, select
 
-from common_lib.modules.etrm.models import (
+from common_lib.modules.app_builder.usecases.apps.etrm.core.models import (
     ETRM_TABLE_NAMES,
     EtrmDispute,
     EtrmEvent,
     EtrmLimit,
     EtrmReconciliationBreak,
 )
-from common_lib.modules.etrm.repository import EtrmRepository
-from common_lib.modules.etrm.schema import ensure_etrm_schema
+from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -72,7 +72,7 @@ def tmp_engine(tmp_path, etrm_flags_on, monkeypatch):
 
 
 def test_limit_assign_monitor_escalate_remediate(tmp_engine):
-    from common_lib.modules.etrm.nodes.limit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.limit_nodes import (
         etrm_limit_assign_owner,
         etrm_limit_define,
         etrm_limit_escalate,
@@ -193,7 +193,7 @@ def test_limit_assign_monitor_escalate_remediate(tmp_engine):
 
 
 def test_credit_pure_fns_real_values(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.credit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.credit_nodes import (
         etrm_credit_apply_collateral,
         etrm_credit_apply_haircut,
         etrm_credit_apply_netting,
@@ -250,7 +250,7 @@ def test_credit_pure_fns_real_values(etrm_flags_on):
 
 
 def test_credit_monitor_escalate_record_event(tmp_engine):
-    from common_lib.modules.etrm.nodes.credit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.credit_nodes import (
         etrm_credit_define_limit,
         etrm_credit_escalate,
         etrm_credit_monitor,
@@ -328,9 +328,9 @@ _LEVEL_NODES = {
 
 
 def test_recon_all_level_nodes_real_match_and_break(tmp_engine):
-    from common_lib.modules.etrm import nodes as _nodes_pkg  # noqa: F401  (package import sanity)
-    from common_lib.modules.etrm.nodes import reconciliation_nodes as rn
-    from common_lib.modules.etrm.reconciliation import RECONCILIATION_LEVEL_KEYS
+    from common_lib.modules.app_builder.usecases.apps.etrm.core import nodes as _nodes_pkg  # noqa: F401  (package import sanity)
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes import reconciliation_nodes as rn
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reconciliation import RECONCILIATION_LEVEL_KEYS
 
     assert set(_LEVEL_NODES) == (
         set(RECONCILIATION_LEVEL_KEYS) - {"contract_settlement_vs_invoice"}
@@ -358,7 +358,7 @@ def test_recon_all_level_nodes_real_match_and_break(tmp_engine):
 
 
 def test_recon_resolve_set_tolerance_assign_owner(tmp_engine):
-    from common_lib.modules.etrm.nodes.reconciliation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reconciliation_nodes import (
         etrm_reconciliation_assign_owner,
         etrm_reconciliation_level_invoice_vs_payment,
         etrm_reconciliation_list_breaks,
@@ -429,7 +429,7 @@ def test_recon_resolve_set_tolerance_assign_owner(tmp_engine):
 
 
 def test_dispute_open_resolve_link_adjustment(tmp_engine):
-    from common_lib.modules.etrm.nodes.reconciliation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reconciliation_nodes import (
         etrm_dispute_link_adjustment,
         etrm_dispute_open,
         etrm_dispute_resolve,

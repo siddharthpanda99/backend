@@ -46,13 +46,13 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine
 
-from common_lib.modules.life_cycle_assessment import constants as C
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.nodes.analysis_nodes import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import constants as C
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import models as M
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.analysis_nodes import (
     health,
     validate_model,
 )
-from common_lib.modules.life_cycle_assessment.service import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     LCAService,
     ensure_seed_data,
 )

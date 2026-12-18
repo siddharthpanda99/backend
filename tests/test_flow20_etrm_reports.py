@@ -31,7 +31,7 @@ from __future__ import annotations
 import pytest
 from sqlmodel import Session, create_engine, select
 
-from common_lib.modules.etrm.schema import ensure_etrm_schema, ensure_etrm_seed_data
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema, ensure_etrm_seed_data
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -61,7 +61,7 @@ def seeded_engine(tmp_path, etrm_flags_on, monkeypatch):
     established daytoday-test seam), so the no-session ``ReportEngine``
     built by the @node wrappers reads the seeded tmp DB.
     """
-    from common_lib.modules.etrm.repository import EtrmRepository
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
 
     engine = create_engine(f"sqlite:///{tmp_path}/etrm_reports.db")
     assert "etrm_trade" in ensure_etrm_schema(engine)
@@ -72,7 +72,7 @@ def seeded_engine(tmp_path, etrm_flags_on, monkeypatch):
 
 
 def _seeded_trade_date_part(engine) -> str:
-    from common_lib.modules.etrm.models import EtrmTrade
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmTrade
 
     with Session(engine) as session:
         trade = session.get(EtrmTrade, "trd_power_swap_001")
@@ -82,7 +82,7 @@ def _seeded_trade_date_part(engine) -> str:
 
 
 def _expected_blotter_count(engine, report_date: str) -> int:
-    from common_lib.modules.etrm.models import EtrmTrade
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmTrade
 
     with Session(engine) as session:
         trades = session.exec(select(EtrmTrade)).all()
@@ -93,7 +93,7 @@ def _expected_blotter_count(engine, report_date: str) -> int:
 
 
 def test_trading_blotter_returns_seeded_trades(seeded_engine):
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     report_date = _seeded_trade_date_part(seeded_engine)
     expected = _expected_blotter_count(seeded_engine, report_date)
@@ -118,8 +118,8 @@ def test_trading_blotter_returns_seeded_trades(seeded_engine):
 def test_trading_blotter_full_timestamp_param_and_injected_session(seeded_engine):
     """Direct ReportEngine with an injected session (no repository patch
     needed) + a full stored trade_date timestamp as the parameter."""
-    from common_lib.modules.etrm.models import EtrmTrade
-    from common_lib.modules.etrm.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmTrade
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
 
     with Session(seeded_engine) as session:
         full_ts = session.get(EtrmTrade, "trd_power_swap_001").trade_date
@@ -134,7 +134,7 @@ def test_trading_blotter_full_timestamp_param_and_injected_session(seeded_engine
 
 
 def test_trading_blotter_empty_date_is_real_empty_not_fabricated(seeded_engine):
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     run = etrm_report_run(
         report_id="trading_blotter", parameters={"report_date": "1999-01-01"}
@@ -147,8 +147,8 @@ def test_trading_blotter_empty_date_is_real_empty_not_fabricated(seeded_engine):
 
 
 def test_daily_mtm_pnl_returns_seeded_valuation(seeded_engine):
-    from common_lib.modules.etrm.models import EtrmValuationRun
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmValuationRun
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     with Session(seeded_engine) as session:
         valuation = session.get(EtrmValuationRun, "val_001")
@@ -171,8 +171,8 @@ def test_daily_mtm_pnl_returns_seeded_valuation(seeded_engine):
 
 
 def test_net_open_position_returns_seeded_positions(seeded_engine):
-    from common_lib.modules.etrm.models import EtrmPosition
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmPosition
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     with Session(seeded_engine) as session:
         positions = session.exec(select(EtrmPosition)).all()
@@ -203,9 +203,9 @@ def test_net_open_position_returns_seeded_positions(seeded_engine):
 
 
 def test_missing_required_param_is_typed_missing_data(seeded_engine):
-    from common_lib.modules.etrm.errors import EtrmMissingData
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
-    from common_lib.modules.etrm.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.errors import EtrmMissingData
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
 
     # Node surface: typed envelope (other nodes' etrm_missing_data shape).
     missing = etrm_report_run(report_id="trading_blotter", parameters={})
@@ -229,12 +229,12 @@ def test_missing_required_param_is_typed_missing_data(seeded_engine):
 
 
 def test_unknown_report_is_typed_not_found(seeded_engine):
-    from common_lib.modules.etrm.errors import EtrmNotFound
-    from common_lib.modules.etrm.nodes.reporting_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.errors import EtrmNotFound
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import (
         etrm_report_get_definition,
         etrm_report_run,
     )
-    from common_lib.modules.etrm.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
 
     unknown = etrm_report_run(report_id="no_such_report", parameters={})
     assert unknown["error"] == "etrm_not_found", unknown
@@ -250,7 +250,7 @@ def test_unknown_report_is_typed_not_found(seeded_engine):
 
 
 def test_unsupported_format_is_typed_validation_error(seeded_engine):
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     bad = etrm_report_run(
         report_id="trading_blotter",
@@ -265,7 +265,7 @@ def test_unsupported_format_is_typed_validation_error(seeded_engine):
 
 
 def test_excel_csv_json_formats_complete_after_real_query(seeded_engine):
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     report_date = _seeded_trade_date_part(seeded_engine)
     expected = _expected_blotter_count(seeded_engine, report_date)
@@ -284,9 +284,9 @@ def test_excel_csv_json_formats_complete_after_real_query(seeded_engine):
 
 
 def test_missing_source_table_reports_fail_typed(seeded_engine):
-    from common_lib.modules.etrm.errors import EtrmInternalError
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
-    from common_lib.modules.etrm.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.errors import EtrmInternalError
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
 
     # etrm_storage / etrm_credit_exposure do not exist in models.py.
     for report_id, params in (
@@ -309,8 +309,8 @@ def test_missing_source_table_reports_fail_typed(seeded_engine):
 
 
 def test_empty_sql_definition_is_typed_validation_error(seeded_engine):
-    from common_lib.modules.etrm.errors import EtrmValidationError
-    from common_lib.modules.etrm.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.errors import EtrmValidationError
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
 
     with pytest.raises(EtrmValidationError):
         ReportEngine(session=Session(seeded_engine))._execute_query(
@@ -322,8 +322,8 @@ def test_empty_sql_definition_is_typed_validation_error(seeded_engine):
 
 
 def test_compliance_invoice_and_audit_trail_execute(seeded_engine):
-    from common_lib.modules.etrm.models import EtrmEvent
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmEvent
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     compliance = etrm_report_run(report_id="compliance_status", parameters={})
     assert compliance["status"] == "completed" and compliance["row_count"] >= 1, (
@@ -351,7 +351,7 @@ def test_compliance_invoice_and_audit_trail_execute(seeded_engine):
 
 
 def test_executions_pnl_and_recon_execute(seeded_engine):
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     report_date = _seeded_trade_date_part(seeded_engine)
     executions = etrm_report_run(
@@ -375,12 +375,12 @@ def test_executions_pnl_and_recon_execute(seeded_engine):
 
 
 def test_catalog_definition_and_health_count_match_engine(seeded_engine):
-    from common_lib.modules.etrm.nodes.reporting_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import (
         etrm_report_get_definition,
         etrm_report_health,
         etrm_report_list_reports,
     )
-    from common_lib.modules.etrm.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
 
     listed = etrm_report_list_reports()
     assert len(listed) == len(ReportEngine.STANDARD_REPORTS) == 20, sorted(listed)

@@ -90,8 +90,8 @@ from enum import Enum
 from typing import Any
 
 import pytest
-from common_lib.modules.etrm.models import EtrmInvoice, EtrmSettlement, EtrmTrade
-from common_lib.modules.etrm.schema import ensure_etrm_schema, ensure_etrm_seed_data
+from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmInvoice, EtrmSettlement, EtrmTrade
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema, ensure_etrm_seed_data
 from sqlmodel import Session, create_engine
 
 _ETRM_ENV = {
@@ -222,7 +222,7 @@ def _flow_inputs(invoice_total: str) -> dict[str, Any]:
 
 
 def test_node_settlement_calculate_from_seed(seeded_engine):
-    from common_lib.modules.etrm.nodes.settlement_nodes import etrm_settlement_calculate
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.settlement_nodes import etrm_settlement_calculate
 
     with Session(seeded_engine) as session:
         settlement_row = session.get(EtrmSettlement, _SETTLEMENT_ID)
@@ -250,7 +250,7 @@ def test_node_settlement_calculate_from_seed(seeded_engine):
 
 
 def test_node_invoice_draft_validate_issue_from_seed(seeded_engine):
-    from common_lib.modules.etrm.nodes.invoice_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.invoice_nodes import (
         etrm_invoice_draft,
         etrm_invoice_issue,
         etrm_invoice_validate,
@@ -288,12 +288,12 @@ def test_node_recon_and_dispute_nodes_are_scaffold_echoes_finding(
     persists a dispute row to ``etrm_dispute`` linked to the break
     (FLOWVERIF peripherals added that table).
     """
-    from common_lib.modules.etrm.nodes.reconciliation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reconciliation_nodes import (
         etrm_dispute_open,
         etrm_reconciliation_detect_break,
         etrm_reconciliation_run,
     )
-    from common_lib.modules.etrm.repository import EtrmRepository
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
 
     monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
 
@@ -332,8 +332,8 @@ def test_node_refusal_amount_mismatch_real_break_in_pure_recon_engine(seeded_eng
     Also encodes finding 4 as flipped by solids #5: the amount gate only
     engages when the invoice carries a settlement amount (asserted below);
     without one the mismatched invoice still validates and issues."""
-    from common_lib.modules.etrm.invoice import invoice_transition
-    from common_lib.modules.etrm.reconciliation import detect_break, run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.invoice import invoice_transition
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reconciliation import detect_break, run
 
     left, right = _recon_records(_EXPECTED_NET)
     passed = run(left, right, level=_LEVEL, keys=_KEYS)
@@ -365,7 +365,7 @@ def test_node_refusal_amount_mismatch_real_break_in_pure_recon_engine(seeded_eng
     assert issued["erp_event"]["amount"] == _MISMATCH_TOTAL
 
     # FLIPPED (solids #5): with a settlement amount carried, validate blocks.
-    from common_lib.modules.etrm.errors import EtrmValidationError
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.errors import EtrmValidationError
 
     gated = _seeded_invoice(seeded_engine, total=_MISMATCH_TOTAL)
     gated["settlement_amount"] = _EXPECTED_NET
@@ -606,7 +606,7 @@ def test_flow_refusal_amount_mismatch_issues_anyway_finding(seeded_engine, monke
     amount carried -> gate inactive; no payment hold); recon is now REAL
     (solids #3): the mismatch produces an open break, persisted to the tmp
     engine patched in below."""
-    from common_lib.modules.etrm.repository import EtrmRepository
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
 
     monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
     result = _run_e4_flow(monkeypatch, _flow_inputs(_MISMATCH_TOTAL), "e4_flow_refusal")

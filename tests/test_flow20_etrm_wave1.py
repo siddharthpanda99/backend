@@ -63,8 +63,8 @@ from typing import Any
 import pytest
 from sqlmodel import Session, create_engine, select
 
-from common_lib.modules.etrm.models import EtrmCurve, EtrmTrade
-from common_lib.modules.etrm.schema import ensure_etrm_schema, ensure_etrm_seed_data
+from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmCurve, EtrmTrade
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema, ensure_etrm_seed_data
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -138,8 +138,8 @@ def _seeded_trade_and_curve(engine) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def test_e2_node_valuation_run_and_mtm_from_seed(seeded_engine):
-    from common_lib.modules.etrm.nodes.curve_nodes import etrm_curve_build
-    from common_lib.modules.etrm.nodes.valuation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.curve_nodes import etrm_curve_build
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import (
         etrm_valuation_calculate_mtm,
         etrm_valuation_run,
     )
@@ -195,7 +195,7 @@ def test_e2_node_freeze_and_approve_are_scaffold_capabilities_finding(etrm_flags
     the payload. Asserted as-is so a future real implementation fails
     this test loudly instead of silently changing behaviour.
     """
-    from common_lib.modules.etrm.nodes.valuation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import (
         etrm_valuation_approve,
         etrm_valuation_freeze_inputs,
     )
@@ -221,12 +221,12 @@ def test_e2_refusal_missing_curve_and_price_blocked_not_crash_finding(etrm_flags
     node layer); the pure ``curve.detect_stale`` predicate itself works
     (None/old -> True, fresh -> False).
     """
-    from common_lib.modules.etrm.curve import detect_stale as pure_detect_stale
-    from common_lib.modules.etrm.nodes.curve_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.curve import detect_stale as pure_detect_stale
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.curve_nodes import (
         etrm_curve_build,
         etrm_curve_detect_stale,
     )
-    from common_lib.modules.etrm.nodes.valuation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import (
         etrm_valuation_calculate_mtm,
     )
 
@@ -264,7 +264,7 @@ def test_e2_refusal_missing_curve_and_price_blocked_not_crash_finding(etrm_flags
 
 def _coal_chain_up_to_finalise(final_quantity: str = "49800") -> dict[str, Any]:
     """Run the E5 node chain; return every step's output keyed by node."""
-    from common_lib.modules.etrm.nodes.coal_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.coal_nodes import (
         etrm_coal_create_cargo,
         etrm_coal_create_contract,
         etrm_coal_finalise_quantity_quality,
@@ -303,7 +303,7 @@ def _coal_chain_up_to_finalise(final_quantity: str = "49800") -> dict[str, Any]:
 
 
 def test_e5_node_coal_chain_priced_cargo(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.coal_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.coal_nodes import (
         etrm_coal_calculate_cv_conversion,
         etrm_coal_calculate_demurrage,
         etrm_coal_calculate_despatch,
@@ -372,7 +372,7 @@ def test_e5_node_coal_chain_priced_cargo(etrm_flags_on):
 
 def test_e5_refusal_missing_field_blocked_not_crash(etrm_flags_on):
     """Refusal (real path): missing mandatory contract field -> envelope."""
-    from common_lib.modules.etrm.nodes.coal_nodes import etrm_coal_create_contract
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.coal_nodes import etrm_coal_create_contract
 
     refused = etrm_coal_create_contract(payload={"calorific_value": 6000})
     assert refused["error"] == "etrm_invalid_argument", refused
@@ -390,10 +390,10 @@ def test_e5_refusal_tolerance_not_enforced_finding(etrm_flags_on):
     pass-case status is unchanged. ``etrm.cargo.apply_tolerance`` computes
     the same check directly.
     """
-    from common_lib.modules.etrm.nodes.coal_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.coal_nodes import (
         etrm_coal_finalise_quantity_quality,
     )
-    from common_lib.modules.etrm.nodes.physical_nodes import etrm_cargo_apply_tolerance
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.physical_nodes import etrm_cargo_apply_tolerance
 
     steps = _coal_chain_up_to_finalise(final_quantity="30000")
     cargo_id = steps["cargo"]["cargo_id"]
@@ -536,7 +536,7 @@ def test_e5_flow_coal_cargo_subflow_direct(etrm_flags_on, monkeypatch):
     create_cargo); cargo_id originates inside the subflow and propagates
     via edges to loading/discharge/finalise/price/freight/title nodes.
     """
-    from common_lib.modules.etrm.nodes.coal_nodes import etrm_coal_create_contract
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.coal_nodes import etrm_coal_create_contract
 
     contract = etrm_coal_create_contract(payload=dict(_COAL_CONTRACT_PAYLOAD))
     cargo_payload = {

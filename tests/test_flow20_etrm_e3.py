@@ -73,8 +73,8 @@ from typing import Any
 import pytest
 from sqlmodel import Session, create_engine
 
-from common_lib.modules.etrm.models import EtrmTrade
-from common_lib.modules.etrm.schema import ensure_etrm_schema, ensure_etrm_seed_data
+from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmTrade
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema, ensure_etrm_seed_data
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -154,8 +154,8 @@ def _seeded_trade_facts(engine) -> dict[str, Any]:
 
 
 def test_e3_node_credit_exposure_from_seed_passes_vs_limit(seeded_engine):
-    from common_lib.modules.etrm.credit import check_pre_trade as pure_check
-    from common_lib.modules.etrm.nodes.credit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.credit import check_pre_trade as pure_check
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.credit_nodes import (
         etrm_credit_calculate_exposure,
         etrm_credit_calculate_net_exposure,
     )
@@ -196,17 +196,17 @@ def test_e3_node_breach_exceeded_in_pure_check_but_limit_nodes_are_scaffolds_fin
     utilisation + block/warn/pass decisions (previously identical
     ``configurable`` scaffold echoes — see module docstring finding 1).
     """
-    from common_lib.modules.etrm.credit import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.credit import (
         calculate_utilisation as pure_utilisation,
     )
-    from common_lib.modules.etrm.credit import check_pre_trade as pure_check
-    from common_lib.modules.etrm.nodes.credit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.credit import check_pre_trade as pure_check
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.credit_nodes import (
         etrm_credit_calculate_exposure,
         etrm_credit_calculate_utilisation,
         etrm_credit_check_pre_trade,
         etrm_credit_define_limit,
     )
-    from common_lib.modules.etrm.nodes.limit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.limit_nodes import (
         etrm_limit_block,
         etrm_limit_check_pre_trade,
         etrm_limit_define,
@@ -231,7 +231,7 @@ def test_e3_node_breach_exceeded_in_pure_check_but_limit_nodes_are_scaffolds_fin
         "reason": "synthetic breach",
     }
 
-    from common_lib.modules.etrm.repository import EtrmRepository
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
 
     monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
 
@@ -279,12 +279,12 @@ def test_e3_refusal_override_nodes_create_no_pending_and_require_no_approver_fin
     (``etrm_permission_denied``) and with one mutates the row to approved.
     The stage-checkpoint approver requirement still applies in FLOW.
     """
-    from common_lib.modules.etrm.nodes.limit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.limit_nodes import (
         etrm_limit_approve_override,
         etrm_limit_request_override,
     )
 
-    from common_lib.modules.etrm.repository import EtrmRepository
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
 
     monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: seeded_engine)
 
@@ -315,7 +315,7 @@ def test_e3_refusal_override_nodes_create_no_pending_and_require_no_approver_fin
 
 def test_e3_refusal_credit_exposure_payload_is_strict_kwargs(etrm_flags_on):
     """Refusal (real path): missing mtm / extra keys -> typed envelope, never zero."""
-    from common_lib.modules.etrm.nodes.credit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.credit_nodes import (
         etrm_credit_calculate_exposure,
     )
 
@@ -562,7 +562,7 @@ def test_e3_refusal_checkpoint_requires_role_and_override_node_cannot_unblock(
       changes nothing — the run's status/stage are untouched, because the
       node is a stateless scaffold with no link to the stage run.
     """
-    from common_lib.modules.etrm.nodes.limit_nodes import etrm_limit_approve_override
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.limit_nodes import etrm_limit_approve_override
 
     svc, _reviews = _stage_service(monkeypatch, role_granted=False)
     run = svc.start(

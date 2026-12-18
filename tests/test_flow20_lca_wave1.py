@@ -70,9 +70,9 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.errors import LCAInvalidRequest
-from common_lib.modules.life_cycle_assessment.service import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import models as M
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.errors import LCAInvalidRequest
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     LCAService,
     ensure_seed_data,
 )
@@ -148,11 +148,11 @@ def demo_system(lca_tmp_engine):
     the documented supplier → consumer direction (Wave-2: the loader walks
     it upstream correctly, yielding the golden 13.0 total).
     """
-    from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
         create_scenario,
         set_parameter,
     )
-    from common_lib.modules.life_cycle_assessment.nodes.model_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.model_nodes import (
         apply_links,
         create_exchange,
         create_flow,
@@ -324,7 +324,7 @@ def demo_system(lca_tmp_engine):
 
 class TestNodeModeL3:
     def test_set_parameter_create_scenario_resolve(self, demo_system):
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             resolve_parameters,
         )
 
@@ -348,7 +348,7 @@ class TestNodeModeL3:
         ``LCAInvalidRequest``. Nothing is persisted, so there is no
         scenario id to resolve afterwards.
         """
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             create_scenario,
         )
 
@@ -379,7 +379,7 @@ class TestNodeModeL4:
         """Same seed → identical samples/statistics. This system declares no
         ``lca_uncertainty`` rows, so every sample is the deterministic total
         (13.0 after the Wave-2 walk fix), stdev 0.0, for any seed."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             run_monte_carlo,
         )
 
@@ -405,7 +405,7 @@ class TestNodeModeL4:
         structured envelope ``{"error": "lca_invalid_request", ...}``; at
         the service surface it raises. Both are asserted as implemented.
         """
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             run_monte_carlo,
         )
 
@@ -421,7 +421,7 @@ class TestNodeModeL4:
             LCAService().run_monte_carlo(ps, n_iterations=0, seed=42)
 
     def test_run_sensitivity_analysis_tornado(self, demo_system):
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             run_sensitivity_analysis,
         )
 
@@ -447,10 +447,10 @@ class TestNodeModeL4:
         verdicts, ``reproducible is True``, hashes match (parameters and
         scenario were created before the calculation, so nothing changed
         underneath it)."""
-        from common_lib.modules.life_cycle_assessment.nodes.analysis_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.analysis_nodes import (
             reproduce_calculation,
         )
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             calculate,
         )
 
@@ -603,7 +603,7 @@ class TestFlowMode:
         the forwarded product system. ``_chat``/storage are stubbed;
         ``_run_subflow`` is real.
         """
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             resolve_parameters,
         )
         from common_lib.modules.workflows.stage_runtime.service import StageRunService

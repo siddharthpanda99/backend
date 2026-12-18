@@ -9,7 +9,9 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from common_lib.modules.life_cycle_assessment import errors as LCAErrors
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import (
+    errors as LCAErrors,
+)
 
 
 def _status_for(exc: LCAErrors.LifeCycleAssessmentError) -> int:
@@ -31,5 +33,8 @@ def http_error(exc: BaseException, prefix: str = "") -> HTTPException:
         )
     return HTTPException(
         status_code=500,
-        detail={"code": "internal_error", "message": f"{prefix}{exc}" if prefix else str(exc)},
+        detail={
+            "code": "internal_error",
+            "message": f"{prefix}{exc}" if prefix else str(exc),
+        },
     )

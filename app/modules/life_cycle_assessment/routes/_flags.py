@@ -13,8 +13,12 @@ from __future__ import annotations
 
 from fastapi import HTTPException
 
-from common_lib.modules.life_cycle_assessment import flags
-from common_lib.modules.life_cycle_assessment.errors import LCAFeatureDisabled
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import (
+    flags,
+)
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.errors import (
+    LCAFeatureDisabled,
+)
 
 
 MASTER_FLAG = flags.FLAG_ENABLED
@@ -83,6 +87,7 @@ def require_export(tenant_id: str | None = None) -> None:
 # ──────────────────────────────────────────────────────────────────
 # Flag introspection endpoint — deliberately UNGATED
 # ──────────────────────────────────────────────────────────────────
+
 
 def flag_state() -> dict[str, bool]:
     """All LCA flags and their resolved state.

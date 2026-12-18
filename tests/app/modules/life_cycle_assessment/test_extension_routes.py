@@ -30,9 +30,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine
 
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.errors import LCAInvalidRequest
-from common_lib.modules.life_cycle_assessment.service import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import (
+    models as M,
+)
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.errors import (
+    LCAInvalidRequest,
+)
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     LCAService,
     ensure_seed_data,
 )
@@ -184,7 +188,7 @@ class TestAggregateCostsService:
         assert lca_service.aggregate_costs(_COST_ROWS)["total"] == pytest.approx(80.0)
 
     def test_wrapper_parity(self, lca_service):
-        from common_lib.modules.life_cycle_assessment.nodes.extension_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.extension_nodes import (
             aggregate_costs as node_aggregate_costs,
         )
 
@@ -209,7 +213,7 @@ class TestAggregateSocialService:
             lca_service.aggregate_social([{"id": "s1", "name": "x", "value": "high"}])
 
     def test_wrapper_parity(self, lca_service):
-        from common_lib.modules.life_cycle_assessment.nodes.extension_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.extension_nodes import (
             aggregate_social as node_aggregate_social,
         )
 
@@ -275,7 +279,7 @@ class TestBuildEpdReportService:
             lca_service.build_epd_report({"climate_change": "ten"})
 
     def test_wrapper_parity(self, lca_service):
-        from common_lib.modules.life_cycle_assessment.nodes.extension_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.extension_nodes import (
             build_epd_report as node_build_epd_report,
         )
 
@@ -324,7 +328,7 @@ class TestImportDatasetService:
         assert excinfo.value.code == "lca_invalid_request"
 
     def test_wrapper_parity(self, lca_service):
-        from common_lib.modules.life_cycle_assessment.nodes.extension_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.extension_nodes import (
             import_dataset as node_import_dataset,
         )
 
@@ -364,7 +368,7 @@ class TestExportDatasetService:
             lca_service.export_dataset("ilcd", {})
 
     def test_wrapper_parity(self, lca_service):
-        from common_lib.modules.life_cycle_assessment.nodes.extension_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.extension_nodes import (
             export_dataset as node_export_dataset,
         )
 

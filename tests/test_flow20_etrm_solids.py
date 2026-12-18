@@ -30,13 +30,13 @@ from typing import Any
 import pytest
 from sqlmodel import Session, create_engine
 
-from common_lib.modules.etrm.models import (
+from common_lib.modules.app_builder.usecases.apps.etrm.core.models import (
     EtrmLimit,
     EtrmLimitOverride,
     EtrmReconciliationBreak,
 )
-from common_lib.modules.etrm.repository import EtrmRepository
-from common_lib.modules.etrm.schema import ensure_etrm_schema
+from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -77,7 +77,7 @@ def tmp_engine(tmp_path, etrm_flags_on, monkeypatch):
 
 
 def test_limit_define_persists_and_persisted_check_blocks(tmp_engine):
-    from common_lib.modules.etrm.nodes.limit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.limit_nodes import (
         etrm_limit_check_pre_trade,
         etrm_limit_define,
     )
@@ -131,7 +131,7 @@ def test_limit_define_persists_and_persisted_check_blocks(tmp_engine):
 
 
 def test_limit_override_flow_requires_approver_and_mutates(tmp_engine):
-    from common_lib.modules.etrm.nodes.limit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.limit_nodes import (
         etrm_limit_approve_override,
         etrm_limit_request_override,
     )
@@ -176,7 +176,7 @@ def test_limit_override_flow_requires_approver_and_mutates(tmp_engine):
 
 
 def test_credit_nodes_real_exceeded_and_define(tmp_engine):
-    from common_lib.modules.etrm.nodes.credit_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.credit_nodes import (
         etrm_credit_calculate_utilisation,
         etrm_credit_check_pre_trade,
         etrm_credit_define_limit,
@@ -223,7 +223,7 @@ def _records(amount_right: str, *, right_key: str = "amount"):
 
 
 def test_recon_nodes_matched_mismatch_and_persisted_breaks(tmp_engine):
-    from common_lib.modules.etrm.nodes.reconciliation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reconciliation_nodes import (
         etrm_dispute_open,
         etrm_reconciliation_detect_break,
         etrm_reconciliation_list_breaks,
@@ -281,7 +281,7 @@ def test_recon_nodes_matched_mismatch_and_persisted_breaks(tmp_engine):
 
 
 def test_coal_freight_demurrage_despatch_cv_values(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.coal_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.coal_nodes import (
         etrm_coal_calculate_cv_conversion,
         etrm_coal_calculate_demurrage,
         etrm_coal_calculate_despatch,
@@ -339,10 +339,10 @@ def test_coal_freight_demurrage_despatch_cv_values(etrm_flags_on):
 
 
 def test_coal_tolerance_blocks_outside_and_passes_inside(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.coal_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.coal_nodes import (
         etrm_coal_finalise_quantity_quality,
     )
-    from common_lib.modules.etrm.nodes.physical_nodes import etrm_cargo_apply_tolerance
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.physical_nodes import etrm_cargo_apply_tolerance
 
     blocked = etrm_coal_finalise_quantity_quality(
         cargo_id="cg_solids",
@@ -395,7 +395,7 @@ def _invoice(total: str, settlement_amount: str | None = None) -> dict[str, Any]
 
 
 def test_invoice_amount_gate_blocks_mismatch_passes_match(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.invoice_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.invoice_nodes import (
         etrm_invoice_issue,
         etrm_invoice_validate,
     )

@@ -57,8 +57,8 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.service import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import models as M
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     DEMO_METHOD_ID,
     DEMO_SYSTEM_ID,
     ensure_seed_data,
@@ -374,7 +374,7 @@ class TestScenarioCompareWorkflow:
         250 vs 50 win), calculated on sys_demo with differing
         resolved_parameters, and contribution-ranked; explain explains
         the pre-calculated stored result."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             calculate,
             set_parameter,
         )

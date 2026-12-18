@@ -72,8 +72,8 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.service import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import models as M
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     DEMO_METHOD_ID,
     DEMO_SYSTEM_ID,
     LCAService,
@@ -233,7 +233,7 @@ class TestL2DemoCalculate:
         assert category["covered_ratio"] == pytest.approx(10.0 / 13.0)
 
     def test_contributions_on_demo_seed(self, lca_tmp_engine):
-        from common_lib.modules.life_cycle_assessment.nodes.analysis_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.analysis_nodes import (
             analyze_contributions,
         )
 

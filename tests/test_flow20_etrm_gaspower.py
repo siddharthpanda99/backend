@@ -1,7 +1,7 @@
 """FLOWVERIF gas/power — ETRM gas + power steps are REAL (pure formulas).
 
 Covers the previously capability()-scaffolded nodes now wired to the pure
-engines in ``common_lib/modules/etrm/gas.py`` / ``power.py``:
+engines in ``common_lib/modules/app_builder/usecases/apps/etrm/core/gas.py`` / ``power.py``:
 
 GAS (flow fields from ``etrm_daytoday_gas_nomination``):
   build_nomination -> validate_nomination -> submit_nomination ->
@@ -55,8 +55,12 @@ def etrm_flags_on(monkeypatch):
 
 @pytest.fixture()
 def tmp_engine(tmp_path, etrm_flags_on, monkeypatch):
-    from common_lib.modules.etrm.repository import EtrmRepository
-    from common_lib.modules.etrm.schema import ensure_etrm_schema
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import (
+        EtrmRepository,
+    )
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import (
+        ensure_etrm_schema,
+    )
 
     engine = create_engine(f"sqlite:///{tmp_path}/etrm_gaspower.db")
     assert "etrm_trade" in ensure_etrm_schema(engine)
@@ -68,7 +72,7 @@ def tmp_engine(tmp_path, etrm_flags_on, monkeypatch):
 
 
 def test_gas_nomination_lifecycle_real_arithmetic(tmp_engine):
-    from common_lib.modules.etrm.nodes.gas_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.gas_nodes import (
         etrm_gas_build_nomination,
         etrm_gas_calculate_cash_out,
         etrm_gas_calculate_imbalance,
@@ -129,8 +133,10 @@ def test_gas_nomination_lifecycle_real_arithmetic(tmp_engine):
 
 
 def test_gas_pure_imbalance_value_with_price_and_validation(tmp_engine):
-    from common_lib.modules.etrm import gas as gas_pure
-    from common_lib.modules.etrm.nodes.gas_nodes import etrm_gas_validate_nomination
+    from common_lib.modules.app_builder.usecases.apps.etrm.core import gas as gas_pure
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.gas_nodes import (
+        etrm_gas_validate_nomination,
+    )
 
     valued = gas_pure.calculate_imbalance(
         {"nominated": "1000", "measured": "975", "cash_out_price": "3.50"}
@@ -150,7 +156,7 @@ def test_gas_pure_imbalance_value_with_price_and_validation(tmp_engine):
 
 
 def test_gas_not_configured_and_typed_refusals(tmp_engine):
-    from common_lib.modules.etrm.nodes.gas_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.gas_nodes import (
         etrm_gas_build_nomination,
         etrm_gas_calculate_cash_out,
         etrm_gas_record_ack,
@@ -200,7 +206,7 @@ def test_gas_not_configured_and_typed_refusals(tmp_engine):
 
 
 def test_power_bidding_lifecycle_real_arithmetic(tmp_engine):
-    from common_lib.modules.etrm.nodes.power_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.power_nodes import (
         etrm_power_apply_imbalance_pricing,
         etrm_power_calculate_deviation,
         etrm_power_ingest_awards,
@@ -292,7 +298,7 @@ def test_power_bidding_lifecycle_real_arithmetic(tmp_engine):
 
 
 def test_power_variance_and_not_configured_paths(tmp_engine):
-    from common_lib.modules.etrm.nodes.power_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.power_nodes import (
         etrm_power_apply_imbalance_pricing,
         etrm_power_calculate_deviation,
         etrm_power_prepare_bids,
@@ -352,7 +358,7 @@ def test_power_variance_and_not_configured_paths(tmp_engine):
 
 
 def test_power_typed_refusals(tmp_engine):
-    from common_lib.modules.etrm.nodes.power_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.power_nodes import (
         etrm_power_calculate_deviation,
         etrm_power_ingest_awards,
         etrm_power_prepare_bids,
@@ -390,8 +396,12 @@ def test_power_typed_refusals(tmp_engine):
 
 
 def test_gas_power_flags_off_fail_closed(tmp_engine, monkeypatch):
-    from common_lib.modules.etrm.nodes.gas_nodes import etrm_gas_build_nomination
-    from common_lib.modules.etrm.nodes.power_nodes import etrm_power_load_forecasts
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.gas_nodes import (
+        etrm_gas_build_nomination,
+    )
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.power_nodes import (
+        etrm_power_load_forecasts,
+    )
 
     monkeypatch.setenv("ETRM__ENABLED", "0")
     gas_off = etrm_gas_build_nomination(payload=dict(_NOMINATION))

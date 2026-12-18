@@ -24,8 +24,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, create_engine
 
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.service import ensure_seed_data
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import (
+    models as M,
+)
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
+    ensure_seed_data,
+)
 
 _LCA_ENV = {
     "LIFE_CYCLE_ASSESSMENT__ENABLED": "1",

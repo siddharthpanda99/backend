@@ -44,8 +44,8 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.service import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import models as M
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     DEMO_METHOD_ID,
     DEMO_SYSTEM_ID,
     ensure_seed_data,
@@ -294,7 +294,7 @@ class TestCreateScenarioWorkflow:
         (overrides referencing unknown parameter ids are refused), then
         run the workflow: the created scenario's id is routed into
         resolve_parameters and the override value wins."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             set_parameter,
         )
 
@@ -349,7 +349,7 @@ class TestReproduceWorkflow:
         method, per-stage drivers, sources, provenance) — not the
         former ``lca_internal_error``/``KeyError: 'calculation_id'``
         envelope (fixed service defect, see module docstring)."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             calculate,
         )
 

@@ -29,9 +29,9 @@ from decimal import Decimal
 import pytest
 from sqlmodel import Session, create_engine, select
 
-from common_lib.modules.etrm.models import EtrmCurve, EtrmTrade
-from common_lib.modules.etrm.repository import EtrmRepository
-from common_lib.modules.etrm.schema import ensure_etrm_schema, ensure_etrm_seed_data
+from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmCurve, EtrmTrade
+from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema, ensure_etrm_seed_data
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -121,7 +121,7 @@ def _expected_mtm(quantity, price) -> str:
 
 
 def test_trade_get_returns_persisted_trade_with_quantity(seeded_engine):
-    from common_lib.modules.etrm.nodes.trade_nodes import etrm_trade_get
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.trade_nodes import etrm_trade_get
 
     got = etrm_trade_get(payload={"trade_id": _TRADE_ID})
     # No longer the capability scaffold stub.
@@ -143,14 +143,14 @@ def test_trade_get_returns_persisted_trade_with_quantity(seeded_engine):
 
 
 def test_trade_get_accepts_id_key(seeded_engine):
-    from common_lib.modules.etrm.nodes.trade_nodes import etrm_trade_get
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.trade_nodes import etrm_trade_get
 
     got = etrm_trade_get(payload={"id": _TRADE_ID})
     assert str(got["quantity"]) == "72000", got
 
 
 def test_trade_get_unknown_id_typed_not_found(seeded_engine):
-    from common_lib.modules.etrm.nodes.trade_nodes import etrm_trade_get
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.trade_nodes import etrm_trade_get
 
     got = etrm_trade_get(payload={"trade_id": "trd_does_not_exist"})
     assert got["error"] == "etrm_not_found", got
@@ -163,7 +163,7 @@ def test_trade_get_unknown_id_typed_not_found(seeded_engine):
 
 
 def test_valuation_run_resolves_quantity_from_persisted_trade(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     run = etrm_valuation_run(
         payload={"trade_id": _TRADE_ID, "price": _PRICE, "as_of": _AS_OF}
@@ -181,7 +181,7 @@ def test_valuation_run_resolves_quantity_from_persisted_trade(seeded_engine):
 
 
 def test_valuation_run_explicit_quantity_overrides_persisted(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     run = etrm_valuation_run(
         payload={
@@ -197,7 +197,7 @@ def test_valuation_run_explicit_quantity_overrides_persisted(seeded_engine):
 
 
 def test_valuation_run_resolves_price_from_published_curve_when_omitted(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     # No explicit price -> latest published curve price for power
     # appropriate to as_of (computed from the seeded curve row), NOT the
@@ -219,7 +219,7 @@ def test_valuation_run_resolves_price_from_published_curve_when_omitted(seeded_e
 
 def test_valuation_run_trade_id_and_as_of_only_uses_curve_mtm(seeded_engine):
     """Litmus shape: trade_id + as_of, no price/quantity -> curve MTM."""
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     curve_price, curve_id, curve_as_of, point_period = _expected_curve_resolution(
         seeded_engine
@@ -240,7 +240,7 @@ def test_valuation_run_persisted_price_is_labelled_fallback_without_curve(
     seeded_engine,
 ):
     """No published curve for the commodity -> persisted price, labelled."""
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     # Seeded crude trade: price_original 75.00, and no crude curve is seeded.
     run = etrm_valuation_run(
@@ -258,7 +258,7 @@ def test_valuation_run_persisted_price_is_labelled_fallback_without_curve(
 
 
 def test_valuation_run_no_curve_no_persisted_price_missing_data(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     with Session(seeded_engine) as session:
         session.add(
@@ -297,7 +297,7 @@ def test_valuation_run_no_curve_no_persisted_price_missing_data(seeded_engine):
 
 
 def test_valuation_run_unknown_trade_typed_not_found(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     run = etrm_valuation_run(
         payload={"trade_id": "trd_does_not_exist", "price": _PRICE, "as_of": _AS_OF}
@@ -309,7 +309,7 @@ def test_valuation_run_unknown_trade_typed_not_found(seeded_engine):
 
 
 def test_valuation_run_still_missing_numerics_names_fields(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     with Session(seeded_engine) as session:
         session.add(
@@ -335,7 +335,7 @@ def test_valuation_run_still_missing_numerics_names_fields(seeded_engine):
 
 def test_valuation_run_direct_trade_dict_preserved(seeded_engine):
     """Existing direct-call behaviour: full trade dict, no trade_id lookup."""
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     trade_dict = {"id": _TRADE_ID, "quantity": "72000", "currency": "USD"}
     run = etrm_valuation_run(
@@ -348,7 +348,7 @@ def test_valuation_run_direct_trade_dict_preserved(seeded_engine):
 
 def test_valuation_run_direct_trade_dict_price_preserved(seeded_engine):
     """Direct trade dict carrying its own price: that price wins (\"trade\")."""
-    from common_lib.modules.etrm.nodes.valuation_nodes import etrm_valuation_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import etrm_valuation_run
 
     trade_dict = {
         "id": _TRADE_ID,
@@ -368,7 +368,7 @@ def test_valuation_run_direct_trade_dict_price_preserved(seeded_engine):
 
 
 def test_calculate_mtm_resolves_trade_id(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import (
         etrm_valuation_calculate_mtm,
     )
 
@@ -384,7 +384,7 @@ def test_calculate_mtm_resolves_trade_id(seeded_engine):
 
 def test_calculate_mtm_no_price_resolves_published_curve(seeded_engine):
     """calculate_mtm mirrors valuation_run: trade_id only -> curve price."""
-    from common_lib.modules.etrm.nodes.valuation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import (
         etrm_valuation_calculate_mtm,
     )
 
@@ -402,7 +402,7 @@ def test_calculate_mtm_no_price_resolves_published_curve(seeded_engine):
 
 
 def test_calculate_mtm_persisted_price_fallback_labelled_without_curve(seeded_engine):
-    from common_lib.modules.etrm.nodes.valuation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import (
         etrm_valuation_calculate_mtm,
     )
 
@@ -417,7 +417,7 @@ def test_calculate_mtm_persisted_price_fallback_labelled_without_curve(seeded_en
 
 def test_calculate_mtm_direct_missing_price_preserved(seeded_engine):
     """No trade_id -> historical per-field missing-data envelope."""
-    from common_lib.modules.etrm.nodes.valuation_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.valuation_nodes import (
         etrm_valuation_calculate_mtm,
     )
 

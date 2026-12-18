@@ -52,9 +52,9 @@ import pytest
 from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, Session, create_engine, select
 
-from common_lib.modules.life_cycle_assessment import models as M
-from common_lib.modules.life_cycle_assessment.errors import LCAInvalidRequest
-from common_lib.modules.life_cycle_assessment.service import (
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import models as M
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.errors import LCAInvalidRequest
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     DEMO_SYSTEM_ID,
     LCAService,
     ensure_seed_data,
@@ -125,7 +125,7 @@ class TestPackWalkOnDemoSeed:
         pack must forward ``payload``/``scenario_id`` into the scenario
         subflow and ``product_system_id`` into the uncertainty subflow.
         """
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             set_parameter,
         )
         from common_lib.modules.workflows.stage_runtime.service import StageRunService
@@ -375,7 +375,7 @@ class TestMonteCarloDependentParameters:
         stream is replicated with the same ``make_rng(42)`` the service
         seeds, one draw per iteration (single sampled owner).
         """
-        from common_lib.modules.life_cycle_assessment import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core import (
             uncertainty as uncertainty_mod,
         )
 
@@ -427,7 +427,7 @@ class TestMonteCarloDependentParameters:
 
 class TestUnknownOverrideValidation:
     def test_create_scenario_unknown_parameter_refused(self, lca_tmp_engine):
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             create_scenario,
         )
 
@@ -459,7 +459,7 @@ class TestUnknownOverrideValidation:
     def test_resolve_with_legacy_bogus_override_row_refused(self, lca_tmp_engine):
         """A bogus override row written directly (pre-validation legacy
         data) must refuse at resolve time, not be silently dropped."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             resolve_parameters,
             set_parameter,
         )
@@ -496,7 +496,7 @@ class TestUnknownOverrideValidation:
         assert "values" not in refused, refused
 
     def test_set_parameter_unknown_id_refused(self, lca_tmp_engine):
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             set_parameter,
         )
 
@@ -511,7 +511,7 @@ class TestUnknownOverrideValidation:
     def test_legit_parameter_scenario_flows_still_work(self, lca_tmp_engine):
         """Guard the refusal from breaking real flows: create → update by
         id → scenario override → resolve."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             create_scenario,
             resolve_parameters,
             set_parameter,
@@ -618,7 +618,7 @@ class TestSensitivityNoSensitiveParameters:
     """
 
     def _create_plain_parameter(self, name: str = "wave3_plain") -> dict[str, Any]:
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             set_parameter,
         )
 
@@ -638,7 +638,7 @@ class TestSensitivityNoSensitiveParameters:
         self, lca_tmp_engine
     ):
         self._create_plain_parameter()  # parameters exist; none flagged sensitive
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             run_sensitivity_analysis,
         )
 
@@ -695,7 +695,7 @@ class TestSensitivityNoSensitiveParameters:
     def test_with_sensitive_parameter_tornado_unchanged(self, lca_tmp_engine):
         """Flagging one parameter restores the pre-fix tornado path exactly:
         default selection = sensitive parameters only."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             run_sensitivity_analysis,
             set_parameter,
         )
@@ -733,10 +733,10 @@ class TestSensitivityNoSensitiveParameters:
         assert explicit["tornado"][0]["variable"] == "wave3_plain"
 
     def test_unknown_product_system_still_errors(self, lca_tmp_engine):
-        from common_lib.modules.life_cycle_assessment.errors import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.errors import (
             LCAUnknownEntity,
         )
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             run_sensitivity_analysis,
         )
 
@@ -751,7 +751,7 @@ class TestSensitivityNoSensitiveParameters:
     def test_explicit_unknown_parameter_names_still_invalid(self, lca_tmp_engine):
         """Naming parameters that do not exist is a typo'd request, not an
         honest absence — the typed refusal is kept (cf. Wave-3 overrides)."""
-        from common_lib.modules.life_cycle_assessment.nodes.calculation_nodes import (
+        from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.nodes.calculation_nodes import (
             run_sensitivity_analysis,
         )
 

@@ -48,7 +48,7 @@ from typing import Any
 import pytest
 from sqlmodel import create_engine
 
-from common_lib.modules.etrm.schema import ensure_etrm_schema
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -146,11 +146,11 @@ def tmp_engine(tmp_path, etrm_flags_on):
 
 
 def test_all_five_commodity_services_import_and_construct(etrm_flags_on):
-    from common_lib.modules.etrm.lng import LNGService
-    from common_lib.modules.etrm.refined import RefinedService
-    from common_lib.modules.etrm.reports import ReportEngine
-    from common_lib.modules.etrm.renewable import RenewableService
-    from common_lib.modules.etrm.structured import StructuredService
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.lng import LNGService
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.refined import RefinedService
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.renewable import RenewableService
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.structured import StructuredService
 
     assert LNGService().health()["module"] == "lng"
     assert LNGService().health()["enabled"] is True
@@ -164,18 +164,18 @@ def test_all_five_commodity_services_import_and_construct(etrm_flags_on):
 def test_all_five_commodity_node_modules_import(etrm_flags_on):
     # Importing the node modules must not raise (accessors import the
     # service lazily, but the module surface itself must load clean).
-    import common_lib.modules.etrm.nodes.lng_nodes  # noqa: F401
-    import common_lib.modules.etrm.nodes.refined_nodes  # noqa: F401
-    import common_lib.modules.etrm.nodes.renewable_nodes  # noqa: F401
-    import common_lib.modules.etrm.nodes.reporting_nodes  # noqa: F401
-    import common_lib.modules.etrm.nodes.structured_nodes  # noqa: F401
+    import common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes  # noqa: F401
+    import common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.refined_nodes  # noqa: F401
+    import common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes  # noqa: F401
+    import common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes  # noqa: F401
+    import common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes  # noqa: F401
 
 
 # ── LNG ──────────────────────────────────────────────────────────────────────
 
 
 def test_lng_create_cargo_real_node_execution(tmp_engine):
-    from common_lib.modules.etrm.nodes.lng_nodes import etrm_lng_create_cargo
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import etrm_lng_create_cargo
 
     created = etrm_lng_create_cargo(payload=dict(_LNG_CARGO_PAYLOAD))
     assert created["status"] == "planned", created
@@ -184,7 +184,7 @@ def test_lng_create_cargo_real_node_execution(tmp_engine):
 
 
 def test_lng_create_cargo_missing_field_refusal_and_context_probe(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.lng_nodes import etrm_lng_create_cargo
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import etrm_lng_create_cargo
 
     refused = etrm_lng_create_cargo(payload={"quantity_mmbtu": "1"})
     assert refused["error"] == "etrm_invalid_argument", refused
@@ -207,7 +207,7 @@ def test_lng_calculate_price_not_configured_without_terms(etrm_flags_on):
     """Flipped (LNG solids): hardcoded slope/constant + placeholder removed.
     Without slope/constant terms price is honest not_configured; with terms
     supplied it is real arithmetic (full values in test_flow20_etrm_lngrefined)."""
-    from common_lib.modules.etrm.nodes.lng_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import (
         etrm_lng_calculate_boil_off,
         etrm_lng_calculate_price,
     )
@@ -232,7 +232,7 @@ def test_lng_calculate_price_not_configured_without_terms(etrm_flags_on):
 
 
 def test_refined_create_contract_and_cargo_payload_and_scalars(tmp_engine):
-    from common_lib.modules.etrm.nodes.refined_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.refined_nodes import (
         etrm_refined_create_cargo,
         etrm_refined_create_contract,
     )
@@ -260,7 +260,7 @@ def test_refined_create_contract_and_cargo_payload_and_scalars(tmp_engine):
 
 
 def test_refined_create_contract_missing_field_refusal(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.refined_nodes import etrm_refined_create_contract
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.refined_nodes import etrm_refined_create_contract
 
     refused = etrm_refined_create_contract(payload={"grade": "Euro95"})
     assert refused["error"] == "etrm_invalid_argument", refused
@@ -271,7 +271,7 @@ def test_refined_create_contract_missing_field_refusal(etrm_flags_on):
 
 
 def test_renewable_create_certificate_and_ppa_real_executions(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_create_certificate,
         etrm_renewable_create_ppa,
     )
@@ -286,7 +286,7 @@ def test_renewable_create_certificate_and_ppa_real_executions(tmp_engine):
 
 
 def test_renewable_create_certificate_missing_field_refusal(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_create_certificate,
     )
 
@@ -299,7 +299,7 @@ def test_renewable_create_certificate_missing_field_refusal(etrm_flags_on):
 
 
 def test_structured_create_deal_decompose_and_spark_spread(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_create_deal,
         etrm_structured_decompose_deal,
         etrm_structured_evaluate_spark_spread,
@@ -330,7 +330,7 @@ def test_structured_create_deal_decompose_and_spark_spread(tmp_engine):
 
 
 def test_structured_create_deal_missing_leg_refusal(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_create_deal,
     )
 
@@ -343,7 +343,7 @@ def test_structured_create_deal_missing_leg_refusal(etrm_flags_on):
 
 
 def test_report_list_get_and_run_real_executions(tmp_engine, monkeypatch):
-    from common_lib.modules.etrm.nodes.reporting_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import (
         etrm_report_get_definition,
         etrm_report_list_reports,
         etrm_report_run,
@@ -364,7 +364,7 @@ def test_report_list_get_and_run_real_executions(tmp_engine, monkeypatch):
     # Default wrapper format "excel" must run (was ValueError -> 500).
     # Real SQL execution against the tmp engine (deterministic empty DB):
     # blotter executes for real and legitimately returns zero rows.
-    from common_lib.modules.etrm.repository import EtrmRepository
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
 
     monkeypatch.setattr(EtrmRepository, "_resolve_engine", lambda self: tmp_engine)
     run = etrm_report_run(
@@ -384,7 +384,7 @@ def test_report_list_get_and_run_real_executions(tmp_engine, monkeypatch):
 
 
 def test_report_run_refusals_are_structured_not_crashes(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.reporting_nodes import etrm_report_run
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.reporting_nodes import etrm_report_run
 
     missing = etrm_report_run(report_id="trading_blotter", parameters={})
     assert missing["error"] == "etrm_missing_data", missing

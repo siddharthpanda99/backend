@@ -161,8 +161,8 @@ def etrm_flags_on(monkeypatch):
 @pytest.fixture()
 def seeded_engine(tmp_path, etrm_flags_on, monkeypatch):
     """Tmp SQLite only — never the live dev DB."""
-    from common_lib.modules.etrm.repository import EtrmRepository
-    from common_lib.modules.etrm.schema import ensure_etrm_schema, ensure_etrm_seed_data
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.repository import EtrmRepository
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema, ensure_etrm_seed_data
 
     engine = create_engine(f"sqlite:///{tmp_path}/etrm_daytoday.db")
     assert "etrm_trade" in ensure_etrm_schema(engine)
@@ -174,7 +174,7 @@ def seeded_engine(tmp_path, etrm_flags_on, monkeypatch):
 
 def _etrm_node_names() -> set[str]:
     """All @node names declared under modules/etrm/nodes/ (AST, not grep)."""
-    import common_lib.modules.etrm.nodes as nodes_pkg
+    import common_lib.modules.app_builder.usecases.apps.etrm.core.nodes as nodes_pkg
 
     names: set[str] = set()
     for path in sorted(Path(nodes_pkg.__file__).parent.glob("*.py")):
@@ -277,7 +277,7 @@ def test_every_etrm_type_resolves_to_a_real_node(etrm_flags_on):
 
 
 def test_every_report_id_exists_in_standard_reports(etrm_flags_on):
-    from common_lib.modules.etrm.reports import ReportEngine
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.reports import ReportEngine
     from common_lib.modules.workflows.standard.registry.workflow_registry import (
         WorkflowRegistry,
     )
@@ -474,7 +474,7 @@ def test_flow_curve_refresh_end_to_end(seeded_engine, monkeypatch):
 def test_flow_limit_monitor_end_to_end(seeded_engine, monkeypatch):
     """Limit monitor executes against a persisted tmp limit: utilisation
     1.98/exceeded, one evaluated breach, completed report run."""
-    from common_lib.modules.etrm.nodes.limit_nodes import etrm_limit_define
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.limit_nodes import etrm_limit_define
 
     defined = etrm_limit_define(
         payload={

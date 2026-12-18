@@ -27,7 +27,7 @@ from typing import Any
 import pytest
 from sqlmodel import create_engine
 
-from common_lib.modules.etrm.schema import ensure_etrm_schema
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -75,7 +75,7 @@ def _leg(result: dict, leg: str) -> dict:
 
 
 def test_forecast_capacity_factor_arithmetic(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_generation_forecast,
     )
 
@@ -90,7 +90,7 @@ def test_forecast_capacity_factor_arithmetic(tmp_engine):
 
 
 def test_forecast_period_profile_and_capture_value(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_generation_forecast,
     )
 
@@ -110,7 +110,7 @@ def test_forecast_period_profile_and_capture_value(tmp_engine):
 
 
 def test_forecast_missing_inputs_not_configured(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_generation_forecast,
     )
 
@@ -127,7 +127,7 @@ def test_forecast_missing_inputs_not_configured(tmp_engine):
 
 
 def test_ppa_valuation_scalar_generation_and_price(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_ppa_valuation,
     )
 
@@ -143,7 +143,7 @@ def test_ppa_valuation_scalar_generation_and_price(tmp_engine):
 
 
 def test_ppa_valuation_periods_minus_cost_fields(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_ppa_valuation,
     )
 
@@ -164,7 +164,7 @@ def test_ppa_valuation_periods_minus_cost_fields(tmp_engine):
 
 
 def test_ppa_valuation_per_mwh_cost_subtracted(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_ppa_valuation,
     )
 
@@ -178,7 +178,7 @@ def test_ppa_valuation_per_mwh_cost_subtracted(tmp_engine):
 
 
 def test_ppa_valuation_missing_price_and_generation_not_configured(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_ppa_valuation,
     )
 
@@ -198,7 +198,7 @@ def test_ppa_valuation_missing_price_and_generation_not_configured(tmp_engine):
 
 
 def test_carbon_certificate_quantity_value(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_carbon_valuation,
     )
 
@@ -213,7 +213,7 @@ def test_carbon_certificate_quantity_value(tmp_engine):
 
 
 def test_carbon_avoided_emissions_value(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_carbon_valuation,
     )
 
@@ -233,7 +233,7 @@ def test_carbon_avoided_emissions_value(tmp_engine):
 
 
 def test_carbon_missing_quantity_not_configured(tmp_engine):
-    from common_lib.modules.etrm.nodes.renewable_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.renewable_nodes import (
         etrm_renewable_calculate_carbon_valuation,
     )
 
@@ -250,7 +250,7 @@ def test_carbon_missing_quantity_not_configured(tmp_engine):
 
 
 def test_spark_spread_with_and_without_carbon(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_evaluate_spark_spread,
     )
 
@@ -279,7 +279,7 @@ def test_spark_spread_with_and_without_carbon(tmp_engine):
 
 
 def test_dark_spread_echoes_deal_id_and_zero_efficiency_refused(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_evaluate_dark_spread,
     )
 
@@ -306,7 +306,7 @@ def test_dark_spread_echoes_deal_id_and_zero_efficiency_refused(tmp_engine):
 
 
 def test_crack_spread_arithmetic_and_missing_basket(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_evaluate_crack_spread,
     )
 
@@ -330,7 +330,7 @@ def test_crack_spread_arithmetic_and_missing_basket(tmp_engine):
 
 
 def test_storage_option_capacity_total_and_proxy_label(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_evaluate_storage_option,
     )
 
@@ -351,7 +351,7 @@ def test_storage_option_capacity_total_and_proxy_label(tmp_engine):
 
 
 def test_swing_intrinsic_value_and_extrinsic_not_configured(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_evaluate_swing_option,
     )
 
@@ -392,7 +392,7 @@ def test_swing_intrinsic_value_and_extrinsic_not_configured(tmp_engine):
 
 
 def test_weather_payout_call_style_and_missing_tick(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_evaluate_weather_derivative,
     )
 
@@ -420,7 +420,7 @@ def test_weather_payout_call_style_and_missing_tick(tmp_engine):
 
 
 def test_decompose_spark_from_leg_prices(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_decompose_deal,
     )
 
@@ -453,7 +453,7 @@ def test_decompose_spark_from_leg_prices(tmp_engine):
 
 
 def test_decompose_spark_flat_fields_with_vom_and_carbon(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_decompose_deal,
     )
 
@@ -477,7 +477,7 @@ def test_decompose_spark_flat_fields_with_vom_and_carbon(tmp_engine):
 
 
 def test_decompose_dark_crack_and_storage_legs(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_decompose_deal,
     )
 
@@ -523,7 +523,7 @@ def test_decompose_dark_crack_and_storage_legs(tmp_engine):
 
 
 def test_decompose_swing_and_weather_legs(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_decompose_deal,
     )
 
@@ -556,7 +556,7 @@ def test_decompose_swing_and_weather_legs(tmp_engine):
 
 
 def test_decompose_no_payload_and_partial_spark_not_configured(tmp_engine):
-    from common_lib.modules.etrm.nodes.structured_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.structured_nodes import (
         etrm_structured_decompose_deal,
     )
 
