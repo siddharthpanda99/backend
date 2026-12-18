@@ -196,8 +196,12 @@ def test_all_mechanics_routes_registered_post(app: FastAPI):
     # rhythm-score; stateLESS — no __init__ / no instance state, the
     # activity methods rebuild their session/sequence/grid per call;
     # each binds its service request model verbatim).
-    assert len(post_routes) == 506
-    assert len(router.routes) == 506
+    # + 1 RIG-INFO-ROUTES row on the existing animation segment over the
+    # dedicated RigInfoService facade (rig-info; gates on
+    # GAME_ENGINE_ENABLED and delegates to the morph-library GLB probe;
+    # animation stays NOT stateful).
+    assert len(post_routes) == 507
+    assert len(router.routes) == 507
 
 
 def test_rpg_compute_stats_200_shape(client):
@@ -347,7 +351,7 @@ def test_wave0_2_6_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WAVE0_2_6_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -538,7 +542,7 @@ def test_mining_cosmos_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MINING_COSMOS_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -683,7 +687,7 @@ def test_space_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in SPACE_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -802,7 +806,7 @@ def test_mechanics_r4_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MECHANICS_R4_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -970,7 +974,7 @@ def test_mechanics_r5_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in MECHANICS_R5_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -1236,7 +1240,7 @@ def test_world_host_registered_counts_and_stateful(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     for segment, expected in WORLD_HOST_SEGMENT_COUNTS.items():
         actual = {p for p in paths if p.startswith(f"/{segment}/")}
@@ -1360,7 +1364,7 @@ def test_detective_tick_case_registered_stateless(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     assert "/detective/tick-case" in paths
     # Singleton decision: DetectiveTickService holds no registry —
@@ -1445,7 +1449,7 @@ def test_ui_activity_minigames_registered_stateless(app: FastAPI):
 
     post_paths = [r.path for r in router.routes if "POST" in (r.methods or set())]
     paths = set(post_paths)
-    assert len(post_paths) == 506 == len(router.routes)
+    assert len(post_paths) == 507 == len(router.routes)
     assert len(paths) == len(post_paths)  # no duplicate registrations
     assert _ACTIVITY_PATHS <= paths
     # Singleton decision: UiMechanicsService holds no registry —
@@ -1524,6 +1528,124 @@ def test_ui_activity_minigame_flag_off_503_typed(client, monkeypatch):
     monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
     resp = client.post(f"{BASE}/ui/fishing-session-run", json={"seed": 7})
     assert resp.status_code == 503
+    detail = resp.json()["detail"]
+    assert "disabled" in detail["error"].lower()
+    assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}
+
+
+# ----------------------------------------------------------------------
+# RIG-INFO-ROUTES: animation/rig-info (1 row, 506 -> 507). Dedicated
+# RigInfoService facade over the morph-library GLB probe; animation is
+# NOT stateful. The facade lazily builds MorphLibraryService() per
+# request, so the fixture patches the morph service class to a tmp-root
+# instance (no real resources DB is touched).
+# ----------------------------------------------------------------------
+
+
+def _rig_glb_bytes(bone_names):
+    import json as _json
+    import struct as _struct
+
+    nodes = [
+        {"name": name, **({"children": [i + 1]} if i + 1 < len(bone_names) else {})}
+        for i, name in enumerate(bone_names)
+    ]
+    js = {
+        "asset": {"version": "2.0"},
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [{"count": 3, "type": "VEC3"}, {"count": 3}],
+        "nodes": nodes,
+        "skins": [{"joints": list(range(len(bone_names))), "inverseBindMatrices": 1}],
+        "animations": [{"name": "Walk", "channels": [], "samplers": []}],
+    }
+    raw = _json.dumps(js).encode()
+    raw += b" " * ((4 - len(raw) % 4) % 4)
+    return (
+        _struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(raw))
+        + _struct.pack("<I4s", len(raw), b"JSON")
+        + raw
+    )
+
+
+@pytest.fixture()
+def rig_morph_service(tmp_path, monkeypatch):
+    from common_lib.modules.game_engine.mechanics.character.morph_library import (
+        service as morph_service_module,
+    )
+    from common_lib.modules.game_engine.mechanics.character.morph_library.service import (
+        MorphLibraryService,
+    )
+
+    svc = MorphLibraryService(
+        db_url=f"sqlite:///{tmp_path / 'rig.db'}", root=tmp_path / "bodies"
+    )
+    monkeypatch.setattr(
+        morph_service_module, "MorphLibraryService", lambda *a, **k: svc
+    )
+    return svc
+
+
+def test_animation_rig_info_registered(app: FastAPI):
+    from app.modules.game_engine.routes.mechanics_router import router
+
+    post_paths = {r.path for r in router.routes if "POST" in (r.methods or set())}
+    assert "/animation/rig-info" in post_paths
+    assert len(post_paths) == 507
+
+
+def test_animation_rig_info_by_asset_and_rel_path(client, rig_morph_service, tmp_path):
+    bones = ["pelvis", "spine", "head"]
+    up = rig_morph_service.upload_character_asset(
+        data=_rig_glb_bytes(bones),
+        filename="hero.glb",
+        kind="rigged_mesh",
+        display_name="Rig Route Hero",
+    )
+    asset_id = up["asset"]["id"]
+    resp = client.post(f"{BASE}/animation/rig-info", json={"asset_id": asset_id})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["bone_names"] == bones
+    assert body["parent_by_bone"] == {
+        "pelvis": None,
+        "spine": "pelvis",
+        "head": "spine",
+    }
+    assert body["bone_count"] == 3 and body["skin_count"] == 1
+    assert body["has_skin"] is True
+    assert body["embedded_animations"] == ["Walk"]
+    assert body["canonical_coverage"]["total"] == 54
+
+    rel_file = rig_morph_service._root / "rigs" / "hero2.glb"  # noqa: SLF001
+    rel_file.parent.mkdir(parents=True, exist_ok=True)
+    rel_file.write_bytes(_rig_glb_bytes(bones))
+    resp = client.post(
+        f"{BASE}/animation/rig-info", json={"rel_path": "rigs/hero2.glb"}
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["bone_names"] == bones
+
+
+def test_animation_rig_info_selector_errors_and_unknown_404(client, rig_morph_service):
+    neither = client.post(f"{BASE}/animation/rig-info", json={})
+    assert neither.status_code == 400, neither.text
+    assert "asset_id" in neither.json()["detail"]["details"]["field"]
+
+    both = client.post(
+        f"{BASE}/animation/rig-info",
+        json={"asset_id": "some_asset", "rel_path": "rigs/hero.glb"},
+    )
+    assert both.status_code == 400, both.text
+
+    unknown = client.post(f"{BASE}/animation/rig-info", json={"asset_id": "nope_asset"})
+    assert unknown.status_code == 404, unknown.text
+
+
+def test_animation_rig_info_flag_off_503(client, rig_morph_service, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(f"{BASE}/animation/rig-info", json={"asset_id": "some_asset"})
+    assert resp.status_code == 503, resp.text
     detail = resp.json()["detail"]
     assert "disabled" in detail["error"].lower()
     assert detail["details"] == {"flag": "GAME_ENGINE_ENABLED"}

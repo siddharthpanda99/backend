@@ -593,3 +593,122 @@ def test_groom_convert_route_flag_off_503(client, morph_route_service, tmp_path)
         clear_flag_override(tenant)
     assert resp.status_code == 503, resp.text
     assert "MORPH_LIBRARY_GROOM_CONVERT" in resp.json()["detail"]["error"]
+
+
+# ----------------------------------------------------------------------
+# Clip compat-report: target bones probed from the indexed target GLB
+# (existing apply-report lane untouched).
+# ----------------------------------------------------------------------
+
+
+def _rig_glb_named_bytes(bone_names):
+    import json as _json
+    import struct as _struct
+
+    nodes = [
+        {"name": name, **({"children": [i + 1]} if i + 1 < len(bone_names) else {})}
+        for i, name in enumerate(bone_names)
+    ]
+    js = {
+        "asset": {"version": "2.0"},
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+        "accessors": [{"count": 3, "type": "VEC3"}, {"count": 3}],
+        "nodes": nodes,
+        "skins": [{"joints": list(range(len(bone_names))), "inverseBindMatrices": 1}],
+        "animations": [{"name": "Walk", "channels": [], "samplers": []}],
+    }
+    raw = _json.dumps(js).encode()
+    raw += b" " * ((4 - len(raw) % 4) % 4)
+    return (
+        _struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(raw))
+        + _struct.pack("<I4s", len(raw), b"JSON")
+        + raw
+    )
+
+
+def _compat_fixture(morph_route_service, tmp_path, bones):
+    import json as _json
+
+    values = {b: [0.0, 0.0, 0.0] for b in bones}
+    clip_file = tmp_path / "compat_wave.json"
+    clip_file.write_text(
+        _json.dumps(
+            {
+                "duration_s": 1.0,
+                "fps": 30.0,
+                "loop": "once",
+                "keyframes": [
+                    {"t": 0.0, "bone_values": values},
+                    {"t": 1.0, "bone_values": values},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    clip_id = morph_route_service.import_animation_clip(
+        canonical_file=str(clip_file), display_name="Compat Wave"
+    )["clip"]["id"]
+    return clip_id
+
+
+def test_clip_compat_report_route_ok_and_mismatch(
+    client, morph_route_service, tmp_path
+):
+    clip_id = _compat_fixture(morph_route_service, tmp_path, ["hips", "head"])
+    full_id = morph_route_service.upload_character_asset(
+        data=_rig_glb_named_bytes(["hips", "head"]),
+        filename="full.glb",
+        kind="rigged_mesh",
+        display_name="Compat Full",
+    )["asset"]["id"]
+    resp = client.post(
+        f"{BASE}/character/animation-clips/{clip_id}/compat-report",
+        json={"target_asset_id": full_id},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok" and body["ok"] is True
+    assert body["coverage"] == {"level": "full", "mapped": 2, "dropped": 0}
+    assert body["retarget_report"]["ok"] is True
+
+    thin_id = morph_route_service.upload_character_asset(
+        data=_rig_glb_named_bytes(["hips", "neck"]),
+        filename="thin.glb",
+        kind="rigged_mesh",
+        display_name="Compat Thin",
+    )["asset"]["id"]
+    resp = client.post(
+        f"{BASE}/character/animation-clips/{clip_id}/compat-report",
+        json={"target_asset_id": thin_id},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["coverage"] == {"level": "partial", "mapped": 1, "dropped": 1}
+
+
+def test_clip_compat_report_route_flag_off_503(client, morph_route_service, tmp_path):
+    from common_lib.modules.game_engine.feature_flags import (
+        GAME_ENGINE_ANIMATION_CLIPS,
+        clear_flag_override,
+        set_flag_override,
+    )
+
+    clip_id = _compat_fixture(morph_route_service, tmp_path, ["hips"])
+    target_id = morph_route_service.upload_character_asset(
+        data=_rig_glb_named_bytes(["hips"]),
+        filename="flag.glb",
+        kind="rigged_mesh",
+        display_name="Compat Flag Rig",
+    )["asset"]["id"]
+    tenant = "compat-report-route-tenant"
+    set_flag_override(tenant, GAME_ENGINE_ANIMATION_CLIPS.name, False)
+    try:
+        resp = client.post(
+            f"{BASE}/character/animation-clips/{clip_id}/compat-report",
+            json={"target_asset_id": target_id, "tenant_id": tenant},
+        )
+    finally:
+        clear_flag_override(tenant)
+    assert resp.status_code == 503, resp.text
+    assert "GAME_ENGINE_ANIMATION_CLIPS" in resp.json()["detail"]["error"]

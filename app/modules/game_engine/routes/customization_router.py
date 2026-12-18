@@ -42,6 +42,7 @@ from common_lib.modules.game_engine.exceptions import (
 from common_lib.modules.game_engine.mechanics.character.morph_library.schemas import (
     ArchiveViewerWorkspaceRequest,
     ClipApplyReportRequest,
+    ClipCompatReportRequest,
     ConvertAnimationClipRequest,
     ConvertHairGroomRequest,
     CreateGeneratedCharacterRequest,
@@ -920,6 +921,22 @@ def clip_apply_report(clip_id: str, request: ClipApplyReportRequest) -> dict[str
             bone_map=request.bone_map,
             source_family=request.source_family,
             target_family=request.target_family,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/animation-clips/{clip_id}/compat-report")
+def clip_compat_report(
+    clip_id: str, request: ClipCompatReportRequest
+) -> dict[str, Any]:
+    """Clip-vs-target-model fit (target bones probed from the indexed GLB)."""
+    try:
+        return _morph_service().clip_compat_report(
+            clip_id,
+            target_asset_id=request.target_asset_id,
+            bone_map=request.bone_map,
             tenant_id=request.tenant_id,
         )
     except Exception as exc:

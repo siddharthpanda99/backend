@@ -507,9 +507,21 @@ service dict directly). Request models are imported verbatim from each
 services' plain serialisable dicts. The router adds no business logic
 and no new caps — service-level caps raise the typed errors below.
 
+RIG-INFO-ROUTES adds 1 row on the existing ``animation`` segment
+(506 -> 507 routes): ``rig-info`` over the dedicated
+``RigInfoService`` facade (``mechanics/animation/service_api_rig.py`` —
+the combat-flanking precedent; ``AnimationMechanicsService`` is a
+stateless pure dict-in/dict-out facade owning no file/DB access, so the
+row binds the small facade that gates on ``GAME_ENGINE_ENABLED`` and
+delegates to the morph-library GLB probe; ``animation`` stays OUT of
+``_STATEFUL_SEGMENTS`` — the facade holds only an optional injected
+morph service).
+
 Error mapping at this boundary (rule 10, local copy of the
 ``terraforge_router`` ``_http_error`` pattern):
-``FeatureDisabledError`` -> 503; ``InvalidArgumentError`` -> 400 with
+``FeatureDisabledError`` / ``MorphFeatureDisabledError`` -> 503;
+``MorphNotFoundError`` -> 404 (rig-info's delegated morph errors);
+``InvalidArgumentError`` -> 400 with
 ``{"error", "details"}``; any other ``GameEngineError`` -> 500. All
 mechanics ``service_api`` failures are one of those typed errors
 (verified: every module raises only ``FeatureDisabledError`` /
@@ -792,6 +804,8 @@ from common_lib.modules.game_engine.exceptions import (
     FeatureDisabledError,
     GameEngineError,
     InvalidArgumentError,
+    MorphFeatureDisabledError,
+    MorphNotFoundError,
 )
 from common_lib.modules.game_engine.mechanics.ai_agents.service_api import (
     AiAgentsMechanicsService,
@@ -806,6 +820,10 @@ from common_lib.modules.game_engine.mechanics.animation.service_api import (
     EvaluateGraphRequest,
     IkSolveRequest,
     StridePhaseRequest,
+)
+from common_lib.modules.game_engine.mechanics.animation.service_api_rig import (
+    RigInfoRequest,
+    RigInfoService,
 )
 from common_lib.modules.game_engine.mechanics.assets.service_api import (
     AssetsMechanicsService,
@@ -1436,8 +1454,10 @@ router = APIRouter(tags=["GameEngine", "Mechanics"])
 def _http_error(exc: GameEngineError) -> HTTPException:
     """Translate typed mechanics errors (rule 10); see module docstring."""
     detail = {"error": exc.message, "details": exc.details}
-    if isinstance(exc, FeatureDisabledError):
+    if isinstance(exc, (FeatureDisabledError, MorphFeatureDisabledError)):
         return HTTPException(status_code=503, detail=detail)
+    if isinstance(exc, MorphNotFoundError):
+        return HTTPException(status_code=404, detail=detail)
     if isinstance(exc, InvalidArgumentError):
         return HTTPException(status_code=400, detail=detail)
     return HTTPException(status_code=500, detail=detail)
@@ -2584,6 +2604,13 @@ _ROUTE_TABLE: tuple[tuple[str, str, type, type[BaseModel]], ...] = (
     ("animation", "ik_solve", AnimationMechanicsService, IkSolveRequest),
     ("animation", "emote_encode", AnimationMechanicsService, EmoteEncodeRequest),
     ("animation", "emote_decode", AnimationMechanicsService, EmoteDecodeRequest),
+    # rig-info (RIG/ANIM audit systems slice): dedicated facade over the
+    # morph-library GLB probe — AnimationMechanicsService is stateless
+    # pure dict-in/dict-out and owns no file/DB access, so the row binds
+    # RigInfoService (service_api_rig, combat-flanking precedent);
+    # animation is NOT stateful (the facade holds only an optional
+    # injected morph service; the default is built per request).
+    ("animation", "rig_info", RigInfoService, RigInfoRequest),
     # creatures
     ("creatures", "taming_evaluate", CreaturesMechanicsService, TamingEvaluateRequest),
     ("creatures", "taming_step", CreaturesMechanicsService, TamingStepRequest),
