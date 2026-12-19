@@ -5708,4 +5708,37 @@ def simulate_fmg_battle(request: FmgBattleSimulateRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
+class FmgRegenerateRequest(BaseModel):
+    """Request payload for partial FMG stage regeneration."""
+
+    model_config = ConfigDict(extra="forbid")
+    world: dict[str, Any]
+    stage: Literal[
+        "cultures",
+        "religions",
+        "states",
+        "provinces",
+        "burgs",
+        "routes",
+        "markers",
+        "zones",
+        "military",
+        "emblems",
+    ]
+    seed: int | str | None = None
+
+
+@router.post("/fmg/regenerate")
+def regenerate_fmg_stage(request: FmgRegenerateRequest) -> dict[str, Any]:
+    """Regenerate a single FMG layer/stage while preserving terrain."""
+    try:
+        return _service().regenerate_fmg_stage(
+            request.world,
+            stage=request.stage,
+            seed=request.seed,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
 __all__ = ["router"]
