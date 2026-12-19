@@ -1395,3 +1395,113 @@ class TestEntityCreatesBG22Guards:
         assert stored["semantic_world"]["story_markers"] == before["story_markers"]
         assert stored["semantic_world"]["labels"] == before["labels"]
         assert stored["semantic_world"]["routes"] == before["routes"]
+
+
+class TestEntityDeletesBG23Roundtrip:
+    """BG-23 delete-route/marker/label roundtrips (persisted deletes)."""
+
+    def test_delete_route_roundtrip_previous_exact_no_journey_cascade(
+        self, client, edit_root
+    ):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        previous = _row(before["routes"], 1)
+
+        resp = _edit(client, pid, "delete-route", {"route_id": 1})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "delete_route"
+        assert body["route_id"] == 1
+        # previous is the removed route dict, exact (as GET showed it).
+        assert body["previous"] == previous
+
+        world = _get_world(client, pid)
+        assert [r["id"] for r in world["routes"]] == [2]
+        # No cascade: journeys embed their own points (no route_id
+        # as-read) and are byte-identical after the route delete.
+        assert world["journeys"] == before["journeys"]
+        assert world["burgs"] == before["burgs"]
+
+    def test_delete_marker_roundtrip_previous_exact(self, client, edit_root):
+        pid = _create_project(client)
+        previous = _row(_get_world(client, pid)["story_markers"], 1)
+
+        resp = _edit(client, pid, "delete-marker", {"marker_id": 1})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "delete_marker"
+        assert body["marker_id"] == 1
+        assert body["previous"] == previous
+        assert _get_world(client, pid)["story_markers"] == []
+
+    def test_delete_label_roundtrip_previous_exact_and_order(self, client, edit_root):
+        pid = _create_project(client)
+        previous = _row(_get_world(client, pid)["labels"], 1)
+
+        resp = _edit(client, pid, "delete-label", {"label_id": 1})
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["op"] == "delete_label"
+        assert body["label_id"] == 1
+        assert body["previous"] == previous
+
+        world = _get_world(client, pid)
+        # Remaining labels keep their stored order.
+        assert [label["id"] for label in world["labels"]] == [2]
+
+
+class TestEntityDeletesBG23Guards:
+    def test_unknown_ids_404_kind_pinned_and_nothing_written(self, client, edit_root):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        cases = [
+            ("delete-route", {"route_id": 999}, "route", 999),
+            ("delete-marker", {"marker_id": 999}, "marker", 999),
+            ("delete-label", {"label_id": 999}, "label", 999),
+        ]
+        for op, body, kind, entity_id in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 404, (op, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["kind"] == kind, (op, details)
+            assert details[f"{kind}_id"] == entity_id, (op, details)
+        assert _get_world(client, pid) == before
+
+    def test_missing_or_null_id_400_field_pinned_and_nothing_written(
+        self, client, edit_root
+    ):
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        cases = [
+            ("delete-route", {}, "route_id"),
+            ("delete-route", {"route_id": None}, "route_id"),
+            ("delete-marker", {}, "marker_id"),
+            ("delete-marker", {"marker_id": None}, "marker_id"),
+            ("delete-label", {}, "label_id"),
+            ("delete-label", {"label_id": None}, "label_id"),
+        ]
+        for op, body, field in cases:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 400, (op, body, resp.text)
+            details = resp.json()["detail"]["details"]
+            assert details["field"] == field, (op, body, details)
+        assert _get_world(client, pid) == before
+
+    def test_flag_off_503_and_nothing_written(self, client, edit_root, monkeypatch):
+        _root, projects, _versions = edit_root
+        pid = _create_project(client)
+        before = _get_world(client, pid)
+        monkeypatch.setenv("TERRAFORGE_ENABLED", "0")
+        for op, body in [
+            ("delete-route", {"route_id": 1}),
+            ("delete-marker", {"marker_id": 1}),
+            ("delete-label", {"label_id": 1}),
+        ]:
+            resp = _edit(client, pid, op, body)
+            assert resp.status_code == 503, (op, resp.text)
+        # Nothing written (checked via the store: GET is itself 503
+        # while the flag is off).
+        stored = projects.get(pid)
+        assert stored["semantic_world"]["routes"] == before["routes"]
+        assert stored["semantic_world"]["story_markers"] == before["story_markers"]
+        assert stored["semantic_world"]["labels"] == before["labels"]
