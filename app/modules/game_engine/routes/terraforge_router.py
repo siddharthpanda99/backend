@@ -81,8 +81,19 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     LandscapeIslandRequest,
     LandscapeIslandResponse,
     LandmassType,
+    LayerCreateRequest,
+    LayerCrudResponse,
+    LayerDeleteRequest,
+    LayerEntryCellsAssignRequest,
+    LayerEntryCreateRequest,
+    LayerEntryDeleteRequest,
     LayerMappingUpdateRequest,
     LayerMappingUpdateResponse,
+    LayerOverlapAnalyzeRequest,
+    LayerReorderRequest,
+    LayerUpdateRequest,
+    OverlapRuleDeleteRequest,
+    OverlapRuleUpsertRequest,
     ProjectFile,
     ProjectSaveResponse,
     ProjectsListResponse,
@@ -5423,6 +5434,163 @@ def build_world_spawn_plan(request: WorldSpawnPlanRequest) -> dict[str, Any]:
         return _service().build_spawn_plan(
             request.world,
             max_instances=request.max_instances,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layers/create", response_model=LayerCrudResponse)
+def create_world_layer(request: LayerCreateRequest) -> dict[str, Any]:
+    """Create a custom overlapping layer in ``layer_mappings``."""
+    try:
+        return _service().create_layer(
+            world=request.world,
+            project_id=request.project_id,
+            layer_id=request.layer_id,
+            label=request.label,
+            layer_role=request.layer_role,
+            visible=request.visible,
+            opacity=request.opacity,
+            blend_mode=request.blend_mode,
+            order=request.order,
+            locked=request.locked,
+            entries=request.entries,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layers/update", response_model=LayerCrudResponse)
+def update_world_layer(request: LayerUpdateRequest) -> dict[str, Any]:
+    """Update Photoshop-style stack metadata for a layer."""
+    try:
+        return _service().update_layer(
+            world=request.world,
+            project_id=request.project_id,
+            layer_id=request.layer_id,
+            patch=request.patch,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layers/delete", response_model=LayerCrudResponse)
+def delete_world_layer(request: LayerDeleteRequest) -> dict[str, Any]:
+    """Delete a custom layer from ``layer_mappings``."""
+    try:
+        return _service().delete_layer(
+            world=request.world,
+            project_id=request.project_id,
+            layer_id=request.layer_id,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layers/reorder", response_model=LayerCrudResponse)
+def reorder_world_layers(request: LayerReorderRequest) -> dict[str, Any]:
+    """Reorder the Photoshop-style layer stack."""
+    try:
+        return _service().reorder_layers(
+            world=request.world,
+            project_id=request.project_id,
+            ordered_ids=request.ordered_ids,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/entries/create", response_model=LayerCrudResponse)
+def create_layer_entry(request: LayerEntryCreateRequest) -> dict[str, Any]:
+    """Create a new entry inside a built-in or custom layer."""
+    try:
+        return _service().create_layer_entry(
+            world=request.world,
+            project_id=request.project_id,
+            layer=request.layer,
+            entry_id=request.entry_id,
+            entry=request.entry,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/entries/delete", response_model=LayerCrudResponse)
+def delete_layer_entry(request: LayerEntryDeleteRequest) -> dict[str, Any]:
+    """Delete an entry from a built-in or custom layer."""
+    try:
+        return _service().delete_layer_entry(
+            world=request.world,
+            project_id=request.project_id,
+            layer=request.layer,
+            entry_id=request.entry_id,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/entries/assign-cells", response_model=LayerCrudResponse)
+def assign_layer_entry_cells(request: LayerEntryCellsAssignRequest) -> dict[str, Any]:
+    """Assign, add, or remove cell IDs on a layer entry."""
+    try:
+        return _service().assign_layer_entry_cells(
+            world=request.world,
+            project_id=request.project_id,
+            layer=request.layer,
+            entry_id=request.entry_id,
+            cell_ids=request.cell_ids,
+            mode=request.mode,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/overlaps")
+def analyze_layer_overlaps(request: LayerOverlapAnalyzeRequest) -> dict[str, Any]:
+    """Analyze cross-layer overlaps and derived specializations (e.g. states x biomes)."""
+    try:
+        return _service().analyze_layer_overlaps(
+            request.world,
+            primary_layer=request.primary_layer,
+            secondary_layer=request.secondary_layer,
+            entry_id=request.entry_id,
+            include_hidden=request.include_hidden,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/overlap-rules/upsert", response_model=LayerCrudResponse)
+def upsert_overlap_rule(request: OverlapRuleUpsertRequest) -> dict[str, Any]:
+    """Create or update a custom cross-layer overlap interaction rule."""
+    try:
+        return _service().upsert_overlap_rule(
+            world=request.world,
+            project_id=request.project_id,
+            rule=request.rule,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/overlap-rules/delete", response_model=LayerCrudResponse)
+def delete_overlap_rule(request: OverlapRuleDeleteRequest) -> dict[str, Any]:
+    """Delete a custom cross-layer overlap interaction rule."""
+    try:
+        return _service().delete_overlap_rule(
+            world=request.world,
+            project_id=request.project_id,
+            rule_id=request.rule_id,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
