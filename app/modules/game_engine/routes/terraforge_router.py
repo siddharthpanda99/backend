@@ -94,6 +94,12 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     LayerUpdateRequest,
     ArtefactCloudRequest,
     ArtefactTriggerRequest,
+    EncounterRequest,
+    RpgSystemRequest,
+    RpgFeatureResolveRequest,
+    RpgRuntimeRequest,
+    RpgStateLoadRequest,
+    RpgStateSaveRequest,
     OverlapRuleDeleteRequest,
     OverlapRuleUpsertRequest,
     ProjectFile,
@@ -5743,6 +5749,59 @@ def regenerate_fmg_stage(request: FmgRegenerateRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
+@router.get("/rpg/features")
+def get_rpg_features() -> dict[str, Any]:
+    """Describe modular RPG feature modules, complexity tiers, and defaults."""
+    try:
+        return _service().get_rpg_features()
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/rpg/features/resolve")
+def resolve_rpg_features(request: RpgFeatureResolveRequest) -> dict[str, Any]:
+    """Resolve the active RPG feature map for a complexity tier plus overrides."""
+    try:
+        return _service().get_rpg_features(
+            complexity=request.complexity,
+            enabled=request.enabled,
+            disabled=request.disabled,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/rpg-state/save")
+def save_rpg_state(request: RpgStateSaveRequest) -> dict[str, Any]:
+    """Save player RPG state (discoveries, quests, stats) for project + seed."""
+    try:
+        return _service().save_rpg_state(
+            project_id=request.project_id,
+            seed=request.seed,
+            state=request.state,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/rpg-state/load")
+def load_rpg_state(request: RpgStateLoadRequest) -> dict[str, Any]:
+    """Load player RPG state (discoveries, quests, stats) for project + seed."""
+    try:
+        return _service().load_rpg_state(
+            project_id=request.project_id,
+            seed=request.seed,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
 @router.post("/worlds/artefacts/cloud")
 def build_artefact_cloud(request: ArtefactCloudRequest) -> dict[str, Any]:
     """Build the 3D coordinate cloud of RPG artefacts, lores, factions & quests."""
@@ -5751,6 +5810,9 @@ def build_artefact_cloud(request: ArtefactCloudRequest) -> dict[str, Any]:
             request.world,
             max_artefacts=request.max_artefacts,
             include_hidden=request.include_hidden,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
@@ -5772,7 +5834,12 @@ def trigger_artefacts(request: ArtefactTriggerRequest) -> dict[str, Any]:
             player_stats=request.player_stats,
             discovered_ids=request.discovered_ids,
             active_quests=request.active_quests,
+            completed_quests=request.completed_quests,
+            faction_reputations=request.faction_reputations,
             interact=request.interact,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
@@ -5786,6 +5853,183 @@ def export_game_bundle(request: ArtefactCloudRequest) -> dict[str, Any]:
         return _service().export_game_bundle(
             request.world,
             max_artefacts=request.max_artefacts,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/game-bundle/export-engine")
+def export_engine_package(request: ArtefactCloudRequest) -> dict[str, Any]:
+    """Export an engine-ready zip package (bundle, PNGs, manifest, Godot/Unreal adapters)."""
+    try:
+        return _service().export_engine_package(
+            request.world,
+            max_artefacts=request.max_artefacts,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/encounters")
+def direct_encounters(request: EncounterRequest) -> dict[str, Any]:
+    """Direct dynamic encounters from world data (markers, zones, hostile factions, markets)."""
+    try:
+        return _service().direct_encounters(
+            request.world,
+            hostile_factions=request.hostile_factions,
+            max_encounters=request.max_encounters,
+            time_hours=request.time_hours,
+            reputation=request.reputation,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+def _run_rpg_system(feature: str, request: RpgSystemRequest) -> dict[str, Any]:
+    try:
+        return _service().run_rpg_system(
+            feature,
+            world=request.world,
+            state=request.state,
+            payload=request.payload,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/combat/resolve")
+def rpg_combat_resolve(request: RpgSystemRequest) -> dict[str, Any]:
+    """Resolve combat stats (hp, attack, defense, damage rolls, outcome)."""
+    return _run_rpg_system("stats_combat", request)
+
+
+@router.post("/worlds/inventory/action")
+def rpg_inventory_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Inventory actions: add, remove, equip, unequip, summary."""
+    return _run_rpg_system("inventory", request)
+
+
+@router.post("/worlds/crafting/action")
+def rpg_crafting_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Crafting actions: resource nodes, recipes, craft."""
+    return _run_rpg_system("crafting", request)
+
+
+@router.post("/worlds/skills/action")
+def rpg_skills_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Skills actions: tree, spend, check, award_xp."""
+    return _run_rpg_system("skills", request)
+
+
+@router.post("/worlds/survival/tick")
+def rpg_survival_tick(request: RpgSystemRequest) -> dict[str, Any]:
+    """Survival tick: hunger, stamina, temperature effects, buffs/debuffs."""
+    return _run_rpg_system("survival", request)
+
+
+@router.post("/worlds/stealth/detect")
+def rpg_stealth_detect(request: RpgSystemRequest) -> dict[str, Any]:
+    """Stealth detection: vision cones, range, cover, sneak."""
+    return _run_rpg_system("stealth", request)
+
+
+@router.post("/worlds/economy/action")
+def rpg_economy_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Economy actions: market stock and buy/sell trade."""
+    return _run_rpg_system("economy", request)
+
+
+@router.post("/worlds/companions/action")
+def rpg_companions_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Companion actions: recruit, order, party, roles."""
+    return _run_rpg_system("companions", request)
+
+
+@router.post("/worlds/law/action")
+def rpg_law_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Bounty/law actions: crime, react, pay_fine, serve, dispatch."""
+    return _run_rpg_system("bounty_law", request)
+
+
+@router.post("/worlds/travel/action")
+def rpg_travel_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Fast-travel actions: list, auto_build, unlock, plan."""
+    return _run_rpg_system("fast_travel", request)
+
+
+@router.post("/worlds/slots/action")
+def rpg_slots_action(request: RpgSystemRequest) -> dict[str, Any]:
+    """Save slot actions: list, save, load, delete."""
+    return _run_rpg_system("save_slots", request)
+
+
+@router.post("/worlds/new-game-plus")
+def rpg_new_game_plus(request: RpgSystemRequest) -> dict[str, Any]:
+    """Build a New Game Plus state with carry-over bonuses."""
+    return _run_rpg_system("new_game_plus", request)
+
+
+@router.post("/worlds/difficulty/resolve")
+def rpg_difficulty_resolve(request: RpgSystemRequest) -> dict[str, Any]:
+    """Resolve difficulty multipliers (damage, XP, loot, prices)."""
+    return _run_rpg_system("difficulty_mods", request)
+
+
+@router.post("/rpg/runtime/action")
+def rpg_runtime_action(request: RpgRuntimeRequest) -> dict[str, Any]:
+    """Run shared runtime helper actions (validate, rest, environment, event, merge)."""
+    try:
+        return _service().rpg_runtime_action(
+            world=request.world,
+            state=request.state,
+            payload=request.payload,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/rpg/runtime/validate")
+def rpg_runtime_validate(request: RpgRuntimeRequest) -> dict[str, Any]:
+    """Validate and clamp a runtime snapshot without persisting it."""
+    try:
+        return _service().rpg_runtime_action(
+            world=request.world,
+            state=request.state,
+            payload={"action": "validate"},
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/rpg/runtime/import")
+def rpg_runtime_import(request: RpgRuntimeRequest) -> dict[str, Any]:
+    """Import, version-check, migrate and optionally save a runtime snapshot."""
+    try:
+        return _service().import_rpg_state(
+            project_id=request.project_id,
+            seed=request.seed,
+            state=request.state,
+            complexity=request.complexity,
+            enabled_features=request.enabled_features,
+            disabled_features=request.disabled_features,
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
