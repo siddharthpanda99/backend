@@ -81,11 +81,14 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     LandscapeIslandRequest,
     LandscapeIslandResponse,
     LandmassType,
+    LayerMappingUpdateRequest,
+    LayerMappingUpdateResponse,
     ProjectFile,
     ProjectSaveResponse,
     ProjectsListResponse,
     ProposeLandmarksRequest,
     ProposeLandmarksResult,
+    ResolveCellRuntimeRequest,
     SegmentLayoutRequest,
     SegmentLayoutResult,
     SsotBiomeOverrideRequest,
@@ -118,6 +121,7 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     ValidationRequest,
     VoxelDeformRequest,
     VoxelTerrainRequest,
+    WorldSpawnPlanRequest,
 )
 from common_lib.modules.game_engine.terraforge.projects_store import (
     ProjectNotFoundError,
@@ -5375,6 +5379,50 @@ def landscape_island(request: LandscapeIslandRequest) -> dict[str, Any]:
             sea_level_m=request.sea_level_m,
             precip_m=request.precip_m,
             params=request.params,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/update", response_model=LayerMappingUpdateResponse)
+def update_layer_mapping_entry(request: LayerMappingUpdateRequest) -> dict[str, Any]:
+    """Update or attach asset bindings, weather effects, or mechanics on a layer entry."""
+    try:
+        return _service().update_layer_mapping_entry(
+            world=request.world,
+            project_id=request.project_id,
+            layer=request.layer,
+            entry_id=request.entry_id,
+            patch=request.patch,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/resolve-cell")
+def resolve_cell_runtime(request: ResolveCellRuntimeRequest) -> dict[str, Any]:
+    """Resolve effective region assets, weather effects, and mechanics at a cell/point."""
+    try:
+        return _service().resolve_cell_runtime(
+            request.world,
+            cell_id=request.cell_id,
+            x=request.x,
+            y=request.y,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/spawn-plan")
+def build_world_spawn_plan(request: WorldSpawnPlanRequest) -> dict[str, Any]:
+    """Build a deterministic 3D asset placement plan from ``layer_mappings``."""
+    try:
+        return _service().build_spawn_plan(
+            request.world,
+            max_instances=request.max_instances,
             tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
