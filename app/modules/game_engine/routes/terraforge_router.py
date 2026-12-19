@@ -92,6 +92,8 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     LayerOverlapAnalyzeRequest,
     LayerReorderRequest,
     LayerUpdateRequest,
+    ArtefactCloudRequest,
+    ArtefactTriggerRequest,
     OverlapRuleDeleteRequest,
     OverlapRuleUpsertRequest,
     ProjectFile,
@@ -5736,6 +5738,42 @@ def regenerate_fmg_stage(request: FmgRegenerateRequest) -> dict[str, Any]:
             request.world,
             stage=request.stage,
             seed=request.seed,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/artefacts/cloud")
+def build_artefact_cloud(request: ArtefactCloudRequest) -> dict[str, Any]:
+    """Build the 3D coordinate cloud of RPG artefacts, lores, factions & quests."""
+    try:
+        return _service().build_artefact_cloud(
+            request.world,
+            max_artefacts=request.max_artefacts,
+            include_hidden=request.include_hidden,
+            tenant_id=request.tenant_id,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/artefacts/trigger")
+def trigger_artefacts(request: ArtefactTriggerRequest) -> dict[str, Any]:
+    """Evaluate player proximity or interaction triggers against the artefact cloud."""
+    try:
+        return _service().trigger_artefacts(
+            world=request.world,
+            artefacts=[
+                a.model_dump() if hasattr(a, "model_dump") else dict(a)
+                for a in (request.artefacts or [])
+            ],
+            x=request.x,
+            y=request.y,
+            player_stats=request.player_stats,
+            discovered_ids=request.discovered_ids,
+            active_quests=request.active_quests,
+            interact=request.interact,
+            tenant_id=request.tenant_id,
         )
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
