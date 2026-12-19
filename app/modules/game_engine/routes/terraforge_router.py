@@ -5779,4 +5779,16 @@ def trigger_artefacts(request: ArtefactTriggerRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
+@router.post("/worlds/game-bundle/export")
+def export_game_bundle(request: ArtefactCloudRequest) -> dict[str, Any]:
+    """Export a self-contained game-ready bundle (spawn plan, artefact cloud, and quests)."""
+    try:
+        return _service().export_game_bundle(
+            request.world,
+            max_artefacts=request.max_artefacts,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
 __all__ = ["router"]
