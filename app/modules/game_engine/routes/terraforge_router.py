@@ -5597,4 +5597,115 @@ def delete_overlap_rule(request: OverlapRuleDeleteRequest) -> dict[str, Any]:
         raise _http_error(exc) from exc
 
 
+class FmgExportRequest(BaseModel):
+    """Request payload for FMG .map / JSON / GeoJSON / CSV / SVG export."""
+
+    model_config = ConfigDict(extra="forbid")
+    world: dict[str, Any]
+    export_format: Literal["map", "json", "geojson", "csv", "svg"] = "map"
+    mode: Literal["Full", "Minimal", "PackCells", "GridCells"] = "Full"
+    layer: Literal["cells", "routes", "rivers", "markers", "zones"] = "cells"
+    entity_type: Literal[
+        "burgs",
+        "states",
+        "provinces",
+        "cultures",
+        "religions",
+        "rivers",
+        "routes",
+        "markers",
+        "cells",
+    ] = "burgs"
+    style_preset: str = "default"
+    view_only: bool = False
+
+
+class FmgImportMapRequest(BaseModel):
+    """Request payload for parsing and repairing an FMG .map file."""
+
+    model_config = ConfigDict(extra="forbid")
+    raw_map: str = Field(..., min_length=1)
+
+
+@router.get("/fmg/styles")
+def list_fmg_style_presets() -> dict[str, Any]:
+    """List all bundled Azgaar FMG style presets."""
+    return {"presets": _service().list_fmg_style_presets()}
+
+
+@router.get("/fmg/styles/{preset_id}")
+def get_fmg_style_preset(preset_id: str) -> dict[str, Any]:
+    """Return a validated Azgaar FMG style preset."""
+    try:
+        return _service().get_fmg_style_preset(preset_id)
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/fmg/export")
+def export_fmg_world(request: FmgExportRequest) -> dict[str, Any]:
+    """Export a SemanticWorld in FMG .map, JSON, GeoJSON, CSV, or SVG format."""
+    try:
+        return _service().export_fmg_world(
+            request.world,
+            export_format=request.export_format,
+            mode=request.mode,
+            layer=request.layer,
+            entity_type=request.entity_type,
+            style_preset=request.style_preset,
+            view_only=request.view_only,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/fmg/import-map")
+def import_fmg_map(request: FmgImportMapRequest) -> dict[str, Any]:
+    """Parse and repair an FMG .map text payload."""
+    try:
+        return _service().import_fmg_map(request.raw_map)
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+class FmgBattleSimulateRequest(BaseModel):
+    """Request payload for running an FMG tactical battle simulation."""
+
+    model_config = ConfigDict(extra="forbid")
+    world: dict[str, Any]
+    attackers: list[dict[str, Any]] | None = None
+    defenders: list[dict[str, Any]] | None = None
+    attacker_state_id: int | None = None
+    defender_state_id: int | None = None
+    attacker_tactic: str | None = None
+    defender_tactic: str | None = None
+    cell_id: int | None = None
+    burg_id: int | None = None
+    battle_type: Literal["field", "naval", "siege", "ambush", "landing", "bombardment", "air"] | None = None
+    seed: int = 1
+    max_ticks: int = Field(default=240, ge=1, le=2000)
+
+
+@router.post("/fmg/battle/simulate")
+def simulate_fmg_battle(request: FmgBattleSimulateRequest) -> dict[str, Any]:
+    """Run a deterministic FMG tactical battle simulation with keyframes and log."""
+    try:
+        return _service().simulate_fmg_battle(
+            request.world,
+            attackers=request.attackers,
+            defenders=request.defenders,
+            attacker_state_id=request.attacker_state_id,
+            defender_state_id=request.defender_state_id,
+            attacker_tactic=request.attacker_tactic,
+            defender_tactic=request.defender_tactic,
+            cell_id=request.cell_id,
+            burg_id=request.burg_id,
+            battle_type=request.battle_type,
+            seed=request.seed,
+            max_ticks=request.max_ticks,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
 __all__ = ["router"]
