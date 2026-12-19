@@ -90,6 +90,18 @@ from common_lib.modules.game_engine.terraforge.schemas import (
     LayerMappingUpdateRequest,
     LayerMappingUpdateResponse,
     LayerOverlapAnalyzeRequest,
+    LayerTacticalGridRequest,
+    LayerTacticalPathRequest,
+    LayerInfluenceRequest,
+    LayerTacticalSpawnsRequest,
+    LayerEncounterTableRequest,
+    LayerTacticsValidateRequest,
+    NetworkLayersRequest,
+    NetworkDistributionRequest,
+    NetworkInteractionsRequest,
+    NetworkResolveRequest,
+    NetworkRoutePlanRequest,
+    NetworkValidateRequest,
     LayerReorderRequest,
     LayerUpdateRequest,
     ArtefactCloudRequest,
@@ -5444,6 +5456,153 @@ def build_world_spawn_plan(request: WorldSpawnPlanRequest) -> dict[str, Any]:
             max_instances=request.max_instances,
             tenant_id=request.tenant_id,
         )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/tactical-grid")
+def build_tactical_layer_grid(request: LayerTacticalGridRequest) -> dict[str, Any]:
+    """Build per-cell tactical terrain data from layer mappings."""
+    try:
+        return _service().build_tactical_layer_grid(
+            request.world,
+            include_water=request.include_water,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/tactical-path")
+def find_tactical_layer_path(request: LayerTacticalPathRequest) -> dict[str, Any]:
+    """Find a tactical path between two cells/points using layer move costs."""
+    try:
+        return _service().find_tactical_layer_path(
+            request.world,
+            start_cell_id=request.start_cell_id,
+            start_x=request.start_x,
+            start_y=request.start_y,
+            goal_cell_id=request.goal_cell_id,
+            goal_x=request.goal_x,
+            goal_y=request.goal_y,
+            allow_water=request.allow_water,
+            faction_tag=request.faction_tag,
+            max_steps=request.max_steps,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/influence")
+def build_layer_influence(request: LayerInfluenceRequest) -> dict[str, Any]:
+    """Rank layer entries by controlled cell share."""
+    try:
+        return _service().build_layer_influence(
+            request.world,
+            layer=request.layer,
+            top=request.top,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/tactical-spawns")
+def build_tactical_spawn_points(request: LayerTacticalSpawnsRequest) -> dict[str, Any]:
+    """Build tactical spawn points from layers, burgs, and zones."""
+    try:
+        return _service().build_tactical_spawn_points(
+            request.world,
+            max_points=request.max_points,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/encounter-table")
+def build_layer_encounter_table(request: LayerEncounterTableRequest) -> dict[str, Any]:
+    """Build an encounter/hazard table per layer entry."""
+    try:
+        return _service().build_layer_encounter_table(
+            request.world,
+            max_rows=request.max_rows,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/tactics/validate")
+def validate_layer_mappings_tactics(request: LayerTacticsValidateRequest) -> dict[str, Any]:
+    """Validate layer mappings for tactical authoring errors."""
+    try:
+        return _service().validate_layer_mappings_tactics(request.world)
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/network-layers")
+def build_network_layers(request: NetworkLayersRequest) -> dict[str, Any]:
+    """Build a derived network layer from rivers, routes, and pathways."""
+    try:
+        return _service().build_network_layers(request.world)
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/network-distribution")
+def build_network_distribution(request: NetworkDistributionRequest) -> dict[str, Any]:
+    """Place network 3D assets along networks."""
+    try:
+        return _service().build_network_distribution(request.world, max_placements=request.max_placements)
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/network-interactions")
+def build_network_interactions(request: NetworkInteractionsRequest) -> dict[str, Any]:
+    """Build network interactions."""
+    try:
+        return _service().build_network_interactions(request.world, max_interactions=request.max_interactions)
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/worlds/layer-mappings/network-resolve")
+def resolve_network_runtime(request: NetworkResolveRequest) -> dict[str, Any]:
+    """Resolve runtime for one network."""
+    try:
+        return _service().resolve_network_runtime(
+            request.world,
+            network_id=request.network_id,
+            cell_id=request.cell_id,
+            x=request.x,
+            y=request.y,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+    except ValueError as exc:
+        raise _http_error(TerraForgeError(str(exc))) from exc
+
+
+@router.post("/worlds/layer-mappings/network-route")
+def plan_network_route(request: NetworkRoutePlanRequest) -> dict[str, Any]:
+    """Plan a route between two burgs using the network graph."""
+    try:
+        return _service().plan_network_route(
+            request.world,
+            from_burg_id=request.from_burg_id,
+            to_burg_id=request.to_burg_id,
+            mode=request.mode,
+        )
+    except TerraForgeError as exc:
+        raise _http_error(exc) from exc
+    except ValueError as exc:
+        raise _http_error(TerraForgeError(str(exc))) from exc
+
+
+@router.post("/worlds/layer-mappings/network-validate")
+def validate_network_layers(request: NetworkValidateRequest) -> dict[str, Any]:
+    """Validate network layers."""
+    try:
+        return _service().validate_network_layers(request.world)
     except TerraForgeError as exc:
         raise _http_error(exc) from exc
 
