@@ -72,6 +72,8 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     UpsertCharacterAssetRequest,
     ValidateMorphRequest,
     WorkspaceRestoreReportRequest,
+    FileBrowserAssetBridgeRequest,
+    FileBrowserAssetBridgeResponse,
 )
 from common_lib.modules.game_engine.mechanics.character.morph_library.clips import (
     MorphIntegrationError,
@@ -1482,6 +1484,54 @@ def import_character_assets_from_run(request: ImportFromRunRequest) -> dict[str,
         return _morph_service().import_character_assets_from_run(
             run_dir=request.run_dir,
             manifest_path=request.manifest_path,
+            tenant_id=request.tenant_id,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/character-assets/bridge-from-file-browser")
+async def bridge_character_asset_from_file_browser(
+    request: FileBrowserAssetBridgeRequest,
+) -> dict[str, Any]:
+    """Bridge a file from file_browser into the character asset library.
+
+    Takes a file_id from the file_browser, downloads the file, and registers
+    it as a character asset in the morph library. This bridges the file_browser
+    storage with the character asset library.
+    """
+    try:
+        # Get the file from file_browser
+        from common_lib.modules.file_system.services.file_ops import get_file
+
+        file_record = get_file(request.file_id)
+        if not file_record:
+            raise MorphNotFoundError(
+                f"File not found in file_browser: {request.file_id}"
+            )
+
+        # Read the file data
+        storage_path = file_record.storage_path or file_record.path
+        if not storage_path:
+            raise MorphValidationError("File has no storage path", field="file_id")
+
+        # Read the file data
+        import os
+
+        if not os.path.exists(storage_path):
+            raise MorphNotFoundError(f"File not found on disk: {storage_path}")
+
+        with open(storage_path, "rb") as f:
+            data = f.read()
+
+        # Upload to morph library
+        return _morph_service().upload_character_asset(
+            data=data,
+            filename=file_record.name,
+            kind=request.kind,
+            display_name=request.display_name,
+            license=request.license,
+            tags=request.tags,
             tenant_id=request.tenant_id,
         )
     except Exception as exc:
