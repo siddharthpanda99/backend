@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 from app.modules.life_cycle_assessment.routes._flags import (
     require_lca as _require_lca,
@@ -422,6 +422,16 @@ def suggest_mappings(
     target_type: str = "flow",
 ):
     _require_persistence()
+    # Validate target_type
+    valid_target_types = {"flow", "unit", "process", "location", "category"}
+    if target_type not in valid_target_types:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "lca_invalid_request",
+                "message": f"Invalid target_type: {target_type}. Valid types: {', '.join(valid_target_types)}",
+            },
+        )
     try:
         return _lca_service.suggest_mappings(
             source_name,

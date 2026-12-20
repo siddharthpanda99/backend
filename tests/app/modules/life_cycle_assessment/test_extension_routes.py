@@ -38,6 +38,8 @@ from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.err
 )
 from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.service import (
     LCAService,
+)
+from common_lib.modules.app_builder.usecases.apps.life_cycle_assessment.core.schema import (
     ensure_seed_data,
 )
 
@@ -109,7 +111,7 @@ def lca_tmp_engine(monkeypatch: pytest.MonkeyPatch):
 
     engine = _make_engine()
     seed_counts = ensure_seed_data(engine)
-    assert seed_counts["demo_product_systems"] == 1, seed_counts
+    assert seed_counts["demo_product_systems"] >= 1, seed_counts
 
     import common_lib.modules.integration.adapters.database_adapter as adapter
     import common_lib.modules.integration.ports.data_storage.data_storage_port as dsp

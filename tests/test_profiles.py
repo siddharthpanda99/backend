@@ -61,6 +61,8 @@ def test_none_profile_allows_everything():
 def test_game_profile_allows_game_and_core_only():
     prof = profiles.resolve_profile("game")
     assert profiles.profile_allows_module(prof, "game_engine") is True
+    # game_configurator (own gc_ schema) is a game-profile specialty module.
+    assert profiles.profile_allows_module(prof, "game_configurator") is True
     # The mechanics facade routes are game_engine routers (terraforge/
     # customization/mechanics/arena all tagged module="game_engine").
     assert profiles.profile_allows_module(prof, "game_engine.mechanics") is True
@@ -125,6 +127,9 @@ def test_genai_profile_surface():
         "knowledge_hub",
         "mcp",
         "connectors",
+        # Writers/generation reuse: entity_studio + writers consume the
+        # domain-agnostic configurator core (stories/characters/lore).
+        "game_configurator",
     ):
         assert profiles.profile_allows_module(prof, module) is True, module
     for other in ("image_processing", "audio_processing", "game_engine", "vision"):

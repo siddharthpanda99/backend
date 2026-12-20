@@ -5,6 +5,7 @@ translate typed ``nex_engine`` exceptions at the boundary:
 
 - ``CapabilityDeniedError`` (restore flag OFF) → 403
 - ``ApprovalRequiredError`` (foreign unsigned pack) → 403
+- ``SignatureError`` (signing enforcement ON, pack unsigned/invalid/test-key) → 403
 - ``ManifestSchemaError`` / ``InvalidArgumentError`` → 400
 - ``DomainUnavailableError`` → 503
 - ``RestoreError`` → 409
@@ -36,7 +37,9 @@ from common_lib.modules.nex_engine.exceptions import (
     InvalidArgumentError,
     ManifestSchemaError,
     NexEngineError,
+    PackageNotFoundError,
     RestoreError,
+    SignatureError,
 )
 from common_lib.modules.nex_engine.service import (
     NexEngineService,
@@ -53,11 +56,15 @@ def _service() -> NexEngineService:
 
 
 def _translate(exc: NexEngineError) -> HTTPException:
+    if isinstance(exc, PackageNotFoundError):
+        return HTTPException(
+            status_code=404, detail={"error": exc.message, "details": exc.details}
+        )
     if isinstance(exc, ExecutionError):
         return HTTPException(
             status_code=502, detail={"error": exc.message, "details": exc.details}
         )
-    if isinstance(exc, (CapabilityDeniedError, ApprovalRequiredError)):
+    if isinstance(exc, (CapabilityDeniedError, ApprovalRequiredError, SignatureError)):
         return HTTPException(
             status_code=403, detail={"error": exc.message, "details": exc.details}
         )
@@ -261,7 +268,8 @@ async def restore_preview(req: RestorePreviewRequest) -> dict[str, Any]:
 class PlanRequest(BaseModel):
     data_b64: str = Field(description="Base64-encoded .nxf executable-pack bytes.")
     inputs: dict[str, Any] | None = Field(
-        default=None, description="Workflow initial inputs."
+        default=None,
+        description="Entrypoint inputs (workflow inputs or task template values).",
     )
     key_b64: str | None = Field(
         default=None, description="Optional base64 signing key."
@@ -270,7 +278,8 @@ class PlanRequest(BaseModel):
         default=None, description="Granted capabilities for plan accounting."
     )
     entrypoint_id: str | None = Field(
-        default=None, description="Entrypoint id (default: first workflow-graph)."
+        default=None,
+        description="Entrypoint id (default: first executable — workflow-graph, task-def, or event-subscriptions).",
     )
     tenant_id: str | None = Field(default=None, description="Caller-context tenant id.")
 
@@ -278,7 +287,8 @@ class PlanRequest(BaseModel):
 class ExecuteRequest(BaseModel):
     data_b64: str = Field(description="Base64-encoded .nxf executable-pack bytes.")
     inputs: dict[str, Any] | None = Field(
-        default=None, description="Workflow initial inputs."
+        default=None,
+        description="Entrypoint inputs (workflow inputs or task template values).",
     )
     key_b64: str | None = Field(
         default=None, description="Optional base64 signing key."
@@ -294,7 +304,8 @@ class ExecuteRequest(BaseModel):
         description="Composite restore selection (restore runs before execute).",
     )
     entrypoint_id: str | None = Field(
-        default=None, description="Entrypoint id (default: first workflow-graph)."
+        default=None,
+        description="Entrypoint id (default: first executable — workflow-graph, task-def, or event-subscriptions).",
     )
     plan_hash: str | None = Field(
         default=None, description="Optional planHash pin from /plan (TOCTOU guard)."
@@ -326,7 +337,7 @@ async def plan_execution(req: PlanRequest) -> dict[str, Any]:
 
 @router.post("/execute")
 async def execute_pack(req: ExecuteRequest) -> dict[str, Any]:
-    """Execute a workflow pack (flag-gated; typed 403/400/502 at the boundary)."""
+    """Execute a pack entrypoint by kind — workflow-graph/task-def/event-subscriptions (flag-gated; typed 403/400/502)."""
     try:
         data = _decode_b64(req.data_b64, field_name="data_b64")
         if data is None:
@@ -345,6 +356,51 @@ async def execute_pack(req: ExecuteRequest) -> dict[str, Any]:
             trace_context=trace_context,
             entrypoint_id=req.entrypoint_id,
             expected_plan_hash=req.plan_hash,
+        )
+    except NexEngineError as exc:
+        raise _translate(exc) from exc
+
+
+@router.get("/packages")
+async def list_packages(
+    kind: str | None = None,
+    pack_kind: str | None = None,
+    signed: bool | None = None,
+    sensitivity: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """Phase-8 package library list from registry DB rows (thin delegate).
+
+    Filters: ``kind`` (manifest kind), ``pack_kind`` (packKind),
+    ``signed`` (signature section present), ``sensitivity`` (highest
+    declared section sensitivity). No filesystem scan.
+    """
+    try:
+        return _service().list_packages(
+            _ctx(tenant_id),
+            tenant_id=tenant_id,
+            kind=kind,
+            pack_kind=pack_kind,
+            signed=signed,
+            sensitivity=sensitivity,
+        )
+    except NexEngineError as exc:
+        raise _translate(exc) from exc
+
+
+@router.get("/packages/{package_id}")
+async def package_info(
+    package_id: str,
+    tenant_id: str | None = None,
+    include_payloads: bool = False,
+) -> dict[str, Any]:
+    """One registered pack's detail (manifest summary via inspect; 404 when unknown)."""
+    try:
+        return _service().package_info(
+            package_id,
+            _ctx(tenant_id),
+            tenant_id=tenant_id,
+            include_payloads=include_payloads,
         )
     except NexEngineError as exc:
         raise _translate(exc) from exc

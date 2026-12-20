@@ -17,6 +17,7 @@ from pydantic import ValidationError
 # P0-1 — settings.py security validator
 # ---------------------------------------------------------------------------
 
+
 class TestSettingsSecurityValidator:
     """Fail-closed production defaults."""
 
@@ -93,7 +94,7 @@ class TestSettingsSecurityValidator:
         # in a non-dev default environment, the validator fires.
         # This confirms the old True default is gone.
         source = inspect.getsource(Settings)
-        assert "dev_mode\", False)" in source, (
+        assert 'dev_mode", False)' in source, (
             "DEV_MODE default should be False in the config.get() call"
         )
 
@@ -102,10 +103,13 @@ class TestSettingsSecurityValidator:
 # P0-2 — response_cache.py key isolation + cacheability guard
 # ---------------------------------------------------------------------------
 
+
 class TestResponseCacheIsolation:
     """Cache key must partition by identity; unsafe responses must not be stored."""
 
-    def _make_request(self, auth: str = "", tenant: str = "default", path: str = "/api/v1/models/"):
+    def _make_request(
+        self, auth: str = "", tenant: str = "default", path: str = "/api/v1/models/"
+    ):
         from starlette.testclient import TestClient
         from starlette.requests import Request
         from starlette.datastructures import Headers
@@ -158,7 +162,9 @@ class TestResponseCacheIsolation:
 
         for code in (400, 401, 403, 404):
             resp = Response(content=b"err", status_code=code)
-            assert _is_response_cacheable(resp) is False, f"Status {code} should not be cached"
+            assert _is_response_cacheable(resp) is False, (
+                f"Status {code} should not be cached"
+            )
 
     def test_5xx_response_is_not_cacheable(self):
         from app.middleware.response_cache import _is_response_cacheable
@@ -176,6 +182,7 @@ class TestResponseCacheIsolation:
 
     def test_cache_disabled_by_default(self):
         from app.middleware.response_cache import RESPONSE_CACHE_ENABLED
+
         assert RESPONSE_CACHE_ENABLED is False, (
             "Response cache must be disabled by default (P0-2)"
         )
@@ -202,6 +209,7 @@ class TestResponseCacheIsolation:
 # ---------------------------------------------------------------------------
 # P0-3 — CORS: ensure wildcard regex is gone
 # ---------------------------------------------------------------------------
+
 
 class TestCORSConfiguration:
     """CORS must use explicit allowlist, not wildcard regex."""
@@ -230,10 +238,80 @@ class TestCORSConfiguration:
             "allow_methods must not be wildcard (P0-3)"
         )
 
+    def test_cors_allowlist_includes_localhost_and_loopback_3000(self):
+        """FU-52: storybook/dev FE may be served from 127.0.0.1:3000 as well as
+        localhost:3000 — both exact origins must be in the effective allowlist,
+        with no wildcard entries."""
+        from app.core.settings import get_settings
+
+        origins = get_settings().BACKEND_CORS_ORIGINS
+        assert "http://localhost:3000" in origins
+        assert "http://127.0.0.1:3000" in origins
+        assert "*" not in origins
+        assert all("://" in o for o in origins), (
+            "origins must be exact scheme://host:port entries"
+        )
+
+    def test_cors_preflight_allows_loopback_3000_origins(self):
+        """FU-52: in-process OPTIONS preflight (TestClient, no live server).
+
+        Mirrors the CORSMiddleware wiring in app/main.py:create_app using the
+        live settings.BACKEND_CORS_ORIGINS values. Both :3000 host spellings
+        must pass preflight; an unlisted origin must still be rejected.
+        """
+        from fastapi import FastAPI
+        from fastapi.middleware.cors import CORSMiddleware
+        from fastapi.testclient import TestClient
+
+        from app.core.settings import get_settings
+
+        settings = get_settings()
+        app = FastAPI()
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.BACKEND_CORS_ORIGINS,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+        @app.post("/api/v1/sam3/segment")
+        async def _segment():
+            return {"ok": True}
+
+        client = TestClient(app, raise_server_exceptions=False)
+
+        for origin in ("http://127.0.0.1:3000", "http://localhost:3000"):
+            resp = client.options(
+                "/api/v1/sam3/segment",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+            assert resp.status_code == 200, (
+                f"preflight rejected for {origin}: {resp.text}"
+            )
+            assert resp.headers.get("access-control-allow-origin") == origin
+            assert resp.headers.get("access-control-allow-credentials") == "true"
+
+        rejected = client.options(
+            "/api/v1/sam3/segment",
+            headers={
+                "Origin": "http://127.0.0.1:9999",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        assert rejected.status_code == 400
+        assert "access-control-allow-origin" not in rejected.headers
+
 
 # ---------------------------------------------------------------------------
 # P0-4 — authz.py: identity must come from JWT, not raw headers
 # ---------------------------------------------------------------------------
+
 
 class TestAuthzTrustBoundary:
     """X-Subject-Id headers from untrusted callers must be ignored."""
@@ -241,9 +319,7 @@ class TestAuthzTrustBoundary:
     def _make_authz_middleware_request(self, headers: dict, dev_mode: bool = False):
         from starlette.requests import Request
 
-        raw_headers = [
-            (k.lower().encode(), v.encode()) for k, v in headers.items()
-        ]
+        raw_headers = [(k.lower().encode(), v.encode()) for k, v in headers.items()]
         raw_headers.append((b"host", b"localhost"))
         scope = {
             "type": "http",

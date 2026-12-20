@@ -225,6 +225,92 @@ def test_mechanic_config_put_merge_delete_and_422(client):
     assert client.get(f"{BASE}/configs/npc_mira").json()["configs"] == []
 
 
+def test_mechanic_config_list_detail_preview_and_assist(client, monkeypatch):
+    _seed_mechanic_defs()
+    saved = client.put(
+        f"{BASE}/configs/npc_mira/game.set_time_of_day",
+        json={
+            "params": {"hour": 10},
+            "variables": [
+                {"name": "offset", "type": "number", "default": 2, "description": ""}
+            ],
+            "logic": [
+                {
+                    "id": "evening",
+                    "name": "Evening shift",
+                    "when": "hour >= 10",
+                    "set": {"hour": "=hour + offset"},
+                    "enabled": True,
+                }
+            ],
+        },
+    )
+    assert saved.status_code == 200
+    assert saved.json()["variables"][0]["name"] == "offset"
+    assert saved.json()["logic"][0]["id"] == "evening"
+
+    listed = client.get(
+        f"{BASE}/configs", params={"entity_key": "npc_mira", "mechanic_id": "game.set_time_of_day"}
+    )
+    assert listed.status_code == 200
+    body = listed.json()
+    assert body["total"] == 1
+    assert body["items"][0]["merged"] == {"hour": 10}
+    assert body["items"][0]["logic"][0]["when"] == "hour >= 10"
+
+    detail = client.get(f"{BASE}/configs/npc_mira/game.set_time_of_day")
+    assert detail.status_code == 200
+    assert detail.json()["variables"][0]["default"] == 2
+
+    preview = client.post(
+        f"{BASE}/mechanics/game.set_time_of_day/preview",
+        json={
+            "params": {"hour": 10},
+            "variables": [{"name": "offset", "type": "number", "default": 2}],
+            "logic": [
+                {
+                    "id": "evening",
+                    "when": "hour >= 10",
+                    "set": {"hour": "=hour + offset"},
+                    "enabled": True,
+                }
+            ],
+        },
+    )
+    assert preview.status_code == 200
+    preview_body = preview.json()
+    assert preview_body["status"] == "ok"
+    assert preview_body["applied_params"]["hour"] == 12
+    assert preview_body["result"]["phase"] == "midday"
+
+    import importlib
+
+    from common_lib.modules.gpt_builder import llm as llm_mod
+
+    class FakeLLM:
+        async def generate(self, **kwargs):
+            class R:
+                success = True
+                error = ""
+                text = '{"reply": "try midnight", "params": {"hour": 0}}'
+
+            return R()
+
+    monkeypatch.setattr(llm_mod, "get_gpt_builder_llm", lambda: FakeLLM())
+    assisted = client.post(
+        f"{BASE}/mechanics/game.set_time_of_day/assist",
+        json={"message": "make it night", "entity_key": "npc_mira", "params": {"hour": 19}},
+    )
+    assert assisted.status_code == 200
+    assist_body = assisted.json()
+    assert assist_body["source"] == "llm"
+    assert assist_body["proposal"]["params"] == {"hour": 0}
+
+    deleted = client.delete(f"{BASE}/configs/npc_mira/game.set_time_of_day")
+    assert deleted.status_code == 200
+    assert client.get(f"{BASE}/configs", params={"entity_key": "npc_mira"}).json()["total"] == 0
+
+
 def test_agent_memory_roundtrip(client):
     recorded = client.post(
         f"{BASE}/agents/memories",

@@ -317,6 +317,12 @@ def _agentic_os_router():
     return router
 
 
+def _agentic_chat_router():
+    from app.modules.agentic_chat.routes import router
+
+    return router
+
+
 def _document_creator_router():
     from app.modules.document_creator.routes.router import router
 
@@ -2728,6 +2734,13 @@ def register_routers(
             "tags": ["Agentic OS"],
             "auth": True,
             "module": "agentic_os",
+        },
+        {
+            "router": _agentic_chat_router,
+            "prefix": "/agentic-chat",
+            "tags": ["Agentic Chat"],
+            "auth": True,
+            "module": "agentic_chat",
         },
         {
             "router": _settings_router,

@@ -57,8 +57,8 @@ from typing import Any
 import pytest
 from sqlmodel import Session, create_engine
 
-from common_lib.modules.etrm.models import EtrmProduct, EtrmTrade
-from common_lib.modules.etrm.schema import ensure_etrm_schema, ensure_etrm_seed_data
+from common_lib.modules.app_builder.usecases.apps.etrm.core.models import EtrmProduct, EtrmTrade
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema, ensure_etrm_seed_data
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -156,10 +156,10 @@ def _seeded_capture_payload(engine) -> dict[str, Any]:
 
 
 def test_node_capture_match_and_record_event_from_seed(seeded_engine):
-    from common_lib.modules.etrm.nodes.contract_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.contract_nodes import (
         etrm_contract_match_confirmation,
     )
-    from common_lib.modules.etrm.nodes.trade_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.trade_nodes import (
         etrm_trade_capture,
         etrm_trade_record_event,
     )

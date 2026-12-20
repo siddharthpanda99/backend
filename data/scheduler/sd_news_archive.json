@@ -1,0 +1,124 @@
+{
+  "articles": [
+    {
+      "id": "mock_6_1797432838",
+      "title": "Flux.1 dev model comparison vs SDXL - detailed benchmarks",
+      "author": "user_7550",
+      "score": 1991,
+      "comments_count": 78,
+      "source_subreddit": "sdforall",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_6",
+      "fetched_at": 1797432838.3671854,
+      "archived_at": 1797432838.3720696,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_1_1797432838",
+      "title": "New ControlNet model for precise pose control in SDXL",
+      "author": "user_6328",
+      "score": 1819,
+      "comments_count": 5,
+      "source_subreddit": "StableDiffusion",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_1",
+      "fetched_at": 1797432838.3671658,
+      "archived_at": 1797432838.3720725,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_4_1797432838",
+      "title": "SDXL Turbo now supports real-time generation at 20fps",
+      "author": "user_1936",
+      "score": 1260,
+      "comments_count": 132,
+      "source_subreddit": "sdforall",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_4",
+      "fetched_at": 1797432838.36718,
+      "archived_at": 1797432838.3720734,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_8_1797432838",
+      "title": "Automatic1111 extension for automatic upscaling and face restoration",
+      "author": "user_9515",
+      "score": 1029,
+      "comments_count": 163,
+      "source_subreddit": "sdforall",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_8",
+      "fetched_at": 1797432838.3671951,
+      "archived_at": 1797432838.372074,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_2_1797432838",
+      "title": "ComfyUI 0.3.0 update brings major workflow improvements",
+      "author": "user_4403",
+      "score": 800,
+      "comments_count": 164,
+      "source_subreddit": "aiArt",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_2",
+      "fetched_at": 1797432838.3671741,
+      "archived_at": 1797432838.3720748,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_5_1797432838",
+      "title": "Best negative prompts for anime-style generation in 2024",
+      "author": "user_4312",
+      "score": 666,
+      "comments_count": 183,
+      "source_subreddit": "StableDiffusion",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_5",
+      "fetched_at": 1797432838.3671825,
+      "archived_at": 1797432838.3720756,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_0_1797432838",
+      "title": "DreamShaper XL v2.0 released - incredible photorealism improvements",
+      "author": "user_9362",
+      "score": 342,
+      "comments_count": 102,
+      "source_subreddit": "aiArt",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_0",
+      "fetched_at": 1797432838.3671584,
+      "archived_at": 1797432838.3720763,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_7_1797432906",
+      "title": "New ip-adapter-faceid model for consistent character generation",
+      "author": "user_4871",
+      "score": 1924,
+      "comments_count": 66,
+      "source_subreddit": "sdforall",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_7",
+      "fetched_at": 1797432906.8617456,
+      "archived_at": 1797432906.8620086,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_3_1797432906",
+      "title": "LoRA training guide: How to train custom styles in 30 minutes",
+      "author": "user_4340",
+      "score": 704,
+      "comments_count": 140,
+      "source_subreddit": "StableDiffusion",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_3",
+      "fetched_at": 1797432906.861732,
+      "archived_at": 1797432906.862012,
+      "source": "reddit"
+    },
+    {
+      "id": "mock_9_1797432906",
+      "title": "Stable Video Diffusion 1.1 - improved motion and consistency",
+      "author": "user_4946",
+      "score": 481,
+      "comments_count": 180,
+      "source_subreddit": "StableDiffusion",
+      "url": "https://reddit.com/r/StableDiffusion/comments/mock_9",
+      "fetched_at": 1797432906.8617527,
+      "archived_at": 1797432906.862013,
+      "source": "reddit"
+    }
+  ]
+}

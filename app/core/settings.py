@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     )
 
     # Dev defaults include the vite dev server in apps/my-new-app (:4200,
-    # localhost + 127.0.0.1) alongside storybook (:3000) and vite (:5173).
+    # localhost + 127.0.0.1) alongside storybook (:3000, localhost + 127.0.0.1 —
+    # FU-52: FE served from 127.0.0.1:3000 was rejected at preflight) and vite (:5173).
     # Explicit origins only — never a wildcard; override in prod via
     # resources/config.ini [Backend] cors_origins or BACKEND_CORS_ORIGINS env.
     BACKEND_CORS_ORIGINS: list[str] = config.get_list(
@@ -58,6 +59,7 @@ class Settings(BaseSettings):
             "http://localhost:4200",
             "http://127.0.0.1:4200",
             "http://localhost:3000",
+            "http://127.0.0.1:3000",
             "http://localhost:5173",
         ],
     )
@@ -178,6 +180,12 @@ class Settings(BaseSettings):
 
     @property
     def SQLALCHEMY_DATABASE_URI(self) -> str:
+        # Check for DATABASE_URL env var first (allows SQLite for testing)
+        import os
+
+        database_url = os.getenv("DATABASE_URL")
+        if database_url:
+            return database_url
         return (
             f"postgresql+psycopg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}"
             f"@{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"

@@ -44,7 +44,7 @@ from pathlib import Path
 import pytest
 from sqlmodel import create_engine
 
-from common_lib.modules.etrm.schema import ensure_etrm_schema
+from common_lib.modules.app_builder.usecases.apps.etrm.core.schema import ensure_etrm_schema
 
 _ETRM_ENV = {
     "ETRM__ENABLED": "1",
@@ -74,7 +74,7 @@ def tmp_engine(tmp_path, etrm_flags_on):
 
 
 def test_lng_price_uses_supplied_slope_constant_and_real_cargo_id(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.lng_nodes import etrm_lng_calculate_price
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import etrm_lng_calculate_price
 
     result = etrm_lng_calculate_price(
         jcc_price="80", slope="0.13", constant="0.50", cargo_id="cg_lng_1"
@@ -93,8 +93,8 @@ def test_lng_price_uses_supplied_slope_constant_and_real_cargo_id(etrm_flags_on)
 
 
 def test_lng_price_payload_hub_alias_and_not_configured(etrm_flags_on):
-    from common_lib.modules.etrm.lng import LNGService
-    from common_lib.modules.etrm.nodes.lng_nodes import etrm_lng_calculate_price
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.lng import LNGService
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import etrm_lng_calculate_price
 
     svc = LNGService()
     via_payload = svc.calculate_price(
@@ -117,7 +117,7 @@ def test_lng_price_payload_hub_alias_and_not_configured(etrm_flags_on):
 
 
 def test_lng_boil_off_compound_formula_and_not_configured(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.lng_nodes import etrm_lng_calculate_boil_off
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import etrm_lng_calculate_boil_off
 
     qty, rate, days = Decimal("1000000"), Decimal("0.001"), 10
     result = etrm_lng_calculate_boil_off(
@@ -151,8 +151,8 @@ def test_lng_boil_off_compound_formula_and_not_configured(etrm_flags_on):
 
 
 def test_lng_freight_demurrage_despatch_values_and_refusals(etrm_flags_on):
-    from common_lib.modules.etrm.lng import LNGService
-    from common_lib.modules.etrm.nodes.lng_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.lng import LNGService
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import (
         etrm_lng_calculate_demurrage,
         etrm_lng_calculate_despatch,
         etrm_lng_calculate_freight,
@@ -207,7 +207,7 @@ def test_lng_freight_demurrage_despatch_values_and_refusals(etrm_flags_on):
 
 
 def test_refined_freight_demurrage_despatch_values_and_refusals(etrm_flags_on):
-    from common_lib.modules.etrm.nodes.refined_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.refined_nodes import (
         etrm_refined_calculate_demurrage,
         etrm_refined_calculate_despatch,
         etrm_refined_calculate_freight,
@@ -248,7 +248,7 @@ def test_refined_freight_demurrage_despatch_values_and_refusals(etrm_flags_on):
 def test_refined_temperature_correction_not_configured_without_coefficient(
     etrm_flags_on,
 ):
-    from common_lib.modules.etrm.nodes.refined_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.refined_nodes import (
         etrm_refined_apply_temperature_correction,
     )
 
@@ -267,7 +267,7 @@ def test_refined_temperature_correction_not_configured_without_coefficient(
 def test_refined_temperature_correction_computes_when_coefficient_supplied(
     etrm_flags_on,
 ):
-    from common_lib.modules.etrm.nodes.refined_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.refined_nodes import (
         etrm_refined_apply_temperature_correction,
     )
 
@@ -294,7 +294,7 @@ def test_refined_temperature_correction_computes_when_coefficient_supplied(
 def test_refined_quality_adjustment_assay_only_not_configured_and_explicit_computes(
     etrm_flags_on,
 ):
-    from common_lib.modules.etrm.nodes.refined_nodes import (
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.refined_nodes import (
         etrm_refined_apply_quality_adjustment,
     )
 
@@ -334,9 +334,9 @@ def test_refined_quality_adjustment_assay_only_not_configured_and_explicit_compu
 
 
 def test_typed_refusals_invalid_numbers_and_disabled_flag(etrm_flags_on, monkeypatch):
-    from common_lib.modules.etrm.errors import EtrmInvalidArgument
-    from common_lib.modules.etrm.lng import LNGService
-    from common_lib.modules.etrm.nodes.lng_nodes import etrm_lng_calculate_price
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.errors import EtrmInvalidArgument
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.lng import LNGService
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import etrm_lng_calculate_price
 
     # Node level: invalid numeric surfaces the typed envelope, no traceback.
     bad = etrm_lng_calculate_price(
@@ -364,8 +364,8 @@ def test_typed_refusals_invalid_numbers_and_disabled_flag(etrm_flags_on, monkeyp
 
 def test_no_duplicate_function_definitions_in_refined_modules(etrm_flags_on):
     """AST-proven: every former duplicate set was identical; one copy remains."""
-    import common_lib.modules.etrm as etrm_pkg
-    import common_lib.modules.etrm.nodes as nodes_pkg
+    import common_lib.modules.app_builder.usecases.apps.etrm.core as etrm_pkg
+    import common_lib.modules.app_builder.usecases.apps.etrm.core.nodes as nodes_pkg
 
     for path in (
         Path(etrm_pkg.__file__).parent / "refined.py",
@@ -382,7 +382,7 @@ def test_no_duplicate_function_definitions_in_refined_modules(etrm_flags_on):
 
 
 def test_lng_create_cargo_still_real(tmp_engine):
-    from common_lib.modules.etrm.nodes.lng_nodes import etrm_lng_create_cargo
+    from common_lib.modules.app_builder.usecases.apps.etrm.core.nodes.lng_nodes import etrm_lng_create_cargo
 
     created = etrm_lng_create_cargo(
         payload={

@@ -12,7 +12,7 @@ advertised) for that server process. Example lines:
 
 ```bash
 PLATFORM_PROFILE="none"          # all modules (default)
-PLATFORM_PROFILE="game"          # game_engine + always-core only
+PLATFORM_PROFILE="game"          # game_engine + game_configurator + always-core only
 PLATFORM_PROFILE="game,creative" # comma-union of two profiles
 ```
 
@@ -52,9 +52,9 @@ alwaysCore (24): common, auth, users, sessions, authorization, rbac, projects, p
 |---|---|---|---|
 | none | ALL | — (null = load everything) | Load everything (null in JSON). Default; byte-identical to pre-profile behaviour. |
 | minimal | 24 | (core only) | Boot/auth/control-plane only (alwaysCore, no specialty). |
-| game | 25 | game_engine | TerraForge/game_engine routers only (+core). No cosmos module exists; terraforge is a game_engine subpackage. |
+| game | 26 | game_engine, game_configurator | TerraForge/game_engine + game_configurator routers (+core). No cosmos module exists; terraforge is a game_engine subpackage. game_configurator is the domain-agnostic configurator core (game + writer reuse). |
 | creative | 47 | image_processing, vision, collage, filters, effects, wildcards, face, influencer, creators, character_studio, three_d, gpt_builder, prompt_studio, prompts_hero, site_builder, writing, daw, edit, audio, audio_processing, dip, workflows, models | Visual creation authoring (image/vision/3D/audio/DIP pipelines). Character-studio routers are tagged module=workflows, which creative includes. |
-| genai | 47 | ai_gateway, ai_models, models, model_loader, chatgpt_mcp, iil, prompt_studio, prompts, prompts_hero, gpt_builder, agents, orchestration, agentic_os, agentic_pipelines, agentic_loop, agent_factory, reasoning, toolchain, workflows, memory, knowledge_engine, knowledge_hub, connectors | LLM platform surface: gateways/models + agents/orchestration/memory/knowledge glue. |
+| genai | 48 | ai_gateway, ai_models, models, model_loader, chatgpt_mcp, iil, prompt_studio, prompts, prompts_hero, gpt_builder, agents, orchestration, agentic_os, agentic_pipelines, agentic_loop, agent_factory, reasoning, toolchain, workflows, memory, knowledge_engine, knowledge_hub, connectors, game_configurator | LLM platform surface: gateways/models + agents/orchestration/memory/knowledge glue. game_configurator included because writers/generation workflows (entity_studio) reuse its generic entities/profiles/lore core. |
 | audio | 29 | audio, audio_processing, daw, ai_models, models | audio router + audio_processing + DAW + model registry. |
 | vision | 34 | vision, image_processing, sam3, sd_models, face, wildcards, filters, effects, ai_models, models | vision/image_processing/sam3/sd_models generation stack. |
 | video | 28 | video_processing, image_processing, edit, collage | video_processing routers (tagged image_processing) + edit/collage. |
@@ -91,7 +91,7 @@ PLATFORM_PROFILE="none"        # everything (default)
 
 # or override per-invocation without editing the file:
 PLATFORM_PROFILE=vision ./clean-start.sh
-PLATFORM_PROFILE=game,creative ./clean-start.sh   # union: 48 modules
+PLATFORM_PROFILE=game,creative ./clean-start.sh   # union: 49 modules
 
 # positional config is unchanged:
 ./clean-start.sh path/to/feature-config.json

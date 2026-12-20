@@ -41,8 +41,10 @@ from common_lib.modules.game_configurator.schemas import (
     GcEntityUpsert,
     GcHistoryRecord,
     GcLoreUpsert,
+    GcMechanicAssistRequest,
     GcMechanicAttachUpsert,
     GcMechanicConfigPut,
+    GcMechanicPreviewRequest,
     GcProfileUpsert,
     GcPromptCreate,
     GcPromptDuplicateRequest,
@@ -459,15 +461,46 @@ async def get_mechanic_def(mechanic_id: str) -> Any:
     return _call(_service().get_mechanic_def, mechanic_id)
 
 
+@router.get("/configs")
+async def list_mechanic_configs(
+    entity_key: str | None = Query(default=None),
+    mechanic_id: str | None = Query(default=None),
+    limit: int = Query(default=100),
+    offset: int = Query(default=0),
+) -> Any:
+    """List saved mechanic configs (full CRUD read list)."""
+    return _call(
+        _service().list_mechanic_configs,
+        entity_key=entity_key,
+        mechanic_id=mechanic_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.put("/configs/{entity_key}/{mechanic_id}")
 async def put_mechanic_config(
     entity_key: str, mechanic_id: str, body: GcMechanicConfigPut
 ) -> Any:
     """Set per-entity mechanic overrides, validated against the def schema.
 
-    Unknown/out-of-range params -> 422 with field-named errors.
+    Unknown/out-of-range params -> 422 with field-named errors. Optional
+    variables and logic rules are validated and stored with the config.
     """
-    return _call(_service().put_mechanic_config, entity_key, mechanic_id, body.params)
+    return _call(
+        _service().put_mechanic_config,
+        entity_key,
+        mechanic_id,
+        body.params,
+        variables=[v.model_dump() for v in body.variables] if body.variables is not None else None,
+        logic=[r.model_dump() for r in body.logic] if body.logic is not None else None,
+    )
+
+
+@router.get("/configs/{entity_key}/{mechanic_id}")
+async def get_mechanic_config(entity_key: str, mechanic_id: str) -> Any:
+    """Read one saved mechanic config with variables and logic."""
+    return _call(_service().get_mechanic_config_detail, entity_key, mechanic_id)
 
 
 @router.get("/configs/{entity_key}")
@@ -478,8 +511,36 @@ async def get_mechanic_configs(entity_key: str) -> Any:
 
 @router.delete("/configs/{entity_key}/{mechanic_id}")
 async def delete_mechanic_config(entity_key: str, mechanic_id: str) -> Any:
-    """Delete one per-entity mechanic override."""
+    """Delete one per-entity mechanic override (and its variables/logic)."""
     return _call(_service().delete_mechanic_config, entity_key, mechanic_id)
+
+
+@router.post("/mechanics/{mechanic_id}/preview")
+async def preview_mechanic(mechanic_id: str, body: GcMechanicPreviewRequest) -> Any:
+    """Apply config variables/logic and execute the real mechanic @node."""
+    return _call(
+        _service().preview_mechanic,
+        mechanic_id,
+        body.params,
+        variables=[v.model_dump() for v in body.variables],
+        logic=[r.model_dump() for r in body.logic],
+    )
+
+
+@router.post("/mechanics/{mechanic_id}/assist")
+async def assist_mechanic(mechanic_id: str, body: GcMechanicAssistRequest) -> Any:
+    """AI tuning chat turn; returns a validated proposal, never auto-applied."""
+    try:
+        return await _service().assist_mechanic_tuning(
+            mechanic_id,
+            body.message,
+            entity_key=body.entity_key,
+            params=body.params,
+            variables=[v.model_dump() for v in body.variables],
+            logic=[r.model_dump() for r in body.logic],
+        )
+    except ConfiguratorError as exc:
+        return _raise(exc)
 
 
 # ----------------------------------------------------------------------
