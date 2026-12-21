@@ -1647,7 +1647,7 @@ def register_routers(
         return router
 
     def _task_runner_router():
-        from common_lib.modules.orchestration.task_runner.api import router
+        from app.modules.orchestration.task_runner.routes.task_runner import router
 
         return router
 
@@ -1663,7 +1663,7 @@ def register_routers(
         return router
 
     def _ai_gateway_router():
-        from common_lib.modules.ai_gateway.proxy import router
+        from app.modules.ai_gateway.routes.proxy import router
 
         return router
 
