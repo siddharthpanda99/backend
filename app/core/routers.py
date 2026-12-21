@@ -1637,16 +1637,12 @@ def register_routers(
         return router
 
     def _section_library_router():
-        from common_lib.modules.orchestration.response_templates.section_api import (
-            router,
-        )
+        from app.modules.orchestration.section_library_routes import router
 
         return router
 
     def _background_tasks_router():
-        from common_lib.modules.orchestration.task_runner.backends.script_api import (
-            router,
-        )
+        from app.modules.system.routes.background_tasks import router
 
         return router
 

@@ -19,6 +19,11 @@ def event_loop():
 # Markers for test categorization
 def pytest_configure(config):
     """Register custom markers."""
+    config.addinivalue_line(
+        "markers",
+        "live: marks tests requiring a live dev server on localhost:8000 "
+        "(opt-in only; excluded by default via pytest.ini addopts)",
+    )
     config.addinivalue_line("markers", "integration: marks tests as integration tests")
     config.addinivalue_line("markers", "etrm: marks tests as ETRM-related")
     config.addinivalue_line("markers", "lca: marks tests as LCA-related")

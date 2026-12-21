@@ -1,6 +1,15 @@
 """
-Agentic Chat Flow Integration Tests — LIVE SERVER ONLY (do not run against a
-hot-reloading dev server; watchfiles restarts make results unreliable).
+Agentic Chat Flow Integration Tests — LIVE SERVER ONLY, OPT-IN (``live`` marker).
+
+Demoted per R3.1: this module is excluded by default
+(``pytest.ini`` addopts carries ``-m "not live"``). Run it explicitly with
+``-m live`` only against a dedicated, non-hot-reloading server — never
+against the shared dev server (watchfiles restarts make results
+unreliable). The default, in-process suite is
+``test_chat_routes_inprocess.py`` in this directory (FastAPI ``TestClient``
+against the agentic-chat router, no socket, no live server), backed by the
+dispatch-level tests in
+``common_lib/modules/agentic_chat/tests/test_dispatch.py``.
 
 Verified real routes (session router mounted at prefix ``/runtime`` under the
 agents router ``/api/v1/agents`` in ``app/modules/agents/routes/index.py``;
@@ -31,8 +40,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
-# Test configuration
-pytestmark = pytest.mark.integration
+# Test configuration — opt-in live suite (see module docstring / R3.1).
+pytestmark = [pytest.mark.integration, pytest.mark.live]
 
 # ─── Test Configuration ──────────────────────────────────────────────────────
 
