@@ -400,6 +400,128 @@ def test_ingest_creature_glb_flag_off_503(client, monkeypatch):
 
 
 # ----------------------------------------------------------------------
+# Creature transfer + coverage-gated register
+# ----------------------------------------------------------------------
+
+
+def _identity_transfer_payload(base_body_id: str = "transfer_target") -> dict:
+    """Identity transfer: source == target, so coverage = 1.0."""
+    positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]
+    indices = [[0, 1, 2], [2, 1, 3]]
+    deltas = {
+        "smile": [[0.1, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.1, 0.0, 0.0]],
+    }
+    return {
+        "target_base_body_id": base_body_id,
+        "target_positions": positions,
+        "target_indices": indices,
+        "source_positions": positions,
+        "source_indices": indices,
+        "morph_deltas": deltas,
+        "gate": 0.6,
+        "align": True,
+        "tenant_id": "transfer-test-tenant",
+        "operator_id": "route-test",
+    }
+
+
+def test_transfer_and_register_creature_morphs_200(
+    client, morph_route_service, tmp_path, monkeypatch
+):
+    # Register a target base body in the test DB.
+    morph_route_service.register_base_body(
+        id="transfer_target",
+        sex="unknown",
+        vertex_count=4,
+        tenant_id="transfer-test-tenant",
+    )
+
+    # Monkeypatch the route's service factory to use the same test DB.
+    from common_lib.modules.game_engine.mechanics.character.morph_library.creature_construction import (
+        CreatureConstructionService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = CreatureConstructionService(
+        db_url=f"sqlite:///{tmp_path / 'morph.db'}", root=tmp_path / "bodies"
+    )
+    monkeypatch.setattr(router_module, "_construction_service", lambda: svc)
+
+    resp = client.post(
+        f"{BASE}/character/creatures/transfer-and-register",
+        json=_identity_transfer_payload(),
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["report"]["passed"] is True
+    assert body["report"]["coverage"] == 1.0
+    assert len(body["registered"]) == 1
+    assert body["registered"][0]["morph_id"] == "smile"
+    assert body["skipped"] == []
+
+
+def test_transfer_and_register_creature_morphs_below_gate_200_skipped(
+    client, morph_route_service, tmp_path, monkeypatch
+):
+    """Target mesh too different from source → coverage below gate → nothing
+    registered, structured compatibility report returned."""
+    morph_route_service.register_base_body(
+        id="transfer_target_b",
+        sex="unknown",
+        vertex_count=4,
+        tenant_id="transfer-test-tenant",
+    )
+    from common_lib.modules.game_engine.mechanics.character.morph_library.creature_construction import (
+        CreatureConstructionService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = CreatureConstructionService(
+        db_url=f"sqlite:///{tmp_path / 'morph.db'}", root=tmp_path / "bodies"
+    )
+    monkeypatch.setattr(router_module, "_construction_service", lambda: svc)
+
+    payload = _identity_transfer_payload("transfer_target_b")
+    # Move the target far from the source with alignment OFF → nearest-neighbour
+    # distances exceed the 2%-of-diagonal threshold, coverage drops below gate.
+    payload["target_positions"] = [
+        [100.0, 0.0, 0.0],
+        [101.0, 0.0, 0.0],
+        [100.0, 1.0, 0.0],
+        [101.0, 1.0, 0.0],
+    ]
+    payload["align"] = False
+    resp = client.post(
+        f"{BASE}/character/creatures/transfer-and-register",
+        json=payload,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["report"]["passed"] is False
+    assert body["report"]["coverage"] < 0.6
+    assert body["registered"] == []
+    assert len(body["skipped"]) == 1
+    assert body["skipped"][0]["reason"] == "below_coverage_gate"
+
+
+def test_transfer_and_register_creature_morphs_flag_off_503(client, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/character/creatures/transfer-and-register",
+        json=_identity_transfer_payload(),
+    )
+    assert resp.status_code == 503, resp.text
+
+
+# ----------------------------------------------------------------------
 # Body-builder completion: generated characters + asset ingest + seed
 # ----------------------------------------------------------------------
 

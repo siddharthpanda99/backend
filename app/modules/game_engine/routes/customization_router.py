@@ -75,11 +75,17 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     FileBrowserAssetBridgeRequest,
     FileBrowserAssetBridgeResponse,
 )
-from common_lib.modules.game_engine.feature_flags import GAME_ENGINE_ENABLED
+from common_lib.modules.game_engine.feature_flags import (
+    GAME_ENGINE_ENABLED,
+    GAME_ENGINE_MORPH_LIBRARY,
+)
 from common_lib.modules.game_engine.mechanics.character.morph_library.ingest import (
     CreatureIngestRequest,
     ingest_glb_bytes,
     manifest_to_dict,
+)
+from common_lib.modules.game_engine.mechanics.character.morph_library.creature_construction import (
+    CreatureConstructionService,
 )
 from common_lib.modules.game_engine.mechanics.character.morph_library.clips import (
     MorphIntegrationError,
@@ -123,7 +129,7 @@ from common_lib.modules.game_engine.mechanics.vehicles.customization_api import 
     VehiclePerformanceIndexRequest,
     VehicleRepairQuoteRequest,
 )
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
@@ -146,6 +152,10 @@ def _vehicle_service() -> VehicleCustomizationService:
 
 def _morph_service() -> MorphLibraryService:
     return MorphLibraryService()
+
+
+def _construction_service() -> CreatureConstructionService:
+    return CreatureConstructionService()
 
 
 def _http_error(exc: Exception) -> HTTPException:
@@ -1581,6 +1591,35 @@ def ingest_creature_glb(request: CreatureIngestRequest) -> dict[str, Any]:
     except Exception as exc:
         raise _http_error(exc) from exc
     return {"status": "ok", "manifest": manifest_to_dict(manifest)}
+
+
+@router.post("/character/creatures/transfer-and-register")
+def transfer_and_register_creature_morphs(request: Any = Body(...)) -> dict[str, Any]:
+    """Transfer source morphs onto a target mesh, gate on coverage, and
+    register passing morphs as sculpt morphs on the target base body.
+
+    Mirrors the ``game_engine.transfer_morphs`` @node wrapper (rule 15
+    contract parity). Gated by ``GAME_ENGINE_MORPH_LIBRARY`` (parent of
+    ``GAME_ENGINE_ENABLED``).
+    """
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _construction_service()
+        return service.transfer_and_register(
+            target_base_body_id=request.get("target_base_body_id", ""),
+            target_positions=request.get("target_positions", []),
+            target_indices=request.get("target_indices"),
+            source_positions=request.get("source_positions", []),
+            source_indices=request.get("source_indices"),
+            morph_deltas=request.get("morph_deltas", {}) or {},
+            gate=float(request.get("gate", 0.6)),
+            align=bool(request.get("align", True)),
+            tenant_id=request.get("tenant_id"),
+            operator_id=request.get("operator_id", ""),
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
 
 
 # ----------------------------------------------------------------------
