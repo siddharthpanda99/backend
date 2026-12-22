@@ -1229,6 +1229,8 @@ async def _stream_agent_generator_inner(
         get_current_correlation_id,
     )
     from common_lib.modules.observability.constants import TRACE_FULL_PAYLOADS
+    from common_lib.modules.agentic_loop.service import _get_circuit_breaker_service
+    from common_lib.modules.common.feature_flags import is_enabled_fail_closed
 
     active_session = get_active_session()
 
@@ -2359,6 +2361,45 @@ async def _stream_agent_generator_inner(
                     )
                     return
 
+                # ── Circuit breaker (SSOT §2.8) ────────────────────────
+                # Gated by the circuit_breaker.enabled flag (OFF by default,
+                # fail-closed). When ON, every tool call is checked against
+                # its per-service circuit before the external call proceeds.
+                # An open circuit aborts the stream, mirroring the loop
+                # breaker abort pattern above.
+                if is_enabled_fail_closed("circuit_breaker.enabled"):
+                    cb_svc = _get_circuit_breaker_service()
+                    if cb_svc is not None:
+                        allow = cb_svc.allow_request(name)
+                        if not allow.allowed:
+                            logger.warning(
+                                "[Streaming] Circuit breaker open for tool '%s': %s",
+                                name,
+                                allow.reason,
+                            )
+                            yield trace(
+                                "error",
+                                f"🛑 Circuit breaker open for '{name}': {allow.reason}",
+                                f"Retry after {allow.retry_after}s"
+                                if allow.retry_after is not None
+                                else "circuit open",
+                                {
+                                    "tool_name": name,
+                                    "breaker_state": allow.state,
+                                    "retry_after": allow.retry_after,
+                                },
+                            )
+                            yield _enc(
+                                {
+                                    "event_type": "error",
+                                    "content": (
+                                        f"🛑 Circuit breaker open for '{name}': "
+                                        f"{allow.reason}"
+                                    ),
+                                }
+                            )
+                            return
+
                 yield _enc(
                     {
                         "event_type": "tool_start",
@@ -2416,6 +2457,18 @@ async def _stream_agent_generator_inner(
                 yield trace(
                     "tool_result", f"📥 Result: {name}", str(out), {"tool_name": name}
                 )
+                # ── Circuit breaker: record success (SSOT §2.8) ─────────
+                if is_enabled_fail_closed("circuit_breaker.enabled"):
+                    cb_svc = _get_circuit_breaker_service()
+                    if cb_svc is not None:
+                        try:
+                            cb_svc.record_success(name)
+                        except Exception as _cb_exc:  # noqa: BLE001 — never break the stream
+                            logger.debug(
+                                "[Streaming] circuit_breaker.record_success(%s) failed: %s",
+                                name,
+                                _cb_exc,
+                            )
                 # Archive large tool outputs (>15KB) to DB, send truncated to model
                 try:
                     from common_lib.modules.agents.services.tool_artifact_service import (
@@ -2623,6 +2676,22 @@ async def _stream_agent_generator_inner(
                     correlation_id=correlation_id,
                     objective_id=_objective_id,
                 )
+                # ── Circuit breaker: record failure (SSOT §2.8) ─────────
+                if (
+                    kind == "on_tool_error"
+                    and name
+                    and is_enabled_fail_closed("circuit_breaker.enabled")
+                ):
+                    cb_svc = _get_circuit_breaker_service()
+                    if cb_svc is not None:
+                        try:
+                            cb_svc.record_failure(name, reason=str(err))
+                        except Exception as _cb_exc:  # noqa: BLE001 — never break the stream
+                            logger.debug(
+                                "[Streaming] circuit_breaker.record_failure(%s) failed: %s",
+                                name,
+                                _cb_exc,
+                            )
 
         # Final selection (see _select_final_answer): AgentFinish final
         # beats last assistant text beats last tool output; a dump-shaped
