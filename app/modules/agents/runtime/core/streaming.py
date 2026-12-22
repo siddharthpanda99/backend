@@ -1402,6 +1402,30 @@ async def _stream_agent_generator_inner(
             "approved_actions": [],
         }
 
+        # Extract chat-setting fields from structured_state into top-level
+        # graph state so agent nodes can read them directly (e.g.
+        # state["objective_id"], state["skill_id"], state["max_passes"],
+        # state["quality_threshold"]) in addition to via
+        # state["structured_state"].
+        if structured_state:
+            initial["objective_id"] = structured_state.get("objective_id")
+            initial["skill_id"] = structured_state.get("skill_id")
+            initial["skill_lifecycle_state"] = structured_state.get(
+                "skill_lifecycle_state"
+            )
+            initial["max_passes"] = structured_state.get("max_passes", 3)
+            initial["quality_threshold"] = structured_state.get(
+                "quality_threshold", 0.8
+            )
+            initial["role_id"] = structured_state.get("role_id")
+            initial["user_id"] = structured_state.get("user_id")
+
+        # Objective ID for traceability (SSOT §19.1) — passed to every
+        # trace_recorder call so traces link back to the originating objective.
+        _objective_id = (
+            structured_state.get("objective_id") if structured_state else None
+        )
+
         # Handle HITL Decision: If the user approved/modified a tool call
         if decision:
             action = decision.get("action")
@@ -2046,6 +2070,7 @@ async def _stream_agent_generator_inner(
                     agent_id=agent_id,
                     prompt_preview=prompt_content[:500] if prompt_content else None,
                     correlation_id=correlation_id,
+                    objective_id=_objective_id,
                 )
                 # Record full LLM prompt payload (for the tracing UI detail view)
                 if TRACE_FULL_PAYLOADS and full_prompt:
@@ -2119,6 +2144,7 @@ async def _stream_agent_generator_inner(
                     step_number=step,
                     agent_id=agent_id,
                     correlation_id=correlation_id,
+                    objective_id=_objective_id,
                 )
                 # Last assistant text (final-selection tier 2): computed
                 # unconditionally — never gated on TRACE_FULL_PAYLOADS,
@@ -2189,6 +2215,7 @@ async def _stream_agent_generator_inner(
                     step_number=step,
                     agent_id=agent_id,
                     correlation_id=correlation_id,
+                    objective_id=_objective_id,
                 )
                 # Record full tool-call payload (input + context) for the UI
                 if TRACE_FULL_PAYLOADS and inp:
@@ -2428,6 +2455,7 @@ async def _stream_agent_generator_inner(
                     tool_status="completed",
                     agent_id=agent_id,
                     correlation_id=correlation_id,
+                    objective_id=_objective_id,
                 )
                 # Reasoning Mode: brief result event so the Step-Executor panel
                 # can close the step → tool → result chain.
@@ -2457,6 +2485,7 @@ async def _stream_agent_generator_inner(
                     step_number=step,
                     agent_id=agent_id,
                     correlation_id=correlation_id,
+                    objective_id=_objective_id,
                 )
 
             elif kind == "on_chain_end":
@@ -2519,6 +2548,7 @@ async def _stream_agent_generator_inner(
                         step_number=step,
                         agent_id=agent_id,
                         correlation_id=correlation_id,
+                        objective_id=_objective_id,
                     )
 
                     # Check for HITL Interruption
@@ -2591,6 +2621,7 @@ async def _stream_agent_generator_inner(
                     event_name=name or kind,
                     agent_id=agent_id,
                     correlation_id=correlation_id,
+                    objective_id=_objective_id,
                 )
 
         # Final selection (see _select_final_answer): AgentFinish final
@@ -2666,6 +2697,7 @@ async def _stream_agent_generator_inner(
                 agent_id=agent_id,
                 output=str(selected_final),
                 correlation_id=correlation_id,
+                objective_id=_objective_id,
             )
         else:
             yield trace("error", "⚠️ Agent terminated without a final answer")
@@ -2677,6 +2709,7 @@ async def _stream_agent_generator_inner(
                 step_number=step,
                 agent_id=agent_id,
                 correlation_id=correlation_id,
+                objective_id=_objective_id,
             )
 
     except Exception as exc:
@@ -2726,6 +2759,7 @@ async def _stream_agent_generator_inner(
                 agent_id=agent_id,
                 output=str(_recursion_delivered),
                 correlation_id=correlation_id,
+                objective_id=_objective_id,
             )
             trace_recorder.record_error(
                 session_id=session_id,
@@ -2734,6 +2768,7 @@ async def _stream_agent_generator_inner(
                 step_number=0,
                 agent_id=agent_id,
                 correlation_id=correlation_id,
+                objective_id=_objective_id,
             )
         else:
             yield _enc({"event_type": "error", "content": f"Stream error: {exc}"})
@@ -2744,6 +2779,7 @@ async def _stream_agent_generator_inner(
                 step_number=0,
                 agent_id=agent_id,
                 correlation_id=correlation_id,
+                objective_id=_objective_id,
             )
     finally:
         if _instructions_queue is not None:

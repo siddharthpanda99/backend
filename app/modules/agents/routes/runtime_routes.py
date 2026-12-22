@@ -157,13 +157,26 @@ async def set_hitl_mode(req: HITLModeRequest):
 
 
 @router.get("/settings/{session_id}")
-async def get_chat_settings(session_id: str):
-    """Get the full chat settings object for a session (or defaults)."""
+async def get_chat_settings(session_id: str, enabled_capabilities: str | None = None):
+    """Get the full chat settings object for a session (or defaults).
+
+    Optional ``enabled_capabilities`` query param (comma-separated) is used
+    as a usecase-level default when no settings record exists yet — e.g. the
+    ETRM app passes ``enabled_capabilities=etrm`` so ETRM is pre-enabled in
+    its chat UI, while general chat defaults to none.
+    """
     from common_lib.modules.agents.chat_settings.service import (
         get_chat_settings_service,
     )
 
-    return get_chat_settings_service().get_settings(session_id)
+    overrides = None
+    if enabled_capabilities:
+        overrides = {
+            "enabled_capabilities": [
+                c.strip() for c in enabled_capabilities.split(",") if c.strip()
+            ]
+        }
+    return get_chat_settings_service().get_settings(session_id, overrides=overrides)
 
 
 @router.put("/settings/{session_id}")
@@ -394,7 +407,15 @@ async def stream(req: StreamRequest, request: Request):
             # FLOWVERIF: effective tool_ids (settings + launch tools_allow
             # globs merged by apply_settings_to_request); None = legacy.
             tool_ids=merged.get("tool_ids") or None,
-            structured_state={"objective_id": merged.get("objective_id")},
+            structured_state={
+                "objective_id": merged.get("objective_id"),
+                "skill_id": merged.get("skill_id"),
+                "skill_lifecycle_state": merged.get("skill_lifecycle_state"),
+                "max_passes": merged.get("max_passes", 3),
+                "quality_threshold": merged.get("quality_threshold", 0.8),
+                "role_id": merged.get("role_id"),
+                "user_id": merged.get("user_id"),
+            },
             # F2: continue the caller's W3C trace for the SSE duration.
             request_headers=dict(request.headers),
         ),
