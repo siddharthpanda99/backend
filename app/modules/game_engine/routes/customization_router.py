@@ -129,6 +129,9 @@ from common_lib.modules.game_engine.mechanics.vehicles.customization_api import 
     VehiclePerformanceIndexRequest,
     VehicleRepairQuoteRequest,
 )
+from common_lib.modules.game_engine.mechanics.creatures.anatomy_registry.service import (
+    AnatomyRegistryService,
+)
 from fastapi import APIRouter, Body, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -156,6 +159,10 @@ def _morph_service() -> MorphLibraryService:
 
 def _construction_service() -> CreatureConstructionService:
     return CreatureConstructionService()
+
+
+def _anatomy_service() -> AnatomyRegistryService:
+    return AnatomyRegistryService()
 
 
 def _http_error(exc: Exception) -> HTTPException:
@@ -1617,6 +1624,164 @@ def transfer_and_register_creature_morphs(request: Any = Body(...)) -> dict[str,
             align=bool(request.get("align", True)),
             tenant_id=request.get("tenant_id"),
             operator_id=request.get("operator_id", ""),
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+# ----------------------------------------------------------------------
+# Anatomy + rig registry (UCCS §5/§7 backend surface)
+# ----------------------------------------------------------------------
+
+
+@router.post("/character/anatomy/plans")
+def register_anatomy_plan(request: Any = Body(...)) -> dict[str, Any]:
+    """Register an anatomy plan (semantic body plan with parts, landmarks,
+    symmetry, articulation, rig requirements).
+
+    Mirrors ``game_engine.register_anatomy_plan`` @node wrapper (rule 15).
+    Gated by GAME_ENGINE_ANATOMY_REGISTRY.
+    """
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        return service.register_plan(request, tenant_id=request.get("tenant_id"))
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/anatomy/plans/{anatomy_id}")
+def get_anatomy_plan(
+    anatomy_id: str,
+    request: Any = Body(None),
+) -> dict[str, Any]:
+    """Get a registered anatomy plan by id (latest version unless version
+    is provided in the body)."""
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        version = request.get("version") if request else None
+        return service.get_plan(
+            anatomy_id,
+            version=version,
+            tenant_id=request.get("tenant_id") if request else None,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/anatomy/plans")
+def list_anatomy_plans(
+    body_plan: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """List registered anatomy plans, optionally filtered by body_plan family."""
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        return service.list_plans(body_plan=body_plan, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/anatomy/rigs")
+def register_rig_template(request: Any = Body(...)) -> dict[str, Any]:
+    """Register a rig template (skeleton topology, bind pose, semantic map).
+
+    Mirrors ``game_engine.register_rig_template`` @node wrapper (rule 15).
+    Gated by GAME_ENGINE_ANATOMY_REGISTRY."""
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        return service.register_template(request, tenant_id=request.get("tenant_id"))
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/anatomy/rigs/{rig_id}")
+def get_rig_template(
+    rig_id: str,
+    request: Any = Body(None),
+) -> dict[str, Any]:
+    """Get a registered rig template by id (latest version unless version
+    is provided in the body)."""
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        version = request.get("version") if request else None
+        return service.get_template(
+            rig_id,
+            version=version,
+            tenant_id=request.get("tenant_id") if request else None,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/character/anatomy/rigs")
+def list_rig_templates(
+    family: str | None = None,
+    tenant_id: str | None = None,
+) -> dict[str, Any]:
+    """List registered rig templates, optionally filtered by rig family."""
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        return service.list_templates(family=family, tenant_id=tenant_id)
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/anatomy/map")
+def map_mesh_to_anatomy(request: Any = Body(...)) -> dict[str, Any]:
+    """Map source anatomy hints (rig joint names, authored landmarks, vertex
+    groups, bounds) onto a registered anatomy plan, producing a semantic map
+    with per-part/per-landmark confidence (§5.2 layered mapping).
+
+    Mirrors ``game_engine.map_mesh_to_anatomy`` @node wrapper (rule 15).
+    Gated by GAME_ENGINE_ANATOMY_REGISTRY."""
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        return service.map_mesh_to_anatomy(
+            anatomy_id=request.get("anatomy_id", ""),
+            source_joints=request.get("source_joints"),
+            source_landmarks=request.get("source_landmarks"),
+            vertex_groups=request.get("vertex_groups"),
+            bounds=request.get("bounds"),
+            tenant_id=request.get("tenant_id"),
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/character/anatomy/rigs/{rig_id}/adapt")
+def adapt_rig(
+    rig_id: str,
+    request: Any = Body(...),
+) -> dict[str, Any]:
+    """Adapt a registered rig template to new proportions (§7.4): apply
+    per-joint or global scale factors and/or absolute joint position
+    overrides, preserving skeleton hierarchy.
+
+    Mirrors ``game_engine.adapt_rig`` @node wrapper (rule 15).
+    Gated by GAME_ENGINE_ANATOMY_REGISTRY."""
+    if not GAME_ENGINE_MORPH_LIBRARY.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_MORPH_LIBRARY.name))
+    try:
+        service = _anatomy_service()
+        return service.adapt_rig(
+            rig_id,
+            scale_factors=request.get("scale_factors"),
+            joint_positions=request.get("joint_positions"),
+            tenant_id=request.get("tenant_id"),
         )
     except Exception as exc:
         raise _http_error(exc) from exc

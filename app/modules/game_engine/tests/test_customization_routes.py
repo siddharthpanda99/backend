@@ -956,3 +956,289 @@ def test_clip_compat_report_route_flag_off_503(client, morph_route_service, tmp_
         clear_flag_override(tenant)
     assert resp.status_code == 503, resp.text
     assert "GAME_ENGINE_ANIMATION_CLIPS" in resp.json()["detail"]["error"]
+
+
+# ----------------------------------------------------------------------
+# Creature anatomy + rig registry routes
+# ----------------------------------------------------------------------
+
+
+def test_register_and_get_anatomy_plan(
+    client, morph_route_service, tmp_path, monkeypatch
+):
+    from common_lib.modules.game_engine.mechanics.creatures.anatomy_registry.service import (
+        AnatomyRegistryService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = AnatomyRegistryService()
+    monkeypatch.setattr(router_module, "_anatomy_service", lambda: svc)
+
+    resp = client.post(
+        f"{BASE}/character/anatomy/plans",
+        json={
+            "id": "humanoid.v1",
+            "version": "1.0.0",
+            "body_plan": "humanoid",
+            "parts": [
+                {
+                    "id": "pelvis",
+                    "required": True,
+                    "size_class": "major",
+                    "functions": ["locomotion", "vital"],
+                },
+                {
+                    "id": "spine",
+                    "required": True,
+                    "parent_part": "pelvis",
+                    "size_class": "major",
+                    "functions": ["vital"],
+                },
+                {
+                    "id": "head",
+                    "required": True,
+                    "parent_part": "spine",
+                    "size_class": "small",
+                    "functions": ["perception", "vital"],
+                },
+            ],
+            "landmarks": [
+                {
+                    "id": "hips",
+                    "type": "joint_center",
+                    "part_id": "pelvis",
+                    "position": [0.0, 0.9, 0.0],
+                },
+                {
+                    "id": "head_top",
+                    "type": "point",
+                    "part_id": "head",
+                    "position": [0.0, 1.7, 0.0],
+                },
+            ],
+            "symmetry": {},
+            "articulation": {"neck": "ball", "spine": "ball"},
+            "rig_requirements": ["hips", "spine_base", "head_top"],
+            "tenant_id": "anatomy-test-tenant",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["anatomy_id"] == "humanoid.v1"
+    assert body["version"] == "1.0.0"
+
+    resp = client.get(
+        f"{BASE}/character/anatomy/plans/humanoid.v1?tenant_id=anatomy-test-tenant"
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["plan"]["id"] == "humanoid.v1"
+    assert body["plan"]["version"] == "1.0.0"
+    assert body["plan"]["body_plan"] == "humanoid"
+    assert len(body["plan"]["parts"]) == 3
+    assert len(body["plan"]["landmarks"]) == 2
+
+
+def test_list_anatomy_plans(client, morph_route_service, tmp_path, monkeypatch):
+    from common_lib.modules.game_engine.mechanics.creatures.anatomy_registry.service import (
+        AnatomyRegistryService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = AnatomyRegistryService()
+    monkeypatch.setattr(router_module, "_anatomy_service", lambda: svc)
+
+    resp = client.get(
+        f"{BASE}/character/anatomy/plans", params={"tenant_id": "anatomy-test-tenant"}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    ids = {p["id"] for p in body["plans"]}
+    assert "humanoid.v1" in ids
+    assert "quadruped.v1" in ids
+    assert body["count"] >= 2
+
+    resp = client.get(
+        f"{BASE}/character/anatomy/plans",
+        params={"body_plan": "quadruped", "tenant_id": "anatomy-test-tenant"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert all(p["body_plan"] == "quadruped" for p in body["plans"])
+
+
+def test_register_and_get_rig_template(
+    client, morph_route_service, tmp_path, monkeypatch
+):
+    from common_lib.modules.game_engine.mechanics.creatures.anatomy_registry.service import (
+        AnatomyRegistryService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = AnatomyRegistryService()
+    monkeypatch.setattr(router_module, "_anatomy_service", lambda: svc)
+
+    resp = client.post(
+        f"{BASE}/character/anatomy/rigs",
+        json={
+            "id": "humanoid_biped.rig",
+            "version": "1.0.0",
+            "anatomy_id": "humanoid.v1",
+            "family": "biped",
+            "joints": [
+                {"id": "hips", "semantic_name": "hips", "joint_type": "ball"},
+                {
+                    "id": "spine",
+                    "parent_joint": "hips",
+                    "semantic_name": "spine",
+                    "joint_type": "ball",
+                },
+                {
+                    "id": "head",
+                    "parent_joint": "spine",
+                    "semantic_name": "head",
+                    "joint_type": "ball",
+                },
+            ],
+            "bind_pose": {
+                "hips": [0.0, 0.0, 0.0, 1.0, 0.0, 0.9, 0.0],
+                "spine": [0.0, 0.0, 0.0, 1.0, 0.0, 0.05, 0.0],
+                "head": [0.0, 0.0, 0.0, 1.0, 0.0, 0.08, 0.0],
+            },
+            "semantic_map": {"hips": "hips", "spine": "spine_base", "head": "head_top"},
+            "tenant_id": "anatomy-test-tenant",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["rig_id"] == "humanoid_biped.rig"
+    assert body["version"] == "1.0.0"
+
+    resp = client.get(
+        f"{BASE}/character/anatomy/rigs/humanoid_biped.rig?tenant_id=anatomy-test-tenant"
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["template"]["id"] == "humanoid_biped.rig"
+    assert body["template"]["version"] == "1.0.0"
+    assert body["template"]["anatomy_id"] == "humanoid.v1"
+    assert body["template"]["family"] == "biped"
+    assert body["template"]["joint_count"] == 3
+
+
+def test_list_rig_templates(client, morph_route_service, tmp_path, monkeypatch):
+    from common_lib.modules.game_engine.mechanics.creatures.anatomy_registry.service import (
+        AnatomyRegistryService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = AnatomyRegistryService()
+    monkeypatch.setattr(router_module, "_anatomy_service", lambda: svc)
+
+    resp = client.get(
+        f"{BASE}/character/anatomy/rigs", params={"tenant_id": "anatomy-test-tenant"}
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    ids = {t["id"] for t in body["templates"]}
+    assert "humanoid_biped.rig" in ids
+    assert "quadruped_quadruped.rig" in ids
+    assert body["count"] >= 2
+
+    resp = client.get(
+        f"{BASE}/character/anatomy/rigs",
+        params={"family": "quadruped", "tenant_id": "anatomy-test-tenant"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert all(t["family"] == "quadruped" for t in body["templates"])
+
+
+def test_map_mesh_to_anatomy(client, morph_route_service, tmp_path, monkeypatch):
+    from common_lib.modules.game_engine.mechanics.creatures.anatomy_registry.service import (
+        AnatomyRegistryService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = AnatomyRegistryService()
+    monkeypatch.setattr(router_module, "_anatomy_service", lambda: svc)
+
+    resp = client.post(
+        f"{BASE}/character/anatomy/map",
+        json={
+            "anatomy_id": "humanoid.v1",
+            "source_joints": ["mixamoro:Pelvis", "mixamoro:Spine", "mixamoro:Head"],
+            "tenant_id": "anatomy-test-tenant",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    m = body["mapping"]
+    assert m["anatomy_id"] == "humanoid.v1"
+    assert m["plan_version"] == "1.0.0"
+    assert m["overall_confidence"] > 0
+    assert m["passes_gate"] is True
+    assert "pelvis" in m["part_maps"]
+    assert "provenance" in m
+
+
+def test_adapt_rig(client, morph_route_service, tmp_path, monkeypatch):
+    from common_lib.modules.game_engine.mechanics.creatures.anatomy_registry.service import (
+        AnatomyRegistryService,
+    )
+    import importlib
+
+    router_module = importlib.import_module(
+        "app.modules.game_engine.routes.customization_router"
+    )
+    svc = AnatomyRegistryService()
+    monkeypatch.setattr(router_module, "_anatomy_service", lambda: svc)
+
+    resp = client.post(
+        f"{BASE}/character/anatomy/rigs/humanoid_biped.rig/adapt",
+        json={
+            "scale_factors": {"global": 1.5},
+            "tenant_id": "anatomy-test-tenant",
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    ar = body["adapted_rig"]
+    assert ar["rig_id"] == "humanoid_biped.rig"
+    assert ar["source_template"] == "humanoid_biped.rig"
+    assert ar["scale_factors"]["global"] == 1.5
+    assert ar["adapted_bind_pose"]["hips"][5] == 1.35
+    assert "scaled" in str(ar.get("notes", []))
+
+
+def test_anatomy_routes_flag_off_503(client, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    resp = client.post(
+        f"{BASE}/character/anatomy/plans",
+        json={"id": "test.v1", "body_plan": "humanoid"},
+    )
+    assert resp.status_code == 503, resp.text
+    assert "GAME_ENGINE_MORPH_LIBRARY" in resp.json()["detail"]["error"]
