@@ -24,10 +24,38 @@ from common_lib.modules.orchestration.routing.role_router import (
     RoleRouter,
 )
 from common_lib.modules.orchestration.agents import GradingJudge
+from common_lib.modules.orchestration.service import OrchestrationService
+from common_lib.modules.orchestration.exceptions import (
+    AdmissionDeniedError,
+    AllocationFailedError,
+    AgentNotAvailableError,
+    HybridPatternError,
+    MarketError,
+    OrchestrationError,
+    QuotaExceededError,
+    SchedulingError,
+    TaskNotFoundError,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# ---------------------------------------------------------------------------
+# Orchestration gap service — thin delegate (all business logic in common_lib)
+# ---------------------------------------------------------------------------
+
+_gap_service = OrchestrationService()
+
+
+def _translate_error(exc: Exception) -> HTTPException:
+    """Translate a typed orchestration error to an HTTPException."""
+    if isinstance(exc, OrchestrationError):
+        return HTTPException(
+            status_code=exc.http_status,
+            detail=exc.to_dict(),
+        )
+    return HTTPException(status_code=500, detail=str(exc))
 
 
 # =========================================================================
@@ -311,6 +339,302 @@ async def orchestration_status() -> Dict[str, Any]:
         "roles": ["explore", "plan", "build", "review"],
         "version": "1.0.0",
     }
+
+
+# =========================================================================
+# Orchestration gap — market allocation, hybrid orchestration, scheduling,
+# admission control. All handlers are thin delegates: parse -> call one
+# service method -> shape Pydantic response -> translate exceptions to HTTP.
+# Business logic lives in common_lib.modules.orchestration.service.
+# All four capabilities are gated by feature flags (default OFF).
+# =========================================================================
+
+
+class GapHealthResponse(BaseModel):
+    status: str
+    module: str
+    flags: dict[str, bool]
+    version: str
+
+
+class SubmitBidRequest(BaseModel):
+    task_id: str
+    agent_id: str
+    amount: float = 0.0
+    tenant_id: str = "default"
+    expires_at: str | None = None
+    payload: dict[str, Any] | None = None
+
+
+class ListBidsRequest(BaseModel):
+    tenant_id: str = "default"
+    task_id: str | None = None
+    status: str | None = None
+
+
+class AcceptBidRequest(BaseModel):
+    bid_id: str
+    tenant_id: str = "default"
+
+
+class AllocateTaskRequest(BaseModel):
+    task_id: str
+    strategy: str = "market"
+    tenant_id: str = "default"
+
+
+class CreatePlanRequest(BaseModel):
+    task_id: str
+    pattern: str = "mixed"
+    steps: dict[str, Any] | None = None
+    tenant_id: str = "default"
+
+
+class ListPlansRequest(BaseModel):
+    tenant_id: str = "default"
+    status: str | None = None
+
+
+class ExecutePlanRequest(BaseModel):
+    plan_id: str
+    tenant_id: str = "default"
+
+
+class ScheduleTaskRequest(BaseModel):
+    task_id: str
+    priority: int = 5
+    window_start: str | None = None
+    window_end: str | None = None
+    max_retries: int = 3
+    tenant_id: str = "default"
+
+
+class ListSchedulesRequest(BaseModel):
+    tenant_id: str = "default"
+    status: str | None = None
+
+
+class RetryTaskRequest(BaseModel):
+    schedule_id: str
+    tenant_id: str = "default"
+
+
+class AdmitTaskRequest(BaseModel):
+    task_id: str
+    tenant_id: str = "default"
+    resource_type: str = "tasks"
+
+
+class ListQuotasRequest(BaseModel):
+    tenant_id: str | None = None
+
+
+class SetQuotaRequest(BaseModel):
+    tenant_id: str
+    resource_type: str = "tasks"
+    limit: int = 100
+
+
+@router.get("/gap/health", response_model=GapHealthResponse)
+async def gap_health() -> Dict[str, Any]:
+    """Orchestration gap health (always on; reports flag state)."""
+    try:
+        return _gap_service.health()
+    except Exception as exc:  # noqa: BLE001 — health must not 500
+        logger.error("gap health failed: %s", exc, exc_info=True)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@router.post("/gap/market/bids")
+async def gap_submit_bid(req: SubmitBidRequest) -> Dict[str, Any]:
+    """Submit an agent bid for a task (market-based allocation)."""
+    try:
+        return _gap_service.submit_bid(
+            task_id=req.task_id,
+            agent_id=req.agent_id,
+            amount=req.amount,
+            tenant_id=req.tenant_id,
+            expires_at=req.expires_at,
+            payload=req.payload,
+        )
+    except (MarketError, TaskNotFoundError, AgentNotAvailableError) as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap submit_bid failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.get("/gap/market/bids")
+async def gap_list_bids(
+    tenant_id: str = "default",
+    task_id: str | None = None,
+    status: str | None = None,
+) -> Dict[str, Any]:
+    """List market bids, optionally filtered by task and/or status."""
+    try:
+        return _gap_service.list_bids(
+            tenant_id=tenant_id, task_id=task_id, status=status
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap list_bids failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/market/bids/{bid_id}/accept")
+async def gap_accept_bid(bid_id: str, req: AcceptBidRequest) -> Dict[str, Any]:
+    """Accept a pending bid and create a task allocation."""
+    try:
+        return _gap_service.accept_bid(bid_id=bid_id, tenant_id=req.tenant_id)
+    except (MarketError, TaskNotFoundError) as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap accept_bid failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/market/allocate")
+async def gap_allocate_task(req: AllocateTaskRequest) -> Dict[str, Any]:
+    """Allocate a task to an agent using the given strategy."""
+    try:
+        return _gap_service.allocate_task(
+            task_id=req.task_id, strategy=req.strategy, tenant_id=req.tenant_id
+        )
+    except (
+        AllocationFailedError,
+        AgentNotAvailableError,
+        SchedulingError,
+        MarketError,
+    ) as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap allocate_task failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/hybrid/plans")
+async def gap_create_plan(req: CreatePlanRequest) -> Dict[str, Any]:
+    """Create a declarative hybrid orchestration plan."""
+    try:
+        return _gap_service.create_plan(
+            task_id=req.task_id,
+            pattern=req.pattern,
+            steps=req.steps,
+            tenant_id=req.tenant_id,
+        )
+    except HybridPatternError as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap create_plan failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.get("/gap/hybrid/plans")
+async def gap_list_plans(
+    tenant_id: str = "default", status: str | None = None
+) -> Dict[str, Any]:
+    """List hybrid plans, optionally filtered by status."""
+    try:
+        return _gap_service.list_plans(tenant_id=tenant_id, status=status)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap list_plans failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/hybrid/plans/{plan_id}/execute")
+async def gap_execute_plan(plan_id: str, req: ExecutePlanRequest) -> Dict[str, Any]:
+    """Execute a hybrid plan."""
+    try:
+        return _gap_service.execute_plan(plan_id=plan_id, tenant_id=req.tenant_id)
+    except (HybridPatternError, TaskNotFoundError) as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap execute_plan failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/schedule")
+async def gap_schedule_task(req: ScheduleTaskRequest) -> Dict[str, Any]:
+    """Schedule a task with priority, window, and retry policy."""
+    try:
+        return _gap_service.schedule_task(
+            task_id=req.task_id,
+            priority=req.priority,
+            window_start=req.window_start,
+            window_end=req.window_end,
+            max_retries=req.max_retries,
+            tenant_id=req.tenant_id,
+        )
+    except SchedulingError as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap schedule_task failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.get("/gap/schedule")
+async def gap_list_schedules(
+    tenant_id: str = "default", status: str | None = None
+) -> Dict[str, Any]:
+    """List task schedules, optionally filtered by status."""
+    try:
+        return _gap_service.list_schedules(tenant_id=tenant_id, status=status)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap list_schedules failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/schedule/{schedule_id}/retry")
+async def gap_retry_task(schedule_id: str, req: RetryTaskRequest) -> Dict[str, Any]:
+    """Retry a failed task schedule."""
+    try:
+        return _gap_service.retry_task(schedule_id=schedule_id, tenant_id=req.tenant_id)
+    except (SchedulingError, TaskNotFoundError) as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap retry_task failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/admission/admit")
+async def gap_admit_task(req: AdmitTaskRequest) -> Dict[str, Any]:
+    """Gate task entry against tenant capacity/quotas."""
+    try:
+        return _gap_service.admit_task(
+            task_id=req.task_id,
+            tenant_id=req.tenant_id,
+            resource_type=req.resource_type,
+        )
+    except AdmissionDeniedError as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap admit_task failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.get("/gap/admission/quotas")
+async def gap_list_quotas(tenant_id: str | None = None) -> Dict[str, Any]:
+    """List admission quotas, optionally filtered by tenant."""
+    try:
+        return _gap_service.list_quotas(tenant_id=tenant_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap list_quotas failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
+
+
+@router.post("/gap/admission/quotas")
+async def gap_set_quota(req: SetQuotaRequest) -> Dict[str, Any]:
+    """Create or update a tenant admission quota."""
+    try:
+        return _gap_service.set_quota(
+            tenant_id=req.tenant_id,
+            resource_type=req.resource_type,
+            limit=req.limit,
+        )
+    except (AdmissionDeniedError, SchedulingError) as exc:
+        raise _translate_error(exc)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("gap set_quota failed: %s", exc, exc_info=True)
+        raise _translate_error(exc)
 
 
 from app.modules.orchestration.session_runtime_routes import (
