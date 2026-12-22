@@ -394,6 +394,7 @@ async def stream(req: StreamRequest, request: Request):
             # FLOWVERIF: effective tool_ids (settings + launch tools_allow
             # globs merged by apply_settings_to_request); None = legacy.
             tool_ids=merged.get("tool_ids") or None,
+            structured_state={"objective_id": merged.get("objective_id")},
             # F2: continue the caller's W3C trace for the SSE duration.
             request_headers=dict(request.headers),
         ),
