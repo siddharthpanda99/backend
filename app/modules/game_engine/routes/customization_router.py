@@ -75,6 +75,12 @@ from common_lib.modules.game_engine.mechanics.character.morph_library.schemas im
     FileBrowserAssetBridgeRequest,
     FileBrowserAssetBridgeResponse,
 )
+from common_lib.modules.game_engine.feature_flags import GAME_ENGINE_ENABLED
+from common_lib.modules.game_engine.mechanics.character.morph_library.ingest import (
+    CreatureIngestRequest,
+    ingest_glb_bytes,
+    manifest_to_dict,
+)
 from common_lib.modules.game_engine.mechanics.character.morph_library.clips import (
     MorphIntegrationError,
 )
@@ -1536,6 +1542,45 @@ async def bridge_character_asset_from_file_browser(
         )
     except Exception as exc:
         raise _http_error(exc) from exc
+
+
+@router.post("/character/creatures/ingest")
+def ingest_creature_glb(request: CreatureIngestRequest) -> dict[str, Any]:
+    """Ingest a base64-encoded GLB into a deterministic CreatureAssetManifest.
+
+    Read-only analysis: mesh/triangle counts, bounds, skeleton, morph targets,
+    materials, and a NATIVE|ADAPTABLE|STRUCTURAL compatibility classification
+    with machine-readable reasons (UCCS §4.3). Mirrors the
+    ``game_engine.ingest_glb`` @node wrapper so HTTP and agent surfaces stay
+    in sync (rule 15). Gated by the GAME_ENGINE_ENABLED master flag.
+    """
+    if not GAME_ENGINE_ENABLED.is_enabled(None):
+        raise _http_error(MorphFeatureDisabledError(GAME_ENGINE_ENABLED.name))
+    import base64
+
+    try:
+        data = base64.b64decode(request.glb_b64, validate=True)
+    except Exception as exc:  # noqa: BLE001
+        raise _http_error(
+            InvalidArgumentError(
+                f"invalid base64 glb_b64: {exc}",
+                field="glb_b64",
+                details={"code": "ASSET_FORMAT_UNSUPPORTED"},
+            )
+        ) from exc
+    try:
+        manifest = ingest_glb_bytes(
+            data,
+            source_uri=request.source_uri,
+            asset_version=request.asset_version,
+            pipeline_version=request.pipeline_version,
+            asset_id=request.asset_id,
+            coordinate_system=request.coordinate_system,
+            units=request.units,
+        )
+    except Exception as exc:
+        raise _http_error(exc) from exc
+    return {"status": "ok", "manifest": manifest_to_dict(manifest)}
 
 
 # ----------------------------------------------------------------------

@@ -278,6 +278,128 @@ def test_flag_off_503(client, monkeypatch):
 
 
 # ----------------------------------------------------------------------
+# Creature GLB ingest
+# ----------------------------------------------------------------------
+
+
+def _valid_ingest_glb() -> bytes:
+    import base64 as _b64
+    import json as _json
+    import struct as _struct
+
+    import numpy as _np
+
+    positions = _np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 1.0, 0.0]],
+        dtype=_np.float32,
+    )
+    indices = _np.array([0, 1, 2, 2, 1, 3], dtype=_np.uint16)
+    gltf = {
+        "asset": {"version": "2.0"},
+        "meshes": [
+            {
+                "name": "body",
+                "primitives": [
+                    {
+                        "attributes": {"POSITION": 0},
+                        "indices": 1,
+                    }
+                ],
+            }
+        ],
+        "accessors": [
+            {
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 4,
+                "type": "VEC3",
+            },
+            {
+                "bufferView": 1,
+                "componentType": 5123,
+                "count": 6,
+                "type": "SCALAR",
+            },
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": int(positions.nbytes)},
+            {
+                "buffer": 0,
+                "byteOffset": int(positions.nbytes),
+                "byteLength": int(indices.nbytes),
+            },
+        ],
+        "buffers": [{"byteLength": int(positions.nbytes + indices.nbytes)}],
+        "materials": [],
+        "nodes": [{"mesh": 0}],
+        "extras": {"targetNames": []},
+    }
+    raw = _json.dumps(gltf).encode()
+    raw += b" " * ((4 - len(raw) % 4) % 4)
+    bin_pad = positions.tobytes() + indices.tobytes()
+    bin_pad += b"\x00" * ((4 - len(bin_pad) % 4) % 4)
+    total = 12 + 8 + len(raw) + 8 + len(bin_pad)
+    return (
+        _struct.pack("<4sII", b"glTF", 2, total)
+        + _struct.pack("<I4s", len(raw), b"JSON")
+        + raw
+        + _struct.pack("<I4s", len(bin_pad), b"BIN\x00")
+        + bin_pad
+    )
+
+
+def test_ingest_creature_glb_200(client):
+    glb_bytes = _valid_ingest_glb()
+    resp = client.post(
+        f"{BASE}/character/creatures/ingest",
+        json={"glb_b64": __import__("base64").b64encode(glb_bytes).decode()},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["status"] == "ok"
+    manifest = body["manifest"]
+    assert manifest["total_vertex_count"] == 4
+    assert manifest["total_triangle_count"] == 2
+    assert manifest["mesh_count"] == 1
+    assert manifest["compatibility_class"] == "STRUCTURAL"
+    assert any(
+        "structural reconstruction" in r for r in manifest["compatibility_reasons"]
+    )
+    assert manifest["validation_report"]["code"] == "ok"
+    assert manifest["source_hash"]
+
+
+def test_ingest_creature_glb_bad_b64_400(client):
+    resp = client.post(
+        f"{BASE}/character/creatures/ingest",
+        json={"glb_b64": "not-valid-base64!!!"},
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["details"]["code"] == "ASSET_FORMAT_UNSUPPORTED"
+
+
+def test_ingest_creature_glb_nonglb_400(client):
+    import base64 as _b64
+
+    resp = client.post(
+        f"{BASE}/character/creatures/ingest",
+        json={"glb_b64": _b64.b64encode(b"not a glb file at all").decode()},
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["details"]["code"] == "ASSET_FORMAT_UNSUPPORTED"
+
+
+def test_ingest_creature_glb_flag_off_503(client, monkeypatch):
+    monkeypatch.setenv("GAME_ENGINE_ENABLED", "0")
+    glb_bytes = _valid_ingest_glb()
+    resp = client.post(
+        f"{BASE}/character/creatures/ingest",
+        json={"glb_b64": __import__("base64").b64encode(glb_bytes).decode()},
+    )
+    assert resp.status_code == 503, resp.text
+
+
+# ----------------------------------------------------------------------
 # Body-builder completion: generated characters + asset ingest + seed
 # ----------------------------------------------------------------------
 
