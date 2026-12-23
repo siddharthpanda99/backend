@@ -312,6 +312,18 @@ def _reasoning_router():
     return router
 
 
+def _risk_based_verification_router():
+    """Lazy-load Risk Based Verification router.
+
+    Mounted at /api/v1/verification. All business logic lives in
+    common_lib.modules.risk_based_verification. Feature-flag gated by
+    risk_based_verification.enabled (OFF by default, fail-closed).
+    """
+    from app.modules.risk_based_verification.routes import router
+
+    return router
+
+
 def _agentic_pipelines_router():
     from app.modules.agentic_pipelines.routes import router
 
@@ -684,6 +696,18 @@ def _skill_engine_router():
     return router
 
 
+def _agent_lifecycle_router():
+    """Agent Lifecycle transport router.
+
+    Mounted at ``/api/v1/agent-lifecycle``; all business logic lives in
+    ``common_lib.modules.agent_lifecycle.AgentLifecycleService``.
+    Feature-gated by ``agent_lifecycle.enabled`` (OFF by default, fail-closed).
+    """
+    from app.modules.agent_lifecycle.routes import router
+
+    return router
+
+
 def register_routers(
     app: FastAPI,
     api_prefix: str,
@@ -894,6 +918,11 @@ def register_routers(
 
     def _memories_router():
         from app.modules.memories.routes.index import router
+
+        return router
+
+    def _causal_routes_router():
+        from app.modules.memory.causal_routes import router
 
         return router
 
@@ -1723,6 +1752,15 @@ def register_routers(
 
         return router
 
+    def _assumption_register_router():
+        # Assumption Register (§13 Uncertainty/Decisions) — thin router layer.
+        # All business logic lives in common_lib.modules.assumption_register.
+        # The router mounts endpoints at /api/v1/assumption-register/;
+        # feature-gated by assumption_register.enabled (OFF by default).
+        from app.modules.assumption_register.routes import router
+
+        return router
+
     def _i2w_router():
         # I2W (Instruction-to-Workflow) — Phase 7 surface.
         # Thin router layer; all business logic lives in
@@ -2017,6 +2055,17 @@ def register_routers(
 
     def _resource_management_router():
         from app.modules.resource_management.routes import router
+
+        return router
+
+    def _resource_forecasting_router():
+        """Lazy-load Resource Forecasting API router.
+
+        Mounted at /api/v1/resource-forecasting; all business logic lives in
+        common_lib.modules.resource_forecasting. Feature-flag gated by
+        resource_forecasting.enabled (OFF by default, fail-closed).
+        """
+        from app.modules.resource_forecasting.routes import router
 
         return router
 
@@ -2669,6 +2718,14 @@ def register_routers(
             "module": "memory",
         },
         {
+            "router": _causal_routes_router,
+            "prefix": "/memory/causal",
+            "tags": ["Memory Causal Persistence"],
+            "auth": True,
+            "module": "memory_causal_persistence",
+            "feature_flag": "memory.causal_chains",
+        },
+        {
             "router": _decision_router,
             "prefix": "/decision",
             "tags": ["Decision Fabric"],
@@ -2681,6 +2738,14 @@ def register_routers(
             "tags": ["Decision Engine"],
             "auth": True,
             "module": "decision_engine",
+        },
+        {
+            "router": _assumption_register_router,
+            "prefix": "/assumption-register",
+            "tags": ["Assumption Register"],
+            "auth": True,
+            "module": "assumption_register",
+            "feature_flag": "assumption_register.enabled",
         },
         {
             "router": _vectorstores_router,
@@ -3112,6 +3177,17 @@ def register_routers(
             "tags": ["Reasoning"],
             "auth": True,
             "module": "reasoning",
+            "feature_flag": "reasoning.enabled",
+        },
+        # ── Risk Based Verification (SSOT §12 Verification) ──────────
+        # Feature-flag gated: risk_based_verification.enabled (master, OFF by default).
+        {
+            "router": _risk_based_verification_router,
+            "prefix": "/verification",
+            "tags": ["Risk Based Verification"],
+            "auth": True,
+            "module": "risk_based_verification",
+            "feature_flag": "risk_based_verification.enabled",
         },
         # ── Hierarchical Planning (SSOT §2.2 Planning) ───────────────
         {
@@ -4308,6 +4384,28 @@ def register_routers(
             "auth": True,
             "module": "skill_engine",
             "feature_flag": "skill_engine.enabled",
+        },
+        # Agent Lifecycle — SSOT §5; agent state machine, transitions, reputation.
+        # Mounted at /api/v1/agent-lifecycle; flag agent_lifecycle.enabled OFF by default.
+        {
+            "router": _agent_lifecycle_router,
+            "prefix": "/agent-lifecycle",
+            "tags": ["Agent Lifecycle"],
+            "auth": True,
+            "module": "agent_lifecycle",
+            "feature_flag": "agent_lifecycle.enabled",
+        },
+        # ── Resource Forecasting (SSOT §8 Resource Mgmt) ──────────────
+        # Thin delegate over common_lib.modules.resource_forecasting.
+        # Mounted at /api/v1/resource-forecasting; master flag
+        # resource_forecasting.enabled is OFF by default (fail-closed).
+        {
+            "router": _resource_forecasting_router,
+            "prefix": "/resource-forecasting",
+            "tags": ["Resource Forecasting"],
+            "auth": True,
+            "module": "resource_forecasting",
+            "feature_flag": "resource_forecasting.enabled",
         },
     ]
 
