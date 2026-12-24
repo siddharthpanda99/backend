@@ -97,12 +97,23 @@ import yaml
 from sqlmodel import SQLModel, create_engine
 
 import common_lib
-from common_lib.modules.hospital_management.core import flags
-from common_lib.modules.hospital_management.nodes import workflow_nodes
-from common_lib.modules.hospital_management.ordering import loader, rules
-from common_lib.modules.hospital_management.ordering.service import OrderingService
-from common_lib.modules.hospital_management.tests.fixtures import synthetic_rule_set
-from common_lib.modules.hospital_management.workflows import service as workflow_service
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core import flags
+from common_lib.modules.app_builder.usecases.apps.hospital_management.nodes import (
+    workflow_nodes,
+)
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering import (
+    loader,
+    rules,
+)
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering.service import (
+    OrderingService,
+)
+from common_lib.modules.app_builder.usecases.apps.hospital_management.tests.fixtures import (
+    synthetic_rule_set,
+)
+from common_lib.modules.app_builder.usecases.apps.hospital_management.workflows import (
+    service as workflow_service,
+)
 from common_lib.modules.integration.ports.cli.submodule import get_cli_submodule
 from common_lib.modules.integration.ports.orchestration.submodule import (
     get_orchestration_submodule,
@@ -352,7 +363,9 @@ class TestAntibioticReviewH2:
         )
 
         assert ctx["patient"]["data"]["mrn"] == "HM-SYN-0002"
-        assert ctx["order"]["data"]["drug_code"] == "PENICILLIN"
+        assert (
+            ctx["order"]["data"]["drug_code"] == "penicillin"
+        )  # canonical: ordering service lowercases drug_code
         assert ctx["order"]["data"]["status"] == "blocked"
         gate = ctx["gate"]["decision"]
         assert gate["action"] == "block"
@@ -734,7 +747,7 @@ class TestFlowMode:
         packs_mod = get_workflows_submodule("stage_runtime.packs")
         pack = packs_mod.load_packs()["hospital"]
         assert pack.driver == (
-            "common_lib.modules.hospital_management.nodes.workflow_nodes:workflow_run"
+            "common_lib.modules.app_builder.usecases.apps.hospital_management.nodes.workflow_nodes:workflow_run"
         )
         assert [stage.id for stage in pack.stages] == [
             "intake",
@@ -932,7 +945,7 @@ class TestChatMode:
                     description=meta.get("description", ""),
                     category=meta.get("category", ""),
                     tags=meta.get("tags", []),
-                    module="common_lib.modules.hospital_management.nodes.workflow_nodes",
+                    module="common_lib.modules.app_builder.usecases.apps.hospital_management.nodes.workflow_nodes",
                     audience=["planner", "executor"],
                     input_schema=meta.get("input_schema"),
                 )
@@ -1021,8 +1034,7 @@ class TestChatMode:
             modules_dir
             / "modules"
             / "app_builder"
-            / "usecases"
-            / "apps"
+            / "manifests"
             / "hospital_management"
             / "usecase.yaml"
         )
