@@ -8,8 +8,8 @@ Call a guard first. A guard placed after the work is not a gate.
 
 from __future__ import annotations
 
-from common_lib.modules.hospital_management.core import flags
-from common_lib.modules.hospital_management.core.errors import HMFeatureDisabled
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core import flags
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core.errors import HMFeatureDisabled
 
 MASTER_FLAG = flags.FLAG_ENABLED
 

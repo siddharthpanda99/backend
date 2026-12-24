@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
-from common_lib.modules.hospital_management.core.errors import HospitalManagementError
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core.errors import HospitalManagementError
 
 logger = logging.getLogger(__name__)
 

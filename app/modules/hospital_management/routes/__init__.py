@@ -19,9 +19,9 @@ from app.modules.hospital_management.routes._flags import (
     require_orders,
     require_persistence,
 )
-from common_lib.modules.hospital_management.intake.service import IntakeService
-from common_lib.modules.hospital_management.ordering.service import OrderingService
-from common_lib.modules.hospital_management.schemas import (
+from common_lib.modules.app_builder.usecases.apps.hospital_management.intake.service import IntakeService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering.service import OrderingService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.schemas import (
     IntakeIn,
     IntakeOut,
     OrderIn,

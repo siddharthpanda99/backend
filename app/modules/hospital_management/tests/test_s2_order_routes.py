@@ -21,10 +21,10 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, create_engine
 
 from app.modules.hospital_management.routes import router
-from common_lib.modules.hospital_management.core import flags
-from common_lib.modules.hospital_management.intake.service import IntakeService
-from common_lib.modules.hospital_management.ordering.service import OrderingService
-from common_lib.modules.hospital_management.tests.fixtures import synthetic_rule_set
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core import flags
+from common_lib.modules.app_builder.usecases.apps.hospital_management.intake.service import IntakeService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering.service import OrderingService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.tests.fixtures import synthetic_rule_set
 
 _FACILITY = str(uuid4())
 _ROUTES = "app.modules.hospital_management.routes"

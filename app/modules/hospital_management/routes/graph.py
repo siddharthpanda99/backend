@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from app.modules.hospital_management.routes._errors import error_response
-from common_lib.modules.hospital_management.knowledge_graph.query import (
+from common_lib.modules.app_builder.usecases.apps.hospital_management.knowledge_graph.query import (
     HospitalGraphService,
 )
 

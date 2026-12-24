@@ -40,13 +40,13 @@ from typing import Any
 
 import pytest
 import yaml
-from common_lib.modules.hospital_management import demo_seed
-from common_lib.modules.hospital_management.core import flags
-from common_lib.modules.hospital_management.core.errors import HMInvalidRequest
-from common_lib.modules.hospital_management.intake.service import IntakeService
-from common_lib.modules.hospital_management.ordering import loader, rules, signing
-from common_lib.modules.hospital_management.ordering.service import OrderingService
-from common_lib.modules.hospital_management.tests.fixtures import synthetic_rule_set
+from common_lib.modules.app_builder.usecases.apps.hospital_management import demo_seed
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core import flags
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core.errors import HMInvalidRequest
+from common_lib.modules.app_builder.usecases.apps.hospital_management.intake.service import IntakeService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering import loader, rules, signing
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering.service import OrderingService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.tests.fixtures import synthetic_rule_set
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlmodel import SQLModel, create_engine
