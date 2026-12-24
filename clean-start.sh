@@ -74,7 +74,7 @@ Runtime profile (which backend modules load):
 Precedence for the config (highest first):
   1. CONFIG_PATH / --config PATH
   2. $PLATFORM_FEATURE_CONFIG
-  3. the shipped reference (resources/feature_flags.reference.json, every flag on)
+  3. the shipped reference (resolved via common_lib.modules.common.feature_config)
 
 With no arguments the reference is used, so an unchanged invocation behaves exactly as
 before this feature existed. See docs/duplication-audit/FEATURE-CONFIG.md.

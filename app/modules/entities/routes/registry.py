@@ -7,14 +7,17 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, AsyncGenerator
 
-from fastapi import APIRouter, Query, HTTPException, BackgroundTasks, Body
+from fastapi import APIRouter, Query, HTTPException, BackgroundTasks, Body, Depends
 from fastapi.responses import StreamingResponse
+from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.modules.common.types.index import APIResponse
 from app.core.common_lib_integration import common_memory, sync_entity_to_fs
 from app.modules.agents.runtime.core import get_engine_manager
 from app.modules.agents.runtime.tools.registry import BUILTIN_TOOL_REGISTRY
 from app.modules.entities.services.vector_search import get_search_service
+from common_lib.modules.data_storage.database.connection import get_session
 
 from common_lib.modules.orchestration.entities.registry_service import (
     EntityRegistryService,
@@ -538,8 +541,18 @@ async def execute_catalog_item(
 
 
 @router.get("/{entity_type}/{entity_id}", response_model=APIResponse[Dict[str, Any]])
-async def get_entity(entity_type: str, entity_id: str):
+async def get_entity(
+    entity_type: str, entity_id: str, db: Session = Depends(get_session)
+):
     try:
+        # PRIMARY: read from DB content column first
+        data = _get_workflow_from_db(entity_id, db)
+        if data:
+            return APIResponse(
+                data=data,
+                message=f"{entity_type.capitalize()} '{entity_id}' retrieved from DB",
+            )
+        # Fallback: check common_memory registry
         svc = _get_registry_svc()
         data = svc.get_entity(entity_type, entity_id)
         if not data:
@@ -556,6 +569,26 @@ async def get_entity(entity_type: str, entity_id: str):
     except Exception as e:
         logger.error(f"Failed to get {entity_type} {entity_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+def _get_workflow_from_db(entity_id: str, db: Session) -> dict[str, Any] | None:
+    """Fetch workflow YAML content from the ecosystem_app_entity_links table."""
+    try:
+        row = db.execute(
+            text(
+                "SELECT content FROM ecosystem_app_entity_links WHERE entity_type = 'workflow' AND entity_id = :eid LIMIT 1"
+            ),
+            {"eid": entity_id},
+        ).fetchone()
+        if row and row[0]:
+            return {
+                "entity_type": "workflow",
+                "entity_id": entity_id,
+                "content": row[0],
+            }
+    except Exception as exc:
+        logger.debug("DB fetch workflow(%s) failed: %s", entity_id, exc)
+    return None
 
 
 @router.get("/", response_model=APIResponse[Dict[str, Any]])

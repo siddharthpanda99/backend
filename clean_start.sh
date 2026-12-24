@@ -38,7 +38,7 @@ Options:
 Precedence for the config (highest first):
   1. CONFIG_PATH / --config PATH
   2. $PLATFORM_FEATURE_CONFIG
-  3. the shipped reference (resources/feature_flags.reference.json, every flag on)
+  3. the shipped reference (resolved via common_lib.modules.common.feature_config)
 
 With no arguments the reference is used, so an unchanged invocation behaves exactly as
 before this feature existed. See docs/duplication-audit/FEATURE-CONFIG.md.
@@ -135,7 +135,7 @@ export ASR_PHOTON_DEVICE="${ASR_PHOTON_DEVICE:-cpu}"
 
 if [[ ! -f "$FEATURE_CONFIG_RESOLVED" ]]; then
     echo "ERROR: feature config not found: $FEATURE_CONFIG_RESOLVED" >&2
-    echo "       create it by copying resources/feature_flags.reference.json," >&2
+    echo "       create it from the reference via common_lib.modules.common.feature_config," >&2
     echo "       or run './clean-start.sh' with no argument to use the shipped reference." >&2
     exit 1
 fi
