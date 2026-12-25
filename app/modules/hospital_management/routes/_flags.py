@@ -9,7 +9,9 @@ Call a guard first. A guard placed after the work is not a gate.
 from __future__ import annotations
 
 from common_lib.modules.app_builder.usecases.apps.hospital_management.core import flags
-from common_lib.modules.app_builder.usecases.apps.hospital_management.core.errors import HMFeatureDisabled
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core.errors import (
+    HMFeatureDisabled,
+)
 
 MASTER_FLAG = flags.FLAG_ENABLED
 
@@ -46,6 +48,12 @@ def require_orders(tenant_id: str | None = None) -> None:
     _require(flags.orders_enabled(), flags.FLAG_ORDERS)
 
 
+def require_schema(tenant_id: str | None = None) -> None:
+    """Schema-definition reads/writes need master + schema flags."""
+    require_hospital()
+    _require(flags.schema_enabled(), flags.FLAG_SCHEMA)
+
+
 def flag_state() -> dict[str, bool]:
     """Ungated introspection so an operator can ask 'is it on?' when it is off."""
     return flags.snapshot()
@@ -56,5 +64,6 @@ __all__ = [
     "require_persistence",
     "require_intake",
     "require_orders",
+    "require_schema",
     "flag_state",
 ]

@@ -18,9 +18,14 @@ from app.modules.hospital_management.routes._flags import (
     require_intake,
     require_orders,
     require_persistence,
+    require_schema,
 )
-from common_lib.modules.app_builder.usecases.apps.hospital_management.intake.service import IntakeService
-from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering.service import OrderingService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.intake.service import (
+    IntakeService,
+)
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering.service import (
+    OrderingService,
+)
 from common_lib.modules.app_builder.usecases.apps.hospital_management.schemas import (
     IntakeIn,
     IntakeOut,
@@ -71,7 +76,9 @@ def create_patient(payload: PatientIn) -> dict[str, Any]:
         return error_response(exc)
 
 
-@router.get("/patients/{patient_id}", response_model=RecordOut, summary="Read a patient")
+@router.get(
+    "/patients/{patient_id}", response_model=RecordOut, summary="Read a patient"
+)
 def get_patient(patient_id: str) -> dict[str, Any]:
     try:
         require_persistence()
@@ -121,6 +128,82 @@ def get_order(order_id: str) -> dict[str, Any]:
     try:
         require_orders()
         return _ordering_service.get_order(order_id)
+    except Exception as exc:
+        return error_response(exc)
+
+
+# ── schema / data sources / endpoints (App Builder DATA tab) ─────────
+
+
+def _engine():
+    from common_lib.modules.integration.adapters.database_adapter import get_db_port
+
+    return get_db_port().get_engine()
+
+
+@router.get(
+    "/schema-definition",
+    summary="Editable JSON schema document for the hospital schema",
+)
+def get_schema_definition() -> dict[str, Any]:
+    try:
+        require_schema()
+        from common_lib.modules.app_builder.usecases.apps.hospital_management.schema_service import (
+            build_definition,
+        )
+
+        return build_definition()
+    except Exception as exc:
+        return error_response(exc)
+
+
+@router.post(
+    "/schema-definition", summary="Apply an edited schema document (additive only)"
+)
+def apply_schema_definition(payload: dict[str, Any]) -> dict[str, Any]:
+    try:
+        require_schema()
+        from common_lib.modules.app_builder.usecases.apps.hospital_management.schema_service import (
+            apply_definition,
+        )
+
+        return apply_definition(payload, _engine())
+    except Exception as exc:
+        return error_response(exc)
+
+
+@router.get(
+    "/data-sources", summary="Live hospital-schema tables with columns and row counts"
+)
+def get_data_sources() -> dict[str, Any]:
+    try:
+        require_persistence()
+        from common_lib.modules.app_builder.usecases.apps.hospital_management.schema_service import (
+            list_data_sources,
+        )
+
+        return list_data_sources(_engine())
+    except Exception as exc:
+        return error_response(exc)
+
+
+@router.get("/api-endpoints", summary="REST endpoints this app exposes")
+def get_api_endpoints() -> dict[str, Any]:
+    try:
+        require_hospital()
+        endpoints: list[dict[str, Any]] = []
+        for route in router.routes:
+            methods = sorted(getattr(route, "methods", []) or [])
+            if not methods:
+                continue
+            endpoints.append(
+                {
+                    "method": methods[0],
+                    "path": f"/api/v1/hospital{getattr(route, 'path', '')}",
+                    "summary": getattr(route, "summary", "") or "",
+                }
+            )
+        return {"endpoints": endpoints}
     except Exception as exc:
         return error_response(exc)
 

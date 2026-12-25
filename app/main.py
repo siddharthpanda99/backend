@@ -1661,6 +1661,11 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # Universal catch-all safety middleware for SSE streaming errors
+    from app.core.sse_safety import SSESafetyMiddleware
+
+    app.add_middleware(SSESafetyMiddleware)
+
     # NOTE: background work (deferred routers, MCP warmup, seeding) is NOT
     # spawned here. It starts from lifespan via _spawn_background_tasks, after
     # the DB is verified. Spawning import-heavy threads during create_app

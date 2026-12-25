@@ -258,11 +258,17 @@ def update_session_state(
 async def smart_chat(
     request: SmartChatRequest, session: SQLSession = Depends(get_db_session)
 ):
-    gen = svc.smart_chat(session, request)
+    try:
+        gen = await svc.smart_chat(session, request)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
     async def sse_wrapper() -> AsyncGenerator[str, None]:
-        async for event in gen:
-            yield f"data: {json.dumps(event)}\n\n"
+        try:
+            async for event in gen:
+                yield f"data: {json.dumps(event)}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'error': str(exc)})}\n\n"
 
     return StreamingResponse(sse_wrapper(), media_type="text/event-stream")
 
