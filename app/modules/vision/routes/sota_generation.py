@@ -12,7 +12,7 @@ import logging
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from app.modules.jobs.actor import capture_job_actor, owned_job_service
@@ -470,6 +470,467 @@ async def cancel_task_endpoint(task_id: str):
             status_code=404, detail=f"Task {task_id} not found"
         ) from exc
     return {"status": "cancelled", "task_id": task_id, "job_id": task_id}
+
+
+@router.post("/generate/stream")
+async def generate_single_stream(
+    request: SOTASingleRequest,
+    raw_request: Request,
+):
+    """Stream live generation progress and preview frames via SSE (ComfyUI-style).
+
+    Emits newline-delimited SSE JSON events:
+      - {"event": "started", "job_id": ..., "model": ..., "total_steps": ...}
+      - {"event": "progress", "job_id": ..., "step": ..., "total_steps": ..., "progress": ..., "preview_b64": ...}
+      - {"event": "completed", "job_id": ..., "image_b64": ..., "image_url": ..., "duration_ms": ...}
+      - {"event": "cancelled", "job_id": ...}
+      - {"event": "error", "job_id": ..., "message": ...}
+
+    Disconnecting the client automatically cancels the underlying job.
+    """
+    import asyncio
+    import json
+    import time
+    from fastapi.responses import StreamingResponse
+    from app.modules.vision.runtime.job_executors import SOTA_SINGLE_KIND
+
+    _validate_model(request.model)
+    svc = _ensure_jobs()
+    record = svc.submit(
+        SOTA_SINGLE_KIND,
+        params={
+            "model": request.model,
+            "prompt": request.prompt,
+            "negative_prompt": request.negative_prompt,
+            "width": request.width,
+            "height": request.height,
+            "steps": request.steps,
+            "cfg": request.cfg,
+            "seed": request.seed,
+            "device": request.device,
+        },
+    )
+    job_id = record.id
+    total_steps = request.steps or 20
+    started_at = time.monotonic()
+
+    def _sse(payload: Dict[str, Any]) -> str:
+        return f"data: {json.dumps(payload)}\n\n"
+
+    async def _event_stream():
+        yield _sse({
+            "event": "started",
+            "job_id": job_id,
+            "model": request.model,
+            "total_steps": total_steps,
+        })
+
+        last_key = None
+        while True:
+            if await raw_request.is_disconnected():
+                try:
+                    svc.cancel(job_id)
+                except Exception:  # noqa: BLE001
+                    pass
+                yield _sse({"event": "cancelled", "job_id": job_id})
+                return
+
+            try:
+                cur = svc.get(job_id)
+            except Exception as exc:  # noqa: BLE001
+                yield _sse({"event": "error", "job_id": job_id, "message": str(exc)})
+                return
+
+            if cur is None:
+                yield _sse({"event": "error", "job_id": job_id, "message": f"Job {job_id} not found"})
+                return
+
+            status = getattr(cur, "status", None) or (cur.get("status") if isinstance(cur, dict) else "running")
+            meta = getattr(cur, "metadata", None) or (cur.get("metadata") if isinstance(cur, dict) else None) or {}
+            result = getattr(cur, "result", None) or (cur.get("result") if isinstance(cur, dict) else None) or {}
+            progress = getattr(cur, "progress", None)
+            if progress is None and isinstance(cur, dict):
+                progress = cur.get("progress")
+            step = meta.get("step") if isinstance(meta, dict) else None
+            preview_b64 = meta.get("preview_b64") if isinstance(meta, dict) else None
+
+            if status in ("completed", "succeeded"):
+                duration_ms = int((time.monotonic() - started_at) * 1000)
+                yield _sse({
+                    "event": "completed",
+                    "job_id": job_id,
+                    "status": status,
+                    "image_b64": result.get("image_b64") if isinstance(result, dict) else None,
+                    "image_url": result.get("image_url") if isinstance(result, dict) else None,
+                    "duration_ms": duration_ms,
+                })
+                return
+
+            if status in ("cancelled", "canceled"):
+                yield _sse({"event": "cancelled", "job_id": job_id})
+                return
+
+            if status in ("failed", "error"):
+                err = getattr(cur, "error", None) or (cur.get("error") if isinstance(cur, dict) else "Generation failed")
+                yield _sse({"event": "error", "job_id": job_id, "message": str(err)})
+                return
+
+            key = (status, progress, step, bool(preview_b64))
+            if key != last_key:
+                last_key = key
+                yield _sse({
+                    "event": "progress",
+                    "job_id": job_id,
+                    "status": status,
+                    "step": step,
+                    "total_steps": total_steps,
+                    "progress": progress,
+                    "preview_b64": preview_b64,
+                })
+
+            await asyncio.sleep(0.35)
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# ComfyUI Hub Generative Workflows (28 verified YAMLs + SSE streaming runner)
+# ---------------------------------------------------------------------------
+
+_COMFY_HUB_DIR = (
+    "/home/siddharth/Documents/Dev/agentic-platform/"
+    "Backend Monorepo/Python Libs/common_lib/src/common_lib/templates/workflows"
+)
+_GPU_LOCK_PATH = "/tmp/opencode/gpu_test.lock"
+
+
+class ComfyHubRunRequest(BaseModel):
+    workflow: str = Field(..., description="Filename e.g. comfy_hub_zimage_t2i.workflow.yaml")
+    overrides: Dict[str, Any] = Field(default_factory=dict)
+    force_break_lock: bool = Field(default=False, description="Terminate the previous lock holder and break /tmp/opencode/gpu_test.lock")
+    flags: List[str] = Field(
+        default_factory=lambda: [
+            "image_processing.checkpoint_bundle.enabled",
+            "image_processing.zimage_comfy.enabled",
+        ]
+    )
+
+
+@router.get("/generated-assets/{wf_folder}/{ts}/{filename}")
+async def serve_generated_asset(wf_folder: str, ts: str, filename: str):
+    """Serve any permanently saved generated image directly from disk (no restart needed)."""
+    import os
+    from fastapi.responses import FileResponse
+
+    safe_wf = os.path.basename(wf_folder)
+    safe_ts = os.path.basename(ts)
+    safe_file = os.path.basename(filename)
+    path = os.path.join(
+        "/home/siddharth/Documents/Dev/agentic-platform/resources/generated_assets",
+        safe_wf,
+        safe_ts,
+        safe_file,
+    )
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Generated asset not found")
+    return FileResponse(path)
+
+
+@router.get("/comfy-hub/workflows")
+async def list_comfy_hub_workflows() -> Dict[str, Any]:
+    """List all verified comfy_hub_*.yaml generative workflows with their parameter schemas."""
+    import glob
+    import os
+    import yaml
+
+    paths = sorted(glob.glob(os.path.join(_COMFY_HUB_DIR, "comfy_hub_*.workflow.yaml")))
+    workflows: List[Dict[str, Any]] = []
+    for p in paths:
+        fname = os.path.basename(p)
+        try:
+            with open(p, encoding="utf-8") as fh:
+                data = yaml.safe_load(fh) or {}
+        except Exception:  # noqa: BLE001
+            data = {}
+        raw_nodes = data.get("nodes") or []
+        node_list: List[Dict[str, Any]] = []
+        for idx, n in enumerate(raw_nodes):
+            if isinstance(n, dict):
+                node_list.append({
+                    "id": str(n.get("id") or n.get("node_id") or f"step_{idx + 1}"),
+                    "name": str(n.get("name") or n.get("title") or n.get("id") or f"Step {idx + 1}"),
+                    "type": str(n.get("type") or n.get("node_type") or "node"),
+                })
+        workflows.append({
+            "id": fname.replace(".workflow.yaml", ""),
+            "filename": fname,
+            "name": data.get("name") or fname.replace("comfy_hub_", "").replace(".workflow.yaml", "").replace("_", " ").title(),
+            "description": data.get("description") or "",
+            "parameters": data.get("parameters") or {},
+            "node_count": len(raw_nodes),
+            "nodes": node_list,
+        })
+    return {"count": len(workflows), "workflows": workflows}
+
+
+@router.post("/comfy-hub/run/stream")
+async def run_comfy_hub_workflow_stream(
+    body: ComfyHubRunRequest,
+    raw_request: Request,
+):
+    """Run a verified comfy_hub_*.yaml workflow with live SSE progress & VRAM telemetry."""
+    import asyncio
+    import base64
+    import os
+    import subprocess
+    import threading
+    import time
+    import yaml
+    from fastapi.responses import StreamingResponse
+
+    fname = os.path.basename(body.workflow)
+    if not fname.startswith("comfy_hub_") or not fname.endswith(".workflow.yaml"):
+        raise HTTPException(status_code=400, detail="Only comfy_hub_*.workflow.yaml workflows are allowed")
+    yaml_path = os.path.join(_COMFY_HUB_DIR, fname)
+    if not os.path.isfile(yaml_path):
+        raise HTTPException(status_code=404, detail=f"Workflow {fname} not found")
+
+    def _sse(payload: Dict[str, Any]) -> str:
+        return f"data: {json.dumps(payload)}\n\n"
+
+    def _vram() -> tuple[int, int]:
+        try:
+            out = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.used,memory.free", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.strip().splitlines()[0]
+            u, f = [x.strip() for x in out.split(",")]
+            return int(u), int(f)
+        except Exception:  # noqa: BLE001
+            return -1, -1
+
+    def _ram_mb() -> int:
+        try:
+            for ln in open("/proc/meminfo", encoding="utf-8"):
+                if ln.startswith("MemAvailable:"):
+                    return int(ln.split()[1]) // 1024
+        except Exception:  # noqa: BLE001
+            pass
+        return -1
+
+    async def _stream():
+        os.makedirs(os.path.dirname(_GPU_LOCK_PATH), exist_ok=True)
+        lock_acquired = False
+        if os.path.exists(_GPU_LOCK_PATH) and not body.force_break_lock:
+            lock_info = ""
+            try:
+                with open(_GPU_LOCK_PATH, encoding="utf-8") as lk:
+                    lock_info = lk.read().strip()[:300]
+            except OSError:
+                pass
+            yield _sse({
+                "event": "lock_conflict",
+                "lock_info": lock_info,
+                "message": "GPU lock is currently held by another workflow run.",
+            })
+            return
+
+        if os.path.exists(_GPU_LOCK_PATH) and body.force_break_lock:
+            import re as _re
+            import signal as _signal
+            try:
+                with open(_GPU_LOCK_PATH, encoding="utf-8") as lk:
+                    content = lk.read()
+                m = _re.search(r"pid=(\d+)", content)
+                if m:
+                    old_pid = int(m.group(1))
+                    if old_pid != os.getpid():
+                        try:
+                            os.kill(old_pid, _signal.SIGTERM)
+                            yield _sse({"event": "log", "workflow": fname, "line": f"[lock] Sent SIGTERM to previous pid={old_pid}"})
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            try:
+                os.remove(_GPU_LOCK_PATH)
+                yield _sse({"event": "log", "workflow": fname, "line": "[lock] Previous GPU lock broken"})
+            except OSError:
+                pass
+
+        try:
+            with open(_GPU_LOCK_PATH, "x", encoding="utf-8") as lk:
+                lk.write(f"api-runner workflow={fname} started={time.time()}\n")
+            lock_acquired = True
+        except FileExistsError:
+            yield _sse({"event": "lock_conflict", "message": "GPU lock is currently held by another workflow run."})
+            return
+
+        result_box: Dict[str, Any] = {"done": False, "error": None, "image_b64": None}
+        peak_vram = [0]
+        t_start = time.time()
+
+        def _resolve_worker_python(wf_name: str) -> str:
+            import fnmatch
+            import sys
+            cfg_path = "/home/siddharth/Documents/Dev/agentic-platform/resources/workflow_venvs.json"
+            if os.path.isfile(cfg_path):
+                try:
+                    with open(cfg_path, encoding="utf-8") as cf:
+                        vcfg = json.load(cf)
+                    profiles = vcfg.get("profiles") or {}
+                    overrides = vcfg.get("workflow_overrides") or {}
+                    chosen = None
+                    for pat, target in overrides.items():
+                        if fnmatch.fnmatch(wf_name, pat):
+                            chosen = profiles.get(target, target)
+                            break
+                    if not chosen:
+                        default_key = vcfg.get("default")
+                        chosen = profiles.get(default_key, default_key)
+                    if chosen and os.path.isfile(chosen):
+                        return chosen
+                except Exception:  # noqa: BLE001
+                    pass
+            fallback = "/home/siddharth/Documents/Dev/agentic-platform/ComfyUI/.venv/bin/python"
+            return fallback if os.path.isfile(fallback) else sys.executable
+
+        worker_python = _resolve_worker_python(fname)
+
+        driver_script = "/tmp/opencode/mt_run_yaml.py"
+        wf_folder = fname.replace(".workflow.yaml", "")
+        ts_folder = time.strftime("%Y%m%d_%H%M%S")
+        outdir = os.path.join(
+            "/home/siddharth/Documents/Dev/agentic-platform/resources/generated_assets",
+            wf_folder,
+            ts_folder,
+        )
+        os.makedirs(outdir, exist_ok=True)
+
+        env = dict(os.environ)
+        env.update({
+            "YAML_PATH": yaml_path,
+            "GOLDEN_PNG": "",
+            "OUTDIR": outdir,
+            "NODE_ID": "",
+            "FLAGS_CSV": ",".join(body.flags or []),
+            "OVERRIDES_JSON": json.dumps(body.overrides or {}),
+            "PYTHONPATH": "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src",
+        })
+
+        proc = subprocess.Popen(
+            [worker_python, driver_script],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+        import queue as _queue
+
+        log_q: "_queue.Queue[str]" = _queue.Queue()
+
+        def _drain_stdout():
+            try:
+                if proc.stdout is not None:
+                    for raw_line in proc.stdout:
+                        line = raw_line.rstrip("\r\n")
+                        if line:
+                            log_q.put(line)
+            except Exception:  # noqa: BLE001
+                pass
+
+        stdout_thread = threading.Thread(target=_drain_stdout, daemon=True)
+        stdout_thread.start()
+
+        yield _sse({"event": "started", "workflow": fname, "python": worker_python})
+
+        try:
+            while proc.poll() is None or not log_q.empty():
+                if await raw_request.is_disconnected():
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    yield _sse({"event": "cancelled", "workflow": fname})
+                    return
+                emitted = 0
+                while emitted < 25:
+                    try:
+                        line = log_q.get_nowait()
+                        yield _sse({"event": "log", "workflow": fname, "line": line})
+                        emitted += 1
+                    except _queue.Empty:
+                        break
+                if proc.poll() is None:
+                    u, f = _vram()
+                    if u > peak_vram[0]:
+                        peak_vram[0] = u
+                    yield _sse({
+                        "event": "progress",
+                        "workflow": fname,
+                        "elapsed_s": round(time.time() - t_start, 1),
+                        "vram_used_mib": u,
+                        "vram_free_mib": f,
+                        "ram_avail_mb": _ram_mb(),
+                    })
+                    await asyncio.sleep(0.5)
+
+            wall_s = round(time.time() - t_start, 1)
+            meta_path = os.path.join(outdir, "metadata.json")
+            out_png = os.path.join(outdir, "output.png")
+            meta: Dict[str, Any] = {}
+            if os.path.isfile(meta_path):
+                try:
+                    with open(meta_path, encoding="utf-8") as fh:
+                        meta = json.load(fh)
+                except Exception:  # noqa: BLE001
+                    meta = {}
+
+            if os.path.isfile(out_png):
+                with open(out_png, "rb") as fh:
+                    img_b64 = base64.b64encode(fh.read()).decode("ascii")
+                output_url = f"/api/v1/vision/sota/generated-assets/{wf_folder}/{ts_folder}/output.png"
+                yield _sse({
+                    "event": "completed",
+                    "workflow": fname,
+                    "image_b64": img_b64,
+                    "output_path": out_png,
+                    "output_url": output_url,
+                    "wall_s": meta.get("wall_s", wall_s),
+                    "peak_vram_mib": meta.get("peak_vram_mib", peak_vram[0]),
+                })
+            else:
+                err_msg = str(meta.get("error") or meta.get("status") or f"Process exited with code {proc.returncode}")
+                yield _sse({
+                    "event": "error",
+                    "workflow": fname,
+                    "message": err_msg[:800],
+                    "wall_s": wall_s,
+                })
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            if lock_acquired:
+                try:
+                    os.remove(_GPU_LOCK_PATH)
+                except OSError:
+                    pass
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
 
 
 __all__ = ["router"]
