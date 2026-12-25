@@ -177,6 +177,10 @@ class ContentGenerateRequest(BaseModel):
     parameters: Optional[Dict[str, Any]] = None
     project_id: Optional[str] = None
     save_as_instances: bool = False
+    # Full compiled template prompt (additive, optional). When a template is
+    # used, the UI sends its compiled prompt here so generation follows the
+    # template instead of a generic fallback instruction.
+    prompt_override: Optional[str] = None
 
 
 class ToolSaveRequest(BaseModel):
@@ -647,13 +651,304 @@ async def generate_content(request: ContentGenerateRequest):
             **(request.parameters or {}),
         }
 
-        result = await engine.execute(
-            gen_id=request.tool_id,
-            params=params,
-            save=True,
-        )
+        # Template-driven generation (prompt_override set by the UI): the
+        # template's compiled prompt is authoritative, so skip GeneratorEngine
+        # entirely. Its provider discovery currently cannot reach a real LLM
+        # in this deployment and silently substitutes heuristic placeholder
+        # items; the direct-LLM fallback below is the verified path and leads
+        # with the template prompt.
+        if (request.prompt_override or "").strip():
+            from types import SimpleNamespace
+
+            result = SimpleNamespace(
+                success=False,
+                items=[],
+                raw_llm_output="",
+                generator_name=request.tool_id,
+                entity_type=request.tool_id,
+                execution_time_ms=0.0,
+            )
+        else:
+            result = await engine.execute(
+                gen_id=request.tool_id,
+                params=params,
+                save=True,
+            )
 
         items = result.items if result.success else []
+        success = bool(result.success)
+        # GeneratorEngine falls back to _heuristic_generate placeholder items
+        # when its LLM provider is unavailable, reporting success=True (the
+        # truthful_failure flag is off by default). Those placeholders are
+        # fabricated filler ("Storm Crown of the fantasy realm" repeated into
+        # every field) — never present them as generated content. A real LLM
+        # result always carries the model's raw text; heuristic results have
+        # raw_llm_output == "". Discard them so the real-LLM fallback below runs.
+        llm_raw = (getattr(result, "raw_llm_output", "") or "").strip()
+        llm_raw_text = llm_raw
+        if success and items and not llm_raw:
+            logger.warning(
+                f"Generator '{request.tool_id}' returned heuristic placeholder items "
+                "(no LLM output); discarding in favour of the LLM fallback"
+            )
+            items = []
+            success = False
+        fallback_error: str | None = None
+        if not success or not items:
+            # Universal LLM fallback for any tool without a built-in GeneratorEngine entry
+            import configparser
+            import json as _json
+            import re as _re
+            import urllib.request
+            from pathlib import Path
+
+            cfg_path = Path(__file__).resolve().parents[5] / "resources" / "config.ini"
+            api_key = ""
+            if cfg_path.exists():
+                cfg = configparser.ConfigParser()
+                cfg.read(str(cfg_path))
+                if cfg.has_option("keys", "nvidia_nim_key"):
+                    api_key = cfg.get("keys", "nvidia_nim_key").strip()
+            if not api_key:
+                fallback_error = "nvidia_nim_key not found in resources/config.ini"
+            else:
+                # ── Structured generation ──────────────────────────────────
+                # A template's compiled prompt leads. When the caller sends a
+                # field list, the LLM is REQUIRED to return exactly those keys
+                # (with select options enumerated); replies are then validated
+                # for field coverage, normalized (nested/labelled content is
+                # flattened to top-level field keys), and retried once with a
+                # repair instruction if the structure is wrong.
+                fields_spec = [
+                    f
+                    for f in (params.get("fields") or [])
+                    if isinstance(f, dict) and f.get("id")
+                ]
+                field_ids = [str(f["id"]) for f in fields_spec]
+                schema_instruction = ""
+                if field_ids:
+                    parts = []
+                    for f in fields_spec:
+                        opts = [
+                            str(o.get("value", o.get("label", "")))
+                            for o in (f.get("options") or [])
+                            if isinstance(o, dict)
+                        ]
+                        suffix = (
+                            f" (choose exactly one of: {', '.join(opts)})"
+                            if opts
+                            else ""
+                        )
+                        parts.append(
+                            f"{f['id']} ({f.get('label', f['id'])}, string{suffix})"
+                        )
+                    schema_instruction = (
+                        "Each array object MUST have exactly these keys with "
+                        f"string values: {'; '.join(parts)}. "
+                        'Do NOT nest the fields inside a "content" object and '
+                        "do NOT return any prose outside the JSON.\n"
+                    )
+                template_prompt = (request.prompt_override or "").strip() or str(
+                    params.get("prompt") or ""
+                ).strip()
+                prompt = (
+                    (f"{template_prompt}\n\n" if template_prompt else "")
+                    + schema_instruction
+                    + f"Generate {max(1, int(request.count or 1))} realistic item(s) for the writing tool "
+                    f"'{request.tool_id}'. "
+                    + (
+                        "Return ONLY a JSON array."
+                        if field_ids
+                        else "Return ONLY a JSON array of objects with keys: title, content, tags (list of strings), category."
+                    )
+                )
+                try:
+                    _temperature = max(
+                        0.0, min(2.0, float(params.get("temperature", 0.7)))
+                    )
+                except (TypeError, ValueError):
+                    _temperature = 0.7
+
+                def _call_llm(extra_instruction: str = "") -> str:
+                    req_body = _json.dumps(
+                        {
+                            "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+                            "messages": [
+                                {
+                                    "role": "system",
+                                    "content": "You are a creative writing assistant. Respond with valid JSON only.",
+                                },
+                                {
+                                    "role": "user",
+                                    "content": prompt + extra_instruction,
+                                },
+                            ],
+                            "temperature": _temperature,
+                            # Reasoning models spend tokens before answering;
+                            # tight budgets intermittently yield empty content.
+                            # Generous by owner direction (2026-12-25).
+                            "max_tokens": 16384,
+                        }
+                    ).encode("utf-8")
+                    http_req = urllib.request.Request(
+                        "https://integrate.api.nvidia.com/v1/chat/completions",
+                        data=req_body,
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    with urllib.request.urlopen(http_req, timeout=300) as resp:
+                        raw = _json.loads(resp.read().decode("utf-8"))
+                    msg = raw["choices"][0]["message"]
+                    content = (msg.get("content") or "").strip()
+                    if not content:
+                        content = str(msg.get("reasoning_content") or "").strip()
+                    content = _re.sub(
+                        r"<think>.*?</think>", "", content, flags=_re.DOTALL
+                    ).strip()
+                    content = _re.sub(
+                        r"^```(?:json)?|```$", "", content, flags=_re.MULTILINE
+                    ).strip()
+                    return content
+
+                _ALIASES = {
+                    "backstory": ["background"],
+                    "content": ["description", "details", "body"],
+                    "summary": ["description", "logline", "synopsis"],
+                    "description": ["content", "details"],
+                    "idea": ["premise", "concept"],
+                    "key_takeaways": ["takeaways"],
+                    "beats": ["story_beats", "scene_beats"],
+                }
+
+                def _parse_labelled(text: str) -> dict:
+                    """Split a 'Label: value' text block into field keys."""
+                    candidates = []
+                    for f in fields_spec:
+                        names = [
+                            str(f.get("label", "")).lower().replace("**", ""),
+                            str(f.get("id", "")).lower(),
+                        ] + [a.lower() for a in _ALIASES.get(str(f["id"]), [])]
+                        candidates.append((str(f["id"]), [n for n in names if n]))
+                    candidates.sort(key=lambda c: -max(len(n) for n in c[1]))
+                    parsed: dict = {}
+                    current = None
+                    for raw_line in text.split("\n"):
+                        line = raw_line.replace("**", "")
+                        lower = line.lower()
+                        matched = None
+                        rest = ""
+                        for field_id, names in candidates:
+                            for name in names:
+                                if lower.startswith(f"{name}:") or lower.startswith(
+                                    f"{name} :"
+                                ):
+                                    matched = field_id
+                                    rest = line[line.index(":") + 1 :].strip()
+                                    break
+                            if matched:
+                                break
+                        if matched:
+                            current = matched
+                            parsed[current] = (
+                                f"{parsed[current]}\n{rest}"
+                                if current in parsed
+                                else rest
+                            )
+                        elif current and line.strip():
+                            parsed[current] = f"{parsed[current]}\n{line.strip()}"
+                    return parsed
+
+                def _normalize_item(item: object) -> dict:
+                    if not isinstance(item, dict):
+                        return {"title": request.tool_id, "content": str(item)}
+                    out = dict(item)
+                    content = out.get("content")
+                    if isinstance(content, dict):
+                        for k, v in content.items():
+                            out.setdefault(k, v)
+                    elif isinstance(content, str):
+                        for k, v in _parse_labelled(content).items():
+                            out.setdefault(k, v)
+                    return out
+
+                def _coverage(norm_items: list) -> float:
+                    if not field_ids:
+                        return 1.0 if norm_items else 0.0
+                    best = 0.0
+                    for it in norm_items:
+                        present = sum(
+                            1
+                            for fid in field_ids
+                            if isinstance(it.get(fid), str) and it.get(fid).strip()
+                        )
+                        best = max(best, present / len(field_ids))
+                    return best
+
+                text_out = ""
+                last_exc: Exception | None = None
+                parsed_items: list | None = None
+                # Retry ONLY on empty content or invalid structure (fast
+                # failures), with a repair instruction. Never retry a timeout.
+                for _attempt in range(2):
+                    extra = (
+                        ""
+                        if _attempt == 0
+                        else "\nIMPORTANT: Your previous response did not match the required JSON structure. "
+                        + f"Return ONLY a JSON array where every object has exactly these keys with string values: {', '.join(field_ids)}. No nested content object, no prose."
+                    )
+                    try:
+                        text_out = _call_llm(extra)
+                    except Exception as llm_exc:  # noqa: BLE001
+                        last_exc = llm_exc
+                        text_out = ""
+                        break
+                    if not text_out:
+                        continue
+                    try:
+                        m = _re.search(r"(\[.*\]|\{.*\})", text_out, flags=_re.DOTALL)
+                        parsed = _json.loads(m.group(1) if m else text_out)
+                        norm = [
+                            _normalize_item(i)
+                            for i in (parsed if isinstance(parsed, list) else [parsed])
+                        ]
+                    except Exception:
+                        continue
+                    if norm:
+                        parsed_items = norm
+                    if norm and _coverage(norm) >= 0.5:
+                        break
+                if parsed_items:
+                    items = parsed_items
+                    success = True
+                    llm_raw_text = text_out
+                elif text_out:
+                    # Rescue non-JSON replies instead of dropping them: the
+                    # plain text still fills the instance form's content field
+                    # and stays visible via the raw response in the UI.
+                    items = [
+                        {
+                            "title": request.tool_id,
+                            "content": text_out,
+                            "tags": ["auto-generated"],
+                            "category": request.tool_id,
+                        }
+                    ]
+                    success = True
+                    llm_raw_text = text_out
+                    logger.warning(
+                        f"LLM fallback for tool '{request.tool_id}' returned unstructured text; rescued as raw content item"
+                    )
+                else:
+                    fallback_error = (
+                        f"LLM returned empty content ({last_exc})"
+                        if last_exc
+                        else "LLM returned empty content"
+                    )
+                    logger.warning(
+                        f"LLM fallback for tool '{request.tool_id}' failed: {fallback_error}"
+                    )
         saved_instances = []
 
         # Optionally save each generated item as a tool instance
@@ -670,13 +965,18 @@ async def generate_content(request: ContentGenerateRequest):
                 saved_instances.append(_instance_to_dict(inst))
 
         return {
-            "success": result.success,
+            "success": success,
             "items": items,
+            # The exact text the LLM replied with (engine or fallback), so
+            # callers can persist/show the untouched response alongside the
+            # parsed items.
+            "raw_llm_output": llm_raw_text,
             "count": len(items),
             "generator_name": result.generator_name,
-            "entity_type": result.entity_type,
+            "entity_type": request.tool_id if success else result.entity_type,
             "execution_time_ms": result.execution_time_ms,
             "saved_instances": saved_instances,
+            **({"error": fallback_error} if fallback_error else {}),
         }
     except Exception as e:
         logger.error(f"Failed to generate content: {e}")
