@@ -187,6 +187,115 @@ def get_data_sources() -> dict[str, Any]:
         return error_response(exc)
 
 
+@router.get(
+    "/er/{table_name}/rows",
+    summary="Read paginated rows from any hospital ER table",
+)
+def get_er_table_rows(
+    table_name: str, limit: int = 50, offset: int = 0
+) -> dict[str, Any]:
+    try:
+        from sqlalchemy import text
+        from common_lib.modules.app_builder.usecases.apps.hospital_management.models_er_150 import (
+            ER_150_MODELS,
+            SCHEMA,
+        )
+
+        if table_name not in ER_150_MODELS:
+            return {"error": f"Unknown table: {table_name}", "rows": [], "total": 0}
+        safe_limit = max(1, min(limit, 200))
+        safe_offset = max(0, offset)
+        engine = _engine()
+        with engine.connect() as conn:
+            total = conn.execute(
+                text(f'SELECT COUNT(*) FROM "{SCHEMA}"."{table_name}"')
+            ).scalar() or 0
+            res = conn.execute(
+                text(
+                    f'SELECT * FROM "{SCHEMA}"."{table_name}" '
+                    f"LIMIT :lim OFFSET :off"
+                ),
+                {"lim": safe_limit, "off": safe_offset},
+            )
+            rows = [dict(r._mapping) for r in res]
+        return {
+            "table": table_name,
+            "schema": SCHEMA,
+            "total": int(total),
+            "limit": safe_limit,
+            "offset": safe_offset,
+            "rows": rows,
+        }
+    except Exception as exc:
+        return error_response(exc)
+
+
+@router.get("/workflow-runs", summary="List hospital workflow runs from hospital.hm_workflow_runs")
+def list_hospital_workflow_runs(limit: int = 50, offset: int = 0) -> dict[str, Any]:
+    try:
+        from sqlalchemy import text
+
+        engine = _engine()
+        safe_limit = max(1, min(limit, 200))
+        safe_offset = max(0, offset)
+        with engine.connect() as conn:
+            total = (
+                conn.execute(
+                    text('SELECT COUNT(*) FROM "hospital"."hm_workflow_runs"')
+                ).scalar()
+                or 0
+            )
+            res = conn.execute(
+                text(
+                    'SELECT * FROM "hospital"."hm_workflow_runs" '
+                    "ORDER BY started_at DESC LIMIT :lim OFFSET :off"
+                ),
+                {"lim": safe_limit, "off": safe_offset},
+            )
+            runs = [dict(r._mapping) for r in res]
+        return {"runs": runs, "total": int(total)}
+    except Exception as exc:
+        return error_response(exc)
+
+
+@router.get(
+    "/workflow-runs/{run_id}",
+    summary="Get one hospital workflow run with its full distributed trace tree",
+)
+def get_hospital_workflow_run_detail(run_id: str) -> dict[str, Any]:
+    try:
+        from sqlalchemy import text
+
+        engine = _engine()
+        with engine.connect() as conn:
+            run_row = (
+                conn.execute(
+                    text(
+                        'SELECT * FROM "hospital"."hm_workflow_runs" WHERE id = :rid'
+                    ),
+                    {"rid": run_id},
+                )
+                .mappings()
+                .first()
+            )
+            if not run_row:
+                return {"error": f"Run not found: {run_id}", "run": None, "traces": []}
+            trace_rows = (
+                conn.execute(
+                    text(
+                        'SELECT * FROM "hospital"."hm_workflow_traces" '
+                        "WHERE run_id = :rid ORDER BY started_at ASC, parent_step_id NULLS FIRST"
+                    ),
+                    {"rid": run_id},
+                )
+                .mappings()
+                .all()
+            )
+        return {"run": dict(run_row), "traces": [dict(t) for t in trace_rows]}
+    except Exception as exc:
+        return error_response(exc)
+
+
 @router.get("/api-endpoints", summary="REST endpoints this app exposes")
 def get_api_endpoints() -> dict[str, Any]:
     try:

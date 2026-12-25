@@ -1200,6 +1200,11 @@ def register_routers(
 
         return router
 
+    def _world_dynamics_router():
+        from app.modules.game_engine.routes import router
+
+        return router
+
     def _game_configurator_router():
         from app.modules.game_configurator.routes import router
 
@@ -2564,6 +2569,20 @@ def register_routers(
             "auth": True,
             "module": "game_configurator",
             "feature_flag": "GAME_CONFIGURATOR_ENABLED",
+        },
+        # ── World Dynamics (WDIDE Wave 4, item R4.1) ───────────────────
+        # Thin router layer over common_lib.modules.world_dynamics; all business
+        # logic lives there. Mounted at /api/v1/world-dynamics; feature-flag
+        # gated by WORLD_DYNAMICS_ENABLED (OFF by default, fail-closed).
+        {
+            "router": _world_dynamics_router,
+            "name": "world_dynamics",
+            "prefix": "/api/v1/world-dynamics",
+            "tags": ["World Dynamics"],
+            "auth": True,
+            "module": "app.modules.game_engine.routes",
+            "feature_flag": "WORLD_DYNAMICS_ENABLED",
+            "flag": "WORLD_DYNAMICS_ENABLED",
         },
         {
             "router": _video_processing_router,
