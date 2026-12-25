@@ -32,13 +32,13 @@ from typing import Any
 import pytest
 from sqlmodel import SQLModel, create_engine
 
-from common_lib.modules.hospital_management.core import flags
-from common_lib.modules.hospital_management.core.constants import FREQUENCY_PER_DAY
-from common_lib.modules.hospital_management.ordering import loader, rules
-from common_lib.modules.hospital_management.ordering.service import OrderingService
-from common_lib.modules.hospital_management.tests.fixtures import synthetic_rule_set
-from common_lib.modules.hospital_management.workflows import service as workflow_service
-from common_lib.modules.hospital_management.workflows.catalog import WORKFLOWS
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core import flags
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core.constants import FREQUENCY_PER_DAY
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering import loader, rules
+from common_lib.modules.app_builder.usecases.apps.hospital_management.ordering.service import OrderingService
+from common_lib.modules.app_builder.usecases.apps.hospital_management.tests.fixtures import synthetic_rule_set
+from common_lib.modules.app_builder.usecases.apps.hospital_management.workflows import service as workflow_service
+from common_lib.modules.app_builder.usecases.apps.hospital_management.workflows.catalog import WORKFLOWS
 
 # Drugs whose dose rules predate H4 (catalogued subset). The H4 derivation
 # formula is asserted only for the 27 additions below, not retro-fit onto

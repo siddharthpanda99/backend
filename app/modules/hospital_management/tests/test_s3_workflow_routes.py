@@ -9,8 +9,8 @@ from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel, create_engine
 
 from app.modules.hospital_management.routes import router
-from common_lib.modules.hospital_management.core import flags
-from common_lib.modules.hospital_management.workflows.service import (
+from common_lib.modules.app_builder.usecases.apps.hospital_management.core import flags
+from common_lib.modules.app_builder.usecases.apps.hospital_management.workflows.service import (
     HospitalWorkflowService,
 )
 

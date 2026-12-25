@@ -8,15 +8,15 @@ from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.hospital_management.routes._errors import error_response
-from common_lib.modules.hospital_management.workflows.catalog import (
+from common_lib.modules.app_builder.usecases.apps.hospital_management.workflows.catalog import (
     DEFAULT_WORKFLOW,
     WORKFLOWS,
 )
-from common_lib.modules.hospital_management.workflows.qa import (
+from common_lib.modules.app_builder.usecases.apps.hospital_management.workflows.qa import (
     SAMPLE_QUESTIONS,
     answer as answer_question,
 )
-from common_lib.modules.hospital_management.workflows.service import (
+from common_lib.modules.app_builder.usecases.apps.hospital_management.workflows.service import (
     SCENARIOS,
     HospitalWorkflowService,
 )

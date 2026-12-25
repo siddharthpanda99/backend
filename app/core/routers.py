@@ -86,6 +86,13 @@ def _agent_evals_router():
     return router
 
 
+def _failure_intelligence_router():
+    """Lazy-load Failure Intelligence router; flag failure_intelligence.enabled OFF by default."""
+    from app.modules.failure_intelligence.routes import router
+
+    return router
+
+
 def _dynamic_workflow_router():
     from app.modules.workflows.routes.dynamic import router
 
@@ -301,6 +308,18 @@ def _ferment_router():
 
 def _reasoning_router():
     from app.modules.reasoning.routes import router
+
+    return router
+
+
+def _risk_based_verification_router():
+    """Lazy-load Risk Based Verification router.
+
+    Mounted at /api/v1/verification. All business logic lives in
+    common_lib.modules.risk_based_verification. Feature-flag gated by
+    risk_based_verification.enabled (OFF by default, fail-closed).
+    """
+    from app.modules.risk_based_verification.routes import router
 
     return router
 
@@ -655,6 +674,40 @@ def _monitoring_router():
     return router
 
 
+def _hierarchical_planning_router():
+    """Lazy-load Hierarchical Planning API router.
+
+    Flag ``hierarchical_planning.enabled`` OFF by default; fail-closed.
+    """
+    from app.modules.hierarchical_planning.routes import router
+
+    return router
+
+
+def _skill_engine_router():
+    """Skill Engine transport router.
+
+    Mounted at ``/api/v1/skill-engine``; all business logic lives in
+    ``common_lib.modules.skill_engine.SkillService``. Feature-gated by
+    ``skill_engine.enabled`` (OFF by default, fail-closed).
+    """
+    from app.modules.skill_engine.routes import router
+
+    return router
+
+
+def _agent_lifecycle_router():
+    """Agent Lifecycle transport router.
+
+    Mounted at ``/api/v1/agent-lifecycle``; all business logic lives in
+    ``common_lib.modules.agent_lifecycle.AgentLifecycleService``.
+    Feature-gated by ``agent_lifecycle.enabled`` (OFF by default, fail-closed).
+    """
+    from app.modules.agent_lifecycle.routes import router
+
+    return router
+
+
 def register_routers(
     app: FastAPI,
     api_prefix: str,
@@ -865,6 +918,11 @@ def register_routers(
 
     def _memories_router():
         from app.modules.memories.routes.index import router
+
+        return router
+
+    def _causal_routes_router():
+        from app.modules.memory.causal_routes import router
 
         return router
 
@@ -1139,6 +1197,11 @@ def register_routers(
 
     def _game_engine_arena_router():
         from app.modules.game_engine.routes.arena_ws_router import router
+
+        return router
+
+    def _world_dynamics_router():
+        from app.modules.game_engine.routes import router
 
         return router
 
@@ -1466,9 +1529,21 @@ def register_routers(
 
         return router
 
-    def _collaboration_router():
-        """Lazy-load RBAC, Teams & Collaboration router."""
+    def _db_studio_collaboration_router():
+        """Lazy-load db_studio RBAC, Teams & Collaboration router."""
         from app.modules.db_studio.collaboration.routes.router import router
+
+        return router
+
+    def _collaboration_router():
+        """Lazy-load standalone collaboration router (agent messaging, blackboard,
+        consultation, voting, disagreement resolution).
+
+        Mounted at /api/v1/collaboration; all logic delegates to
+        common_lib.modules.collaboration.CollaborationService.
+        Feature-flag gated by COLLABORATION_ENABLED (default OFF).
+        """
+        from app.modules.collaboration.routes import router
 
         return router
 
@@ -1682,6 +1757,15 @@ def register_routers(
 
         return router
 
+    def _assumption_register_router():
+        # Assumption Register (§13 Uncertainty/Decisions) — thin router layer.
+        # All business logic lives in common_lib.modules.assumption_register.
+        # The router mounts endpoints at /api/v1/assumption-register/;
+        # feature-gated by assumption_register.enabled (OFF by default).
+        from app.modules.assumption_register.routes import router
+
+        return router
+
     def _i2w_router():
         # I2W (Instruction-to-Workflow) — Phase 7 surface.
         # Thin router layer; all business logic lives in
@@ -1705,6 +1789,17 @@ def register_routers(
 
     def _toolchain_router():
         from app.modules.toolchain import router
+
+        return router
+
+    def _workflow_evolution_router():
+        """Lazy-load Workflow Evolution router.
+
+        Thin router layer; all business logic lives in
+        common_lib.modules.workflow_evolution.service. Feature-flag gated by
+        ``workflow_evolution.enabled`` (master switch, OFF by default).
+        """
+        from app.modules.workflow_evolution.routes import router
 
         return router
 
@@ -1933,6 +2028,49 @@ def register_routers(
 
     def _request_evaluator_router():
         from app.modules.request_evaluator.routes import router
+
+        return router
+
+    def _objective_decomposition_router():
+        from app.modules.objective_decomposition.routes import router
+
+        return router
+
+    def _concurrency_management_router():
+        """Concurrency Management router — flag ``concurrency_management.enabled`` OFF by default.
+
+        Thin router layer; all business logic lives in
+        common_lib.modules.concurrency_management.
+        Mounted at /api/v1/concurrency-management.
+        """
+        from app.modules.concurrency_management.routes import router
+
+        return router
+
+    def _context_engineering_router():
+        """Context Engineering router — flag ``context_engineering.enabled`` OFF by default.
+
+        Thin router layer; all business logic lives in
+        common_lib.modules.context_engineering.
+        Mounted at /api/v1/context-engineering.
+        """
+        from app.modules.context_engineering.routes import router
+
+        return router
+
+    def _resource_management_router():
+        from app.modules.resource_management.routes import router
+
+        return router
+
+    def _resource_forecasting_router():
+        """Lazy-load Resource Forecasting API router.
+
+        Mounted at /api/v1/resource-forecasting; all business logic lives in
+        common_lib.modules.resource_forecasting. Feature-flag gated by
+        resource_forecasting.enabled (OFF by default, fail-closed).
+        """
+        from app.modules.resource_forecasting.routes import router
 
         return router
 
@@ -2432,6 +2570,20 @@ def register_routers(
             "module": "game_configurator",
             "feature_flag": "GAME_CONFIGURATOR_ENABLED",
         },
+        # ── World Dynamics (WDIDE Wave 4, item R4.1) ───────────────────
+        # Thin router layer over common_lib.modules.world_dynamics; all business
+        # logic lives there. Mounted at /api/v1/world-dynamics; feature-flag
+        # gated by WORLD_DYNAMICS_ENABLED (OFF by default, fail-closed).
+        {
+            "router": _world_dynamics_router,
+            "name": "world_dynamics",
+            "prefix": "/api/v1/world-dynamics",
+            "tags": ["World Dynamics"],
+            "auth": True,
+            "module": "app.modules.game_engine.routes",
+            "feature_flag": "WORLD_DYNAMICS_ENABLED",
+            "flag": "WORLD_DYNAMICS_ENABLED",
+        },
         {
             "router": _video_processing_router,
             "prefix": "/video-processing",
@@ -2585,6 +2737,14 @@ def register_routers(
             "module": "memory",
         },
         {
+            "router": _causal_routes_router,
+            "prefix": "/memory/causal",
+            "tags": ["Memory Causal Persistence"],
+            "auth": True,
+            "module": "memory_causal_persistence",
+            "feature_flag": "memory.causal_chains",
+        },
+        {
             "router": _decision_router,
             "prefix": "/decision",
             "tags": ["Decision Fabric"],
@@ -2597,6 +2757,14 @@ def register_routers(
             "tags": ["Decision Engine"],
             "auth": True,
             "module": "decision_engine",
+        },
+        {
+            "router": _assumption_register_router,
+            "prefix": "/assumption-register",
+            "tags": ["Assumption Register"],
+            "auth": True,
+            "module": "assumption_register",
+            "feature_flag": "assumption_register.enabled",
         },
         {
             "router": _vectorstores_router,
@@ -3028,6 +3196,26 @@ def register_routers(
             "tags": ["Reasoning"],
             "auth": True,
             "module": "reasoning",
+            "feature_flag": "reasoning.enabled",
+        },
+        # ── Risk Based Verification (SSOT §12 Verification) ──────────
+        # Feature-flag gated: risk_based_verification.enabled (master, OFF by default).
+        {
+            "router": _risk_based_verification_router,
+            "prefix": "/verification",
+            "tags": ["Risk Based Verification"],
+            "auth": True,
+            "module": "risk_based_verification",
+            "feature_flag": "risk_based_verification.enabled",
+        },
+        # ── Hierarchical Planning (SSOT §2.2 Planning) ───────────────
+        {
+            "router": _hierarchical_planning_router,
+            "prefix": "/planning",
+            "tags": ["Hierarchical Planning"],
+            "auth": True,
+            "module": "hierarchical_planning",
+            "feature_flag": "hierarchical_planning.enabled",
         },
         # ── Toolchain Builder (routing visualizer) ──────────────────
         {
@@ -3036,6 +3224,17 @@ def register_routers(
             "tags": ["Toolchain Builder"],
             "auth": True,
             "module": "toolchain",
+        },
+        # ── Workflow Evolution (node substitution/fusion/elimination,
+        #    safe promotion, Pareto optimization) ──────────────────────
+        # Feature-flag gated: workflow_evolution.enabled (master, OFF by default).
+        {
+            "router": _workflow_evolution_router,
+            "prefix": "/workflow-evolution",
+            "tags": ["Workflow Evolution"],
+            "auth": True,
+            "module": "workflow_evolution",
+            "feature_flag": "workflow_evolution.enabled",
         },
         # ── Agentic Pipelines (runnable agentic workflows) ──────────
         {
@@ -3672,9 +3871,21 @@ def register_routers(
             "auth": True,
             "module": "db_studio",
         },
-        # ── RBAC, Teams & Collaboration ─────────────────────────────────────────────────
+        # ── Collaboration (standalone module) ──────────────────────────────────────────
+        # Agent-to-agent messaging, shared blackboard, peer consultation, consensus
+        # voting and disagreement resolution. All logic in common_lib.modules.collaboration;
+        # this router is thin transport only. Fail-closed by COLLABORATION_ENABLED.
         {
             "router": _collaboration_router,
+            "prefix": "/collaboration",
+            "tags": ["Collaboration"],
+            "auth": True,
+            "module": "collaboration",
+            "feature_flag": "collaboration.enabled",
+        },
+        # ── RBAC, Teams & Collaboration (db_studio) ─────────────────────────────────────
+        {
+            "router": _db_studio_collaboration_router,
             "prefix": "/collaboration",
             "tags": ["RBAC, Teams & Collaboration"],
             "auth": True,
@@ -4142,6 +4353,18 @@ def register_routers(
             "module": "assignments",
             "feature_flag": "ASSIGNMENTS_ENABLED",
         },
+        # ── Failure Intelligence (§16) ──────────────────────────────
+        # Thin delegate over common_lib.modules.failure_intelligence.
+        # Mounted at /api/v1/failure-intelligence/…; master flag
+        # failure_intelligence.enabled is OFF by default (fail-closed).
+        {
+            "router": _failure_intelligence_router,
+            "prefix": "/failure-intelligence",
+            "tags": ["Failure Intelligence"],
+            "auth": True,
+            "module": "failure_intelligence",
+            "feature_flag": "failure_intelligence.enabled",
+        },
         # Thin `agent_evals`; -> /api/v1/agent-evals; flag OFF; no schema; no dup eval/hitl
         {
             "router": _agent_evals_router,
@@ -4150,6 +4373,58 @@ def register_routers(
             "auth": True,
             "module": "agent_evals",
             "feature_flag": "agent_evals.enabled",
+        },
+        # Concurrency Management — SSOT §17; -> /api/v1/concurrency-management;
+        # flag ``concurrency_management.enabled`` OFF by default; fail-closed.
+        {
+            "router": _concurrency_management_router,
+            "prefix": "/concurrency-management",
+            "tags": ["Concurrency Management"],
+            "auth": True,
+            "module": "concurrency_management",
+            "feature_flag": "concurrency_management.enabled",
+        },
+        # Context Engineering — SSOT §7; -> /api/v1/context-engineering;
+        # flag ``context_engineering.enabled`` OFF by default; fail-closed.
+        {
+            "router": _context_engineering_router,
+            "prefix": "/context-engineering",
+            "tags": ["Context Engineering"],
+            "auth": True,
+            "module": "context_engineering",
+            "feature_flag": "context_engineering.enabled",
+        },
+        # Skill Engine — governed skill lifecycle, discovery, extraction, composition.
+        # Mounted at /api/v1/skill-engine; flag skill_engine.enabled OFF by default.
+        {
+            "router": _skill_engine_router,
+            "prefix": "/skill-engine",
+            "tags": ["Skill Engine"],
+            "auth": True,
+            "module": "skill_engine",
+            "feature_flag": "skill_engine.enabled",
+        },
+        # Agent Lifecycle — SSOT §5; agent state machine, transitions, reputation.
+        # Mounted at /api/v1/agent-lifecycle; flag agent_lifecycle.enabled OFF by default.
+        {
+            "router": _agent_lifecycle_router,
+            "prefix": "/agent-lifecycle",
+            "tags": ["Agent Lifecycle"],
+            "auth": True,
+            "module": "agent_lifecycle",
+            "feature_flag": "agent_lifecycle.enabled",
+        },
+        # ── Resource Forecasting (SSOT §8 Resource Mgmt) ──────────────
+        # Thin delegate over common_lib.modules.resource_forecasting.
+        # Mounted at /api/v1/resource-forecasting; master flag
+        # resource_forecasting.enabled is OFF by default (fail-closed).
+        {
+            "router": _resource_forecasting_router,
+            "prefix": "/resource-forecasting",
+            "tags": ["Resource Forecasting"],
+            "auth": True,
+            "module": "resource_forecasting",
+            "feature_flag": "resource_forecasting.enabled",
         },
     ]
 

@@ -1395,7 +1395,7 @@ def _spawn_background_tasks(app: FastAPI):
         # P0 declares no tables), so with flags off this is a reported
         # no-op — the report says applied=False with the reason.
         try:
-            from common_lib.modules.hospital_management.core.schema import (
+            from common_lib.modules.app_builder.usecases.apps.hospital_management.core.schema import (
                 ensure_hm_schema,
             )
 
@@ -1660,6 +1660,11 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    # Universal catch-all safety middleware for SSE streaming errors
+    from app.core.sse_safety import SSESafetyMiddleware
+
+    app.add_middleware(SSESafetyMiddleware)
 
     # NOTE: background work (deferred routers, MCP warmup, seeding) is NOT
     # spawned here. It starts from lifespan via _spawn_background_tasks, after

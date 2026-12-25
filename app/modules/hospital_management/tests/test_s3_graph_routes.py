@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.modules.hospital_management.routes import router
-from common_lib.modules.hospital_management.knowledge_graph import query
+from common_lib.modules.app_builder.usecases.apps.hospital_management.knowledge_graph import query
 
 _ROUTES = "app.modules.hospital_management.routes.graph"
 
