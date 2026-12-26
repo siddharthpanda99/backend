@@ -357,6 +357,11 @@ COMMON_LIB_DIR="$(dirname "${BACKEND_DIR}")/Python Libs/common_lib/src"
 VENV_DIR="${BACKEND_DIR}/.venv"
 
 # Activate virtual environment
+# Idempotently bootstrap any missing isolated toolchain venvs from lockfiles.
+if [[ -x "${BACKEND_DIR}/../../scripts/bootstrap_toolchains.sh" ]]; then
+    "${BACKEND_DIR}/../../scripts/bootstrap_toolchains.sh"
+fi
+
 if [[ -f "${VENV_DIR}/bin/activate" ]]; then
     echo "[STARTUP] Activating virtual environment..."
     source "${VENV_DIR}/bin/activate"

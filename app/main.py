@@ -1666,6 +1666,12 @@ def create_app() -> FastAPI:
 
     app.add_middleware(SSESafetyMiddleware)
 
+    # Central API-call logging: one [API_CALL] line (deep-green, dark-red
+    # on >=400) per /api/* request. Registered once — no route touches it.
+    from app.core.api_call_logging import ApiCallLoggingMiddleware
+
+    app.add_middleware(ApiCallLoggingMiddleware)
+
     # NOTE: background work (deferred routers, MCP warmup, seeding) is NOT
     # spawned here. It starts from lifespan via _spawn_background_tasks, after
     # the DB is verified. Spawning import-heavy threads during create_app

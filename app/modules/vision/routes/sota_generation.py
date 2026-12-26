@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+import os
+import threading
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
@@ -518,12 +520,14 @@ async def generate_single_stream(
         return f"data: {json.dumps(payload)}\n\n"
 
     async def _event_stream():
-        yield _sse({
-            "event": "started",
-            "job_id": job_id,
-            "model": request.model,
-            "total_steps": total_steps,
-        })
+        yield _sse(
+            {
+                "event": "started",
+                "job_id": job_id,
+                "model": request.model,
+                "total_steps": total_steps,
+            }
+        )
 
         last_key = None
         while True:
@@ -542,12 +546,28 @@ async def generate_single_stream(
                 return
 
             if cur is None:
-                yield _sse({"event": "error", "job_id": job_id, "message": f"Job {job_id} not found"})
+                yield _sse(
+                    {
+                        "event": "error",
+                        "job_id": job_id,
+                        "message": f"Job {job_id} not found",
+                    }
+                )
                 return
 
-            status = getattr(cur, "status", None) or (cur.get("status") if isinstance(cur, dict) else "running")
-            meta = getattr(cur, "metadata", None) or (cur.get("metadata") if isinstance(cur, dict) else None) or {}
-            result = getattr(cur, "result", None) or (cur.get("result") if isinstance(cur, dict) else None) or {}
+            status = getattr(cur, "status", None) or (
+                cur.get("status") if isinstance(cur, dict) else "running"
+            )
+            meta = (
+                getattr(cur, "metadata", None)
+                or (cur.get("metadata") if isinstance(cur, dict) else None)
+                or {}
+            )
+            result = (
+                getattr(cur, "result", None)
+                or (cur.get("result") if isinstance(cur, dict) else None)
+                or {}
+            )
             progress = getattr(cur, "progress", None)
             if progress is None and isinstance(cur, dict):
                 progress = cur.get("progress")
@@ -556,14 +576,20 @@ async def generate_single_stream(
 
             if status in ("completed", "succeeded"):
                 duration_ms = int((time.monotonic() - started_at) * 1000)
-                yield _sse({
-                    "event": "completed",
-                    "job_id": job_id,
-                    "status": status,
-                    "image_b64": result.get("image_b64") if isinstance(result, dict) else None,
-                    "image_url": result.get("image_url") if isinstance(result, dict) else None,
-                    "duration_ms": duration_ms,
-                })
+                yield _sse(
+                    {
+                        "event": "completed",
+                        "job_id": job_id,
+                        "status": status,
+                        "image_b64": result.get("image_b64")
+                        if isinstance(result, dict)
+                        else None,
+                        "image_url": result.get("image_url")
+                        if isinstance(result, dict)
+                        else None,
+                        "duration_ms": duration_ms,
+                    }
+                )
                 return
 
             if status in ("cancelled", "canceled"):
@@ -571,22 +597,26 @@ async def generate_single_stream(
                 return
 
             if status in ("failed", "error"):
-                err = getattr(cur, "error", None) or (cur.get("error") if isinstance(cur, dict) else "Generation failed")
+                err = getattr(cur, "error", None) or (
+                    cur.get("error") if isinstance(cur, dict) else "Generation failed"
+                )
                 yield _sse({"event": "error", "job_id": job_id, "message": str(err)})
                 return
 
             key = (status, progress, step, bool(preview_b64))
             if key != last_key:
                 last_key = key
-                yield _sse({
-                    "event": "progress",
-                    "job_id": job_id,
-                    "status": status,
-                    "step": step,
-                    "total_steps": total_steps,
-                    "progress": progress,
-                    "preview_b64": preview_b64,
-                })
+                yield _sse(
+                    {
+                        "event": "progress",
+                        "job_id": job_id,
+                        "status": status,
+                        "step": step,
+                        "total_steps": total_steps,
+                        "progress": progress,
+                        "preview_b64": preview_b64,
+                    }
+                )
 
             await asyncio.sleep(0.35)
 
@@ -605,17 +635,145 @@ async def generate_single_stream(
 # ComfyUI Hub Generative Workflows (28 verified YAMLs + SSE streaming runner)
 # ---------------------------------------------------------------------------
 
-_COMFY_HUB_DIR = (
-    "/home/siddharth/Documents/Dev/agentic-platform/"
-    "Backend Monorepo/Python Libs/common_lib/src/common_lib/templates/workflows"
-)
+# Permanent isolated workflow runner service (no script/shim).
+# Owner directive: comfy_hub workflow definitions are read from the DB
+# (workflow_definitions, synced from YAML authoring sources by
+# common_lib/scripts/sync_workflows_to_db.py) — never globbed from disk
+# at runtime. The worker receives a transient JSON definition written
+# from the DB row into the run's own outdir.
+_ISOLATED_WORKER_MODULE = "common_lib.modules.workflows.services.isolated_runner"
+
+
+def _normalize_comfy_hub_id(raw: str) -> str:
+    """Normalize a comfy_hub workflow id or legacy filename to its DB id.
+
+    Accepts ``comfy_hub_<name>`` and ``comfy_hub_<name>.workflow.yaml``.
+    Rejects path separators/traversal and non-comfy_hub ids with HTTP 400.
+    """
+    import re
+
+    value = (raw or "").strip()
+    if (
+        not value
+        or "/" in value
+        or "\\" in value
+        or ".." in value
+        or value.startswith("comfy_hub_.")
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Only comfy_hub_<name> workflows are allowed",
+        )
+    if value.endswith(".workflow.yaml"):
+        value = value[: -len(".workflow.yaml")]
+    elif value.endswith((".yaml", ".yml", ".json")):
+        raise HTTPException(
+            status_code=400,
+            detail="Only comfy_hub_<name> workflows are allowed",
+        )
+    if not value.startswith("comfy_hub_") or not re.fullmatch(
+        r"comfy_hub_[A-Za-z0-9][A-Za-z0-9_-]*", value
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Only comfy_hub_<name> workflows are allowed",
+        )
+    return value
+
+
+def _fetch_comfy_hub_definitions(session: Any) -> List[Any]:
+    """Return ACTIVE comfy_hub_* rows from ``workflow_definitions``, by id."""
+    from sqlmodel import col, select
+
+    from common_lib.modules.workflows.standard.models.definition import (
+        WorkflowDefinitionRecord,
+    )
+
+    stmt = (
+        select(WorkflowDefinitionRecord)
+        .where(col(WorkflowDefinitionRecord.id).like("comfy_hub_%"))
+        .where(WorkflowDefinitionRecord.status == "ACTIVE")
+        .order_by(col(WorkflowDefinitionRecord.id))
+    )
+    return list(session.exec(stmt).all())
+
+
+def _fetch_comfy_hub_definition(session: Any, workflow_id: str) -> Optional[Any]:
+    """Return one ACTIVE comfy_hub row by id, or None (no disk fallback)."""
+    from sqlmodel import select
+
+    from common_lib.modules.workflows.standard.models.definition import (
+        WorkflowDefinitionRecord,
+    )
+
+    stmt = select(WorkflowDefinitionRecord).where(
+        WorkflowDefinitionRecord.id == workflow_id,
+        WorkflowDefinitionRecord.status == "ACTIVE",
+    )
+    return session.exec(stmt).first()
+
+
+def _coerce_definition(row: Any) -> Dict[str, Any]:
+    definition = getattr(row, "definition", None)
+    if isinstance(definition, str):
+        try:
+            parsed = json.loads(definition)
+        except ValueError:
+            parsed = {}
+        return parsed if isinstance(parsed, dict) else {}
+    return definition if isinstance(definition, dict) else {}
+
+
+def _comfy_hub_list_item(row: Any) -> Dict[str, Any]:
+    """Build the frontend list shape from one DB row (definition-first)."""
+    data = _coerce_definition(row)
+    workflow_id = str(getattr(row, "id", "") or data.get("id") or "")
+    raw_nodes = data.get("nodes") or []
+    node_list: List[Dict[str, Any]] = []
+    for idx, n in enumerate(raw_nodes):
+        if isinstance(n, dict):
+            node_list.append(
+                {
+                    "id": str(n.get("id") or n.get("node_id") or f"step_{idx + 1}"),
+                    "name": str(
+                        n.get("name")
+                        or n.get("title")
+                        or n.get("id")
+                        or f"Step {idx + 1}"
+                    ),
+                    "type": str(n.get("type") or n.get("node_type") or "node"),
+                }
+            )
+    fallback_name = (
+        workflow_id.removeprefix("comfy_hub_").replace("_", " ").title() or workflow_id
+    )
+    return {
+        "id": workflow_id,
+        "filename": f"{workflow_id}.workflow.yaml",
+        "name": data.get("name") or getattr(row, "name", None) or fallback_name,
+        "description": data.get("description")
+        or getattr(row, "description", None)
+        or "",
+        "parameters": data.get("parameters")
+        or getattr(row, "input_schema", None)
+        or {},
+        "node_count": len(raw_nodes),
+        "nodes": node_list,
+    }
+
+
 _GPU_LOCK_PATH = "/tmp/opencode/gpu_test.lock"
 
 
 class ComfyHubRunRequest(BaseModel):
-    workflow: str = Field(..., description="Filename e.g. comfy_hub_zimage_t2i.workflow.yaml")
+    workflow: str = Field(
+        ..., description="Filename e.g. comfy_hub_zimage_t2i.workflow.yaml"
+    )
     overrides: Dict[str, Any] = Field(default_factory=dict)
-    force_break_lock: bool = Field(default=False, description="Terminate the previous lock holder and break /tmp/opencode/gpu_test.lock")
+    force_break_lock: bool = Field(
+        default=False,
+        description="Terminate the previous lock holder and break /tmp/opencode/gpu_test.lock",
+    )
     flags: List[str] = Field(
         default_factory=lambda: [
             "image_processing.checkpoint_bundle.enabled",
@@ -644,41 +802,89 @@ async def serve_generated_asset(wf_folder: str, ts: str, filename: str):
     return FileResponse(path)
 
 
+@router.get("/comfy-hub/image-models")
+async def list_comfy_hub_image_models() -> Dict[str, Any]:
+    """List image-generation models and families directly from DB ``model_definitions``."""
+    from sqlmodel import select
+
+    from common_lib.modules.ai_models.models import ModelDefinitionRecord
+    from common_lib.modules.data_storage.database.connection import get_session
+
+    with next(get_session()) as session:
+        stmt = select(ModelDefinitionRecord).where(
+            ModelDefinitionRecord.modality == "image_gen"
+        )
+        rows = list(session.exec(stmt).all())
+
+    models: List[Dict[str, Any]] = []
+    families: set[str] = set()
+    for r in rows:
+        fam = (r.display_group or "").strip() or None
+        if fam:
+            families.add(fam)
+        arts = r.artifacts if isinstance(r.artifacts, dict) else {}
+        models.append(
+            {
+                "id": r.id,
+                "name": r.name or r.id,
+                "family": fam,
+                "local_path": arts.get("local_path"),
+            }
+        )
+    models.sort(key=lambda m: (m["family"] or "", m["id"]))
+    return {"families": sorted(families), "models": models}
+
+
 @router.get("/comfy-hub/workflows")
 async def list_comfy_hub_workflows() -> Dict[str, Any]:
-    """List all verified comfy_hub_*.yaml generative workflows with their parameter schemas."""
-    import glob
-    import os
-    import yaml
+    """List ACTIVE comfy_hub workflows from the DB (workflow_definitions).
 
-    paths = sorted(glob.glob(os.path.join(_COMFY_HUB_DIR, "comfy_hub_*.workflow.yaml")))
-    workflows: List[Dict[str, Any]] = []
-    for p in paths:
-        fname = os.path.basename(p)
-        try:
-            with open(p, encoding="utf-8") as fh:
-                data = yaml.safe_load(fh) or {}
-        except Exception:  # noqa: BLE001
-            data = {}
-        raw_nodes = data.get("nodes") or []
-        node_list: List[Dict[str, Any]] = []
-        for idx, n in enumerate(raw_nodes):
-            if isinstance(n, dict):
-                node_list.append({
-                    "id": str(n.get("id") or n.get("node_id") or f"step_{idx + 1}"),
-                    "name": str(n.get("name") or n.get("title") or n.get("id") or f"Step {idx + 1}"),
-                    "type": str(n.get("type") or n.get("node_type") or "node"),
-                })
-        workflows.append({
-            "id": fname.replace(".workflow.yaml", ""),
-            "filename": fname,
-            "name": data.get("name") or fname.replace("comfy_hub_", "").replace(".workflow.yaml", "").replace("_", " ").title(),
-            "description": data.get("description") or "",
-            "parameters": data.get("parameters") or {},
-            "node_count": len(raw_nodes),
-            "nodes": node_list,
-        })
+    DB is the SSOT at runtime; YAML files under templates/workflows are
+    only authoring/seed sources for the sync script.
+    """
+    from common_lib.modules.data_storage.database.connection import get_session
+
+    with next(get_session()) as session:
+        rows = _fetch_comfy_hub_definitions(session)
+        workflows = [_comfy_hub_list_item(row) for row in rows]
     return {"count": len(workflows), "workflows": workflows}
+
+
+_COMFY_HUB_SYNC_LOCK = threading.Lock()
+
+
+@router.post("/comfy-hub/sync")
+async def sync_comfy_hub_workflows() -> Dict[str, Any]:
+    """Upsert on-disk comfy_hub YAMLs into ``workflow_definitions`` (DB SSOT).
+
+    Thin delegate to the shared common_lib sync function; templates-dir
+    resolution happens there. Non-blocking lock guard: 409 if a sync is
+    already running.
+    """
+    if not _COMFY_HUB_SYNC_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="sync already in progress")
+    try:
+        from common_lib.modules.workflows.standard.registry.comfy_hub_sync import (
+            sync_comfy_hub_definitions,
+        )
+
+        report = sync_comfy_hub_definitions()
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("comfy-hub sync failed")
+        raise HTTPException(status_code=500, detail=f"sync failed: {exc}") from exc
+    finally:
+        _COMFY_HUB_SYNC_LOCK.release()
+    return {
+        "inserted": report["inserted"],
+        "updated": report["updated"],
+        "skipped": report["skipped"],
+        "failed": report["failed"],
+        "ids": report["ids"],
+        "errors": report["errors"],
+        "synced_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 @router.post("/comfy-hub/run/stream")
@@ -686,32 +892,51 @@ async def run_comfy_hub_workflow_stream(
     body: ComfyHubRunRequest,
     raw_request: Request,
 ):
-    """Run a verified comfy_hub_*.yaml workflow with live SSE progress & VRAM telemetry."""
+    """Run a comfy_hub workflow (DB-sourced) with live SSE progress & VRAM telemetry."""
     import asyncio
     import base64
     import os
     import subprocess
     import threading
     import time
-    import yaml
     from fastapi.responses import StreamingResponse
 
-    fname = os.path.basename(body.workflow)
-    if not fname.startswith("comfy_hub_") or not fname.endswith(".workflow.yaml"):
-        raise HTTPException(status_code=400, detail="Only comfy_hub_*.workflow.yaml workflows are allowed")
-    yaml_path = os.path.join(_COMFY_HUB_DIR, fname)
-    if not os.path.isfile(yaml_path):
-        raise HTTPException(status_code=404, detail=f"Workflow {fname} not found")
+    from common_lib.modules.data_storage.database.connection import get_session
+
+    workflow_id = _normalize_comfy_hub_id(body.workflow)
+    # Frontend/SSE compat: legacy filename form is preserved in events.
+    fname = f"{workflow_id}.workflow.yaml"
+    with next(get_session()) as session:
+        row = _fetch_comfy_hub_definition(session, workflow_id)
+        if row is None:
+            raise HTTPException(
+                status_code=404, detail=f"Workflow {workflow_id} not found"
+            )
+        definition_dict = _coerce_definition(row)
+    if not definition_dict:
+        raise HTTPException(
+            status_code=404, detail=f"Workflow {workflow_id} has no definition in DB"
+        )
 
     def _sse(payload: Dict[str, Any]) -> str:
         return f"data: {json.dumps(payload)}\n\n"
 
     def _vram() -> tuple[int, int]:
         try:
-            out = subprocess.run(
-                ["nvidia-smi", "--query-gpu=memory.used,memory.free", "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, timeout=5,
-            ).stdout.strip().splitlines()[0]
+            out = (
+                subprocess.run(
+                    [
+                        "nvidia-smi",
+                        "--query-gpu=memory.used,memory.free",
+                        "--format=csv,noheader,nounits",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                .stdout.strip()
+                .splitlines()[0]
+            )
             u, f = [x.strip() for x in out.split(",")]
             return int(u), int(f)
         except Exception:  # noqa: BLE001
@@ -736,16 +961,19 @@ async def run_comfy_hub_workflow_stream(
                     lock_info = lk.read().strip()[:300]
             except OSError:
                 pass
-            yield _sse({
-                "event": "lock_conflict",
-                "lock_info": lock_info,
-                "message": "GPU lock is currently held by another workflow run.",
-            })
+            yield _sse(
+                {
+                    "event": "lock_conflict",
+                    "lock_info": lock_info,
+                    "message": "GPU lock is currently held by another workflow run.",
+                }
+            )
             return
 
         if os.path.exists(_GPU_LOCK_PATH) and body.force_break_lock:
             import re as _re
             import signal as _signal
+
             try:
                 with open(_GPU_LOCK_PATH, encoding="utf-8") as lk:
                     content = lk.read()
@@ -755,14 +983,26 @@ async def run_comfy_hub_workflow_stream(
                     if old_pid != os.getpid():
                         try:
                             os.kill(old_pid, _signal.SIGTERM)
-                            yield _sse({"event": "log", "workflow": fname, "line": f"[lock] Sent SIGTERM to previous pid={old_pid}"})
+                            yield _sse(
+                                {
+                                    "event": "log",
+                                    "workflow": fname,
+                                    "line": f"[lock] Sent SIGTERM to previous pid={old_pid}",
+                                }
+                            )
                         except OSError:
                             pass
             except OSError:
                 pass
             try:
                 os.remove(_GPU_LOCK_PATH)
-                yield _sse({"event": "log", "workflow": fname, "line": "[lock] Previous GPU lock broken"})
+                yield _sse(
+                    {
+                        "event": "log",
+                        "workflow": fname,
+                        "line": "[lock] Previous GPU lock broken",
+                    }
+                )
             except OSError:
                 pass
 
@@ -771,7 +1011,12 @@ async def run_comfy_hub_workflow_stream(
                 lk.write(f"api-runner workflow={fname} started={time.time()}\n")
             lock_acquired = True
         except FileExistsError:
-            yield _sse({"event": "lock_conflict", "message": "GPU lock is currently held by another workflow run."})
+            yield _sse(
+                {
+                    "event": "lock_conflict",
+                    "message": "GPU lock is currently held by another workflow run.",
+                }
+            )
             return
 
         result_box: Dict[str, Any] = {"done": False, "error": None, "image_b64": None}
@@ -781,18 +1026,37 @@ async def run_comfy_hub_workflow_stream(
         def _resolve_worker_python(wf_name: str) -> str:
             import fnmatch
             import sys
-            cfg_path = "/home/siddharth/Documents/Dev/agentic-platform/resources/workflow_venvs.json"
+
+            repo_root = "/home/siddharth/Documents/Dev/agentic-platform"
+            cfg_path = os.path.join(repo_root, "resources", "workflow_venvs.json")
             if os.path.isfile(cfg_path):
                 try:
                     with open(cfg_path, encoding="utf-8") as cf:
                         vcfg = json.load(cf)
-                    profiles = vcfg.get("profiles") or {}
+                    raw_profiles = vcfg.get("profiles") or {}
+                    profiles = {
+                        k: (v if os.path.isabs(v) else os.path.join(repo_root, v))
+                        for k, v in raw_profiles.items()
+                        if isinstance(v, str)
+                    }
+                    model_overrides = vcfg.get("model_overrides") or {}
                     overrides = vcfg.get("workflow_overrides") or {}
                     chosen = None
-                    for pat, target in overrides.items():
-                        if fnmatch.fnmatch(wf_name, pat):
-                            chosen = profiles.get(target, target)
+                    req_overrides = body.overrides or {}
+                    for mkey in ("bg_model", "cutout_generator", "model"):
+                        mval = req_overrides.get(mkey)
+                        if isinstance(mval, str) and mval:
+                            for pat, target in model_overrides.items():
+                                if fnmatch.fnmatch(mval, pat):
+                                    chosen = profiles.get(target, target)
+                                    break
+                        if chosen:
                             break
+                    if not chosen:
+                        for pat, target in overrides.items():
+                            if fnmatch.fnmatch(wf_name, pat):
+                                chosen = profiles.get(target, target)
+                                break
                     if not chosen:
                         default_key = vcfg.get("default")
                         chosen = profiles.get(default_key, default_key)
@@ -805,7 +1069,6 @@ async def run_comfy_hub_workflow_stream(
 
         worker_python = _resolve_worker_python(fname)
 
-        driver_script = "/tmp/opencode/mt_run_yaml.py"
         wf_folder = fname.replace(".workflow.yaml", "")
         ts_folder = time.strftime("%Y%m%d_%H%M%S")
         outdir = os.path.join(
@@ -814,25 +1077,27 @@ async def run_comfy_hub_workflow_stream(
             ts_folder,
         )
         os.makedirs(outdir, exist_ok=True)
+        # Transient execution artifact generated from the DB row at request
+        # time (not a source file) — the worker loads it by suffix.
+        yaml_path = os.path.join(outdir, "workflow_definition.json")
+        with open(yaml_path, "w", encoding="utf-8") as fh:
+            json.dump(definition_dict, fh)
 
-        env = dict(os.environ)
-        env.update({
-            "YAML_PATH": yaml_path,
-            "GOLDEN_PNG": "",
-            "OUTDIR": outdir,
-            "NODE_ID": "",
-            "FLAGS_CSV": ",".join(body.flags or []),
-            "OVERRIDES_JSON": json.dumps(body.overrides or {}),
-            "PYTHONPATH": "/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src",
-        })
-
-        proc = subprocess.Popen(
-            [worker_python, driver_script],
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
+        from common_lib.modules.workflows.services.isolated_runner import (
+            IsolatedRunConfig,
+            IsolatedWorkflowDispatcher,
         )
+
+        dispatcher = IsolatedWorkflowDispatcher(
+            python_path="/home/siddharth/Documents/Dev/agentic-platform/Backend Monorepo/Python Libs/common_lib/src"
+        )
+        run_config = IsolatedRunConfig(
+            yaml_path=yaml_path,
+            outdir=outdir,
+            flags=list(body.flags or []),
+            overrides=dict(body.overrides or {}),
+        )
+        proc = dispatcher.spawn(run_config, python_executable=worker_python)
 
         import queue as _queue
 
@@ -875,14 +1140,16 @@ async def run_comfy_hub_workflow_stream(
                     u, f = _vram()
                     if u > peak_vram[0]:
                         peak_vram[0] = u
-                    yield _sse({
-                        "event": "progress",
-                        "workflow": fname,
-                        "elapsed_s": round(time.time() - t_start, 1),
-                        "vram_used_mib": u,
-                        "vram_free_mib": f,
-                        "ram_avail_mb": _ram_mb(),
-                    })
+                    yield _sse(
+                        {
+                            "event": "progress",
+                            "workflow": fname,
+                            "elapsed_s": round(time.time() - t_start, 1),
+                            "vram_used_mib": u,
+                            "vram_free_mib": f,
+                            "ram_avail_mb": _ram_mb(),
+                        }
+                    )
                     await asyncio.sleep(0.5)
 
             wall_s = round(time.time() - t_start, 1)
@@ -900,23 +1167,31 @@ async def run_comfy_hub_workflow_stream(
                 with open(out_png, "rb") as fh:
                     img_b64 = base64.b64encode(fh.read()).decode("ascii")
                 output_url = f"/api/v1/vision/sota/generated-assets/{wf_folder}/{ts_folder}/output.png"
-                yield _sse({
-                    "event": "completed",
-                    "workflow": fname,
-                    "image_b64": img_b64,
-                    "output_path": out_png,
-                    "output_url": output_url,
-                    "wall_s": meta.get("wall_s", wall_s),
-                    "peak_vram_mib": meta.get("peak_vram_mib", peak_vram[0]),
-                })
+                yield _sse(
+                    {
+                        "event": "completed",
+                        "workflow": fname,
+                        "image_b64": img_b64,
+                        "output_path": out_png,
+                        "output_url": output_url,
+                        "wall_s": meta.get("wall_s", wall_s),
+                        "peak_vram_mib": meta.get("peak_vram_mib", peak_vram[0]),
+                    }
+                )
             else:
-                err_msg = str(meta.get("error") or meta.get("status") or f"Process exited with code {proc.returncode}")
-                yield _sse({
-                    "event": "error",
-                    "workflow": fname,
-                    "message": err_msg[:800],
-                    "wall_s": wall_s,
-                })
+                err_msg = str(
+                    meta.get("error")
+                    or meta.get("status")
+                    or f"Process exited with code {proc.returncode}"
+                )
+                yield _sse(
+                    {
+                        "event": "error",
+                        "workflow": fname,
+                        "message": err_msg[:800],
+                        "wall_s": wall_s,
+                    }
+                )
         finally:
             if proc.poll() is None:
                 proc.terminate()
@@ -929,7 +1204,11 @@ async def run_comfy_hub_workflow_stream(
     return StreamingResponse(
         _stream(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
