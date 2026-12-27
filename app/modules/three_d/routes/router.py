@@ -425,4 +425,148 @@ async def status():
     }
 
 
+# ── Checkpointed Image→3D Pipeline (human-in-the-loop per stage) ──────
+# Thin transport over common_lib.modules.three_d.checkpoint_pipeline.
+# Stage failures return HTTP 200 with the stage marked `failed` + `error`
+# (consistent with this router's status-in-body style for /generate).
+
+
+class PipelineStartRequest(BaseModel):
+    image_url: str
+    params: Dict[str, Any] = {}
+
+
+class PipelineApproveRequest(BaseModel):
+    stage: str
+    params: Dict[str, Any] = {}
+
+
+class PipelineRedoRequest(BaseModel):
+    stage: str
+    params: Dict[str, Any] = {}
+
+
+class PipelineExportRequest(BaseModel):
+    formats: List[str] = ["glb"]
+
+
+def _pipeline_guard():
+    """Feature-flag gate following this router's existing pattern."""
+    if not THREE_D_ENABLED.is_enabled() or not THREE_D_GENERATION.is_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="ThreeD pipeline is not enabled (THREE_D_ENABLED/THREE_D_GENERATION).",
+        )
+
+
+@router.post("/pipeline/start")
+async def pipeline_start(request: PipelineStartRequest):
+    """Create a checkpoint session and run stage 1 (cutout)."""
+    import asyncio as _asyncio
+
+    _pipeline_guard()
+    from common_lib.modules.three_d.checkpoint_pipeline import start_session
+
+    try:
+        return await _asyncio.to_thread(
+            start_session, request.image_url, request.params
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/pipeline/{session_id}/approve")
+async def pipeline_approve(session_id: str, request: PipelineApproveRequest):
+    """Approve current stage; runs the next stage (or completes at rig)."""
+    import asyncio as _asyncio
+
+    _pipeline_guard()
+    from common_lib.modules.three_d.checkpoint_pipeline import approve_stage
+
+    try:
+        return await _asyncio.to_thread(
+            approve_stage, session_id, request.stage, request.params or None
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except (ValueError, PermissionError) as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.post("/pipeline/{session_id}/redo")
+async def pipeline_redo(session_id: str, request: PipelineRedoRequest):
+    """Re-run a stage with merged params (later stages reset to pending)."""
+    import asyncio as _asyncio
+
+    _pipeline_guard()
+    from common_lib.modules.three_d.checkpoint_pipeline import redo_stage
+
+    try:
+        return await _asyncio.to_thread(
+            redo_stage, session_id, request.stage, request.params
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.get("/pipeline/{session_id}")
+async def pipeline_get(session_id: str):
+    """Full checkpoint session state."""
+    _pipeline_guard()
+    from common_lib.modules.three_d.checkpoint_pipeline import get_session
+
+    try:
+        return get_session(session_id)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/pipeline/{session_id}/export")
+async def pipeline_export(session_id: str, request: PipelineExportRequest):
+    """Export the approved rigged mesh (glb/obj/stl; fbx reported failed if unavailable)."""
+    import asyncio as _asyncio
+
+    _pipeline_guard()
+    from common_lib.modules.three_d.checkpoint_pipeline import export_session
+
+    try:
+        return await _asyncio.to_thread(export_session, session_id, request.formats)
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except PermissionError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.get("/pipeline/{session_id}/file/{stage_id}")
+async def pipeline_file(session_id: str, stage_id: str):
+    """Serve a stage output file (path-traversal safe fallback; primary
+    serving is the existing /generated static mount)."""
+    from pathlib import Path as _Path
+
+    from fastapi.responses import FileResponse as _FileResponse
+
+    from common_lib.modules.three_d.checkpoint_pipeline import (
+        CHECKPOINTS_DIR,
+        load_session,
+    )
+
+    session = load_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="session not found")
+    stage = next((s for s in session["stages"] if s["id"] == stage_id), None)
+    if stage is None or not stage.get("output_path"):
+        raise HTTPException(status_code=404, detail="stage output not found")
+    path = _Path(stage["output_path"]).resolve()
+    root = CHECKPOINTS_DIR.resolve()
+    if root not in path.parents and path != root:
+        raise HTTPException(status_code=403, detail="path outside checkpoint dir")
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="output file missing")
+    return _FileResponse(path)
+
+
 __all__ = ["router"]
