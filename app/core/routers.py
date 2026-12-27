@@ -1781,6 +1781,50 @@ def register_routers(
 
         return router
 
+    def _project_requirements_router():
+        """Project Management requirements orchestrator router.
+
+        Mounted at /api/v1/project. All business logic lives in
+        common_lib.modules.project_management.requirements. Feature-flag gated
+        by PROJECT_PLANNING_AI_ORCHESTRATOR (OFF by default, fail-closed).
+        """
+        from app.modules.project_management.routes.requirements_routes import router
+
+        return router
+
+    def _project_change_router():
+        """Project Management change management router.
+
+        Mounted at /api/v1/project/change. All business logic lives in
+        common_lib.modules.project_management.requirements. Feature-flag gated
+        by PROJECT_PLANNING_AI_ORCHESTRATOR.
+        """
+        from app.modules.project_management.routes.change_routes import router
+
+        return router
+
+    def _project_sprint_router():
+        """Project Management sprint execution router.
+
+        Mounted at /api/v1/project/sprint. All business logic lives in
+        common_lib.modules.project_management.requirements. Feature-flag gated
+        by PROJECT_PLANNING_AI_ORCHESTRATOR.
+        """
+        from app.modules.project_management.routes.sprint_routes import router
+
+        return router
+
+    def _project_risk_router():
+        """Project Management risk & issue register router.
+
+        Mounted at /api/v1/project/risk. All business logic lives in
+        common_lib.modules.project_management.requirements. Feature-flag gated
+        by PROJECT_PLANNING_AI_ORCHESTRATOR.
+        """
+        from app.modules.project_management.routes.risk_routes import router
+
+        return router
+
     def _pm_project_routes_router():
         """Canonical project CRUD (field-secured). Alias mount for /api/v1/projects."""
         from app.modules.project_management.routes.project_routes import router
@@ -4102,6 +4146,42 @@ def register_routers(
             "tags": ["Project Management"],
             "auth": True,
             "module": "project_management",
+        },
+        # ── Project Management Requirements Orchestrator ───────────────────────────
+        {
+            "router": _project_requirements_router,
+            "prefix": "/project",
+            "tags": ["Project Management — Requirements"],
+            "auth": True,
+            "module": "project_management",
+            "feature_flag": "PROJECT_PLANNING_AI_ORCHESTRATOR",
+        },
+        # ── Project Management Change Management ───────────────────────────
+        {
+            "router": _project_change_router,
+            "prefix": "/project/change",
+            "tags": ["Project Management — Change"],
+            "auth": True,
+            "module": "project_management",
+            "feature_flag": "PROJECT_PLANNING_AI_ORCHESTRATOR",
+        },
+        # ── Project Management Sprint Execution ───────────────────────────
+        {
+            "router": _project_sprint_router,
+            "prefix": "/project/sprint",
+            "tags": ["Project Management — Sprint"],
+            "auth": True,
+            "module": "project_management",
+            "feature_flag": "PROJECT_PLANNING_AI_ORCHESTRATOR",
+        },
+        # ── Project Management Risk & Issue Register ───────────────────────────
+        {
+            "router": _project_risk_router,
+            "prefix": "/project/risk",
+            "tags": ["Project Management — Risk"],
+            "auth": True,
+            "module": "project_management",
+            "feature_flag": "PROJECT_PLANNING_AI_ORCHESTRATOR",
         },
         # ── Secrets Manager ───────────────────────────
         *_secrets_manager_routers(),
