@@ -665,4 +665,65 @@ def generate_final_report(payload: FinalReportCreateRequest) -> FinalReportRead:
         raise _translate(exc)
 
 
+
+class QnaSessionCreateRequest(BaseModel):
+    project_id: str | None = None
+    doc_id: str
+    topic: str | None = None
+    mode: str = "manual"
+    workflow_config: dict[str, Any] | None = None
+
+
+class QnaAnswerRequest(BaseModel):
+    question_id: str
+    answer_text: str
+
+
+@router.post("/requirements/qna-sessions", tags=["Project Management — Requirements"])
+def start_qna_session(payload: QnaSessionCreateRequest) -> dict[str, Any]:
+    try:
+        return _service.start_qna_session(project_id=payload.project_id, doc_id=payload.doc_id, topic=payload.topic, mode=payload.mode, workflow_config=payload.workflow_config)
+    except RequirementsError as exc:
+        raise _translate(exc)
+
+
+@router.get("/requirements/qna-sessions/{session_id}/next", tags=["Project Management — Requirements"])
+def get_next_qna_question(session_id: str) -> dict[str, Any]:
+    try:
+        return _service.get_next_question(session_id)
+    except RequirementsError as exc:
+        raise _translate(exc)
+
+
+@router.post("/requirements/qna-sessions/{session_id}/answers", tags=["Project Management — Requirements"])
+def submit_qna_answer(session_id: str, payload: QnaAnswerRequest) -> dict[str, Any]:
+    try:
+        return _service.submit_answer_to_session(session_id, payload.question_id, payload.answer_text)
+    except RequirementsError as exc:
+        raise _translate(exc)
+
+
+@router.post("/requirements/qna-sessions/{session_id}/auto-step", tags=["Project Management — Requirements"])
+def auto_step_qna_session(session_id: str) -> dict[str, Any]:
+    try:
+        return _service.auto_step_qna_session(session_id)
+    except RequirementsError as exc:
+        raise _translate(exc)
+
+
+@router.post("/requirements/qna-sessions/{session_id}/finish", tags=["Project Management — Requirements"])
+def finish_qna_session(session_id: str) -> dict[str, Any]:
+    try:
+        return _service.finish_qna_session(session_id)
+    except RequirementsError as exc:
+        raise _translate(exc)
+
+
+@router.get("/requirements/{doc_id}/consolidated", tags=["Project Management — Requirements"])
+def get_consolidated_requirements_doc(doc_id: str, project_id: str | None = Query(default=None)) -> dict[str, Any]:
+    try:
+        return _service.get_consolidated_requirements_doc(project_id=project_id, doc_id=doc_id)
+    except RequirementsError as exc:
+        raise _translate(exc)
+
 __all__ = ["router"]

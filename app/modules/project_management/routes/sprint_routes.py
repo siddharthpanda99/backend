@@ -25,6 +25,7 @@ from common_lib.modules.project_management.requirements.schemas import (
     RetrospectiveSprintResult,
     SprintExecutionCreate,
     SprintExecutionRead,
+    RecordStandupResult,
     StandupCreate,
     StandupRead,
     StartSprintResult,
