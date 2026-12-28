@@ -1,0 +1,98 @@
+"""CLI / script execution routes for platform_controls.
+
+Thin transport layer — all business logic lives in
+``common_lib.modules.platform_controls.cli.cli_service.CLIService``.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from common_lib.modules.platform_controls.cli.cli_service import CLIService
+
+logger = __import__("logging").getLogger(__name__)
+
+router = APIRouter(tags=["Platform Controls — CLI"])
+
+_service = CLIService()
+
+
+class ExecuteScriptRequest(BaseModel):
+    script: str = Field(..., description="The shell script to execute.")
+    interpreter: str = Field("bash", description="bash, sh, zsh, python3, python.")
+    timeout: int = Field(30, ge=1, le=300, description="Max seconds (1–300).")
+    cwd: str | None = Field(None, description="Working directory.")
+    env: dict[str, str] | None = Field(None, description="Extra env vars.")
+    user_id: str = Field("", description="Calling user id (audit).")
+
+
+class ExecuteScriptResponse(BaseModel):
+    ok: bool
+    returncode: int
+    stdout: str
+    stderr: str
+    duration_ms: int
+    interpreter: str
+    timed_out: bool
+    error: str | None = None
+
+
+@router.post(
+    "/cli/execute",
+    summary="Execute a shell script",
+    description="Run a bash/sh/zsh/python3 script with timeout, cwd, and env control. Feature-flag gated.",
+    response_model=ExecuteScriptResponse,
+)
+def execute_script(req: ExecuteScriptRequest) -> ExecuteScriptResponse:
+    try:
+        result = _service.execute_script(
+            script=req.script,
+            interpreter=req.interpreter,
+            timeout=req.timeout,
+            cwd=req.cwd,
+            env=req.env,
+            user_id=req.user_id,
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.exception("execute_script endpoint failed")
+        raise HTTPException(status_code=500, detail=str(exc))
+    if not result.get("ok", False):
+        raise HTTPException(
+            status_code=400, detail=result.get("error", "script failed")
+        )
+    return ExecuteScriptResponse(
+        ok=result.get("ok", False),
+        returncode=result.get("returncode", -1),
+        stdout=result.get("stdout", ""),
+        stderr=result.get("stderr", ""),
+        duration_ms=result.get("duration_ms", 0),
+        interpreter=result.get("interpreter", req.interpreter),
+        timed_out=result.get("timed_out", False),
+        error=result.get("error"),
+    )
+
+
+@router.get(
+    "/cli/interpreters",
+    summary="List available interpreters",
+    description="List shell interpreters present on this host.",
+    response_model=dict[str, Any],
+)
+def list_interpreters() -> dict[str, Any]:
+    return _service.list_available_interpreters()
+
+
+@router.get(
+    "/cli/health",
+    summary="CLI submodule health",
+    description="Return CLI feature-flag state and available interpreters.",
+    response_model=dict[str, Any],
+)
+def cli_health() -> dict[str, Any]:
+    return _service.health()
+
+
+__all__ = ["router"]

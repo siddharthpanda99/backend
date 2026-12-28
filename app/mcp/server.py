@@ -131,6 +131,7 @@ from app.mcp.tools.cognitive_runtime import register_cognitive_runtime_tools
 from app.mcp.tools.cli_investigation import register_cli_investigation_tools
 from app.mcp.tools.entity_studio import register_entity_studio_tools
 from app.mcp.tools.app_builder import register_app_builder_tools
+from app.mcp.tools.platform_controls import register_platform_controls_tools
 
 # Setup MCP-specific logging
 logging.basicConfig(level=logging.INFO)
@@ -265,6 +266,7 @@ register_cognitive_runtime_tools(mcp_server)
 register_cli_investigation_tools(mcp_server)
 register_entity_studio_tools(mcp_server)
 register_app_builder_tools(mcp_server)
+register_platform_controls_tools(mcp_server)
 
 # 3. Register Modular Resources
 register_cognitive_resources(mcp_server)
