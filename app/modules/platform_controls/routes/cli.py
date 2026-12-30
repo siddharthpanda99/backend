@@ -95,4 +95,42 @@ def cli_health() -> dict[str, Any]:
     return _service.health()
 
 
+class RunGoalRequest(BaseModel):
+    goal: str = Field(..., description="Natural-language goal to plan and execute.")
+    cwd: str | None = Field(None, description="Optional working directory.")
+    auto_confirm: bool = Field(
+        False, description="Set true to execute high-risk shell steps without pausing."
+    )
+    user_id: str = Field("", description="Calling user id (audit).")
+
+
+@router.get(
+    "/skills",
+    summary="List base computer-use skills",
+    description="Return the atomic skills catalog (apps, mouse, keyboard, screen, cli).",
+    response_model=dict[str, Any],
+)
+def get_skills() -> dict[str, Any]:
+    from common_lib.modules.platform_controls.skills import list_skills
+
+    return list_skills()
+
+
+@router.post(
+    "/agent/run",
+    summary="Plan and run a natural-language goal using base skills",
+    description="Translates a goal into base skill calls and executes safe steps (or pauses for confirmation).",
+    response_model=dict[str, Any],
+)
+def agent_run(req: RunGoalRequest) -> dict[str, Any]:
+    from common_lib.modules.platform_controls.skills import run_goal
+
+    return run_goal(
+        goal=req.goal,
+        cwd=req.cwd,
+        auto_confirm=req.auto_confirm,
+        user_id=req.user_id,
+    )
+
+
 __all__ = ["router"]

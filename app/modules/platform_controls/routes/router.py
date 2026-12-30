@@ -34,6 +34,7 @@ from app.modules.platform_controls.routes.catalog import router as catalog_route
 from app.modules.platform_controls.routes.cli import router as cli_router
 from app.modules.platform_controls.routes.commands import router as commands_router
 from app.modules.platform_controls.routes.desktop import router as desktop_router
+from app.modules.platform_controls.routes.diagnostics import router as diagnostics_router
 from app.modules.platform_controls.routes.sessions import router as sessions_router
 from app.modules.platform_controls.routes.ws import router as ws_router
 
@@ -47,6 +48,7 @@ router.include_router(catalog_router)
 router.include_router(cli_router)
 router.include_router(commands_router)
 router.include_router(desktop_router)
+router.include_router(diagnostics_router)
 router.include_router(sessions_router)
 router.include_router(ws_router)
 
