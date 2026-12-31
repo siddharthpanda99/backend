@@ -123,14 +123,39 @@ def get_skills() -> dict[str, Any]:
     response_model=dict[str, Any],
 )
 def agent_run(req: RunGoalRequest) -> dict[str, Any]:
+    import json
+    from datetime import datetime, timezone
+    from pathlib import Path
+
     from common_lib.modules.platform_controls.skills import run_goal
 
-    return run_goal(
+    result = run_goal(
         goal=req.goal,
         cwd=req.cwd,
         auto_confirm=req.auto_confirm,
         user_id=req.user_id,
     )
+    try:
+        log_path = (
+            Path(__file__).resolve().parents[6]
+            / ".antigrav-history"
+            / "playbook_runs.jsonl"
+        )
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "goal": req.goal,
+            "user_id": req.user_id,
+            "ok": result.get("ok"),
+            "completed": result.get("completed"),
+            "needs_confirmation": result.get("needs_confirmation"),
+            "steps_count": len(result.get("steps", [])),
+        }
+        with log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+    except Exception:
+        logger.debug("Could not append playbook run log", exc_info=True)
+    return result
 
 
 __all__ = ["router"]

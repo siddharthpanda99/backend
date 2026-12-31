@@ -328,21 +328,72 @@ wait_for_started_services() {
 }
 # === compose-helpers-end ===
 
-if [[ -z "${SKIP_CONTAINER}" ]]; then
-    start_compose "database" "db" "db" \
-        "$(resolve_compose_file "${DB_COMPOSE}" "db" "docker-compose.full.yml" || true)"
+# Infrastructure services — start Postgres (the only infra the API server needs).
+# MinIO and vLLM are intentionally NOT started here; start them manually if required.
+echo "[STARTUP] Checking Postgres..."
+CONTAINER_CMD=""
+if command -v docker >/dev/null 2>&1; then
+    CONTAINER_CMD="docker"
+elif command -v podman >/dev/null 2>&1; then
+    CONTAINER_CMD="podman"
+fi
 
-    start_compose "MinIO" "minio" "minio" \
-        "$(resolve_compose_file "${MINIO_COMPOSE}" "minio" "docker-compose.infra.yml" || true)"
+if [[ -z "${CONTAINER_CMD}" ]]; then
+    echo "[STARTUP WARN] Neither docker nor podman found on PATH — skipping Postgres start (the API may fail if it needs the database)."
+elif ! ${CONTAINER_CMD} ps -a --format '{{.Names}}' 2>/dev/null | grep -q "^nexus_db$"; then
+    # Container doesn't exist yet — create and start it.
+    echo "[STARTUP] Creating Postgres container 'nexus_db'..."
+    ${CONTAINER_CMD} run -d --name nexus_db \
+        -e POSTGRES_USER=nexus \
+        -e POSTGRES_PASSWORD=nexus_password \
+        -e POSTGRES_DB=nexus_db \
+        -p 5432:5432 \
+        -v nexus_db_data:/var/lib/postgresql/data \
+        nexus_db:latest >/dev/null 2>&1 || {
+        echo "[STARTUP WARN] Failed to create Postgres container — the API may fail to connect to the database."
+    }
+else
+    # Container exists (running or stopped) — start it.
+    echo "[STARTUP] Starting existing Postgres container 'nexus_db'..."
+    ${CONTAINER_CMD} start nexus_db >/dev/null 2>&1 || {
+        echo "[STARTUP WARN] Failed to start Postgres container — the API may fail to connect to the database."
+    }
+fi
 
-    start_compose "vLLM" "vllm" "vllm" \
-        "$(resolve_compose_file "${VLLM_COMPOSE}" "vllm" "docker-compose.vllm.yml" || true)"
-
-    wait_for_started_services
+# Wait for Postgres to accept connections.
+if [[ -n "${CONTAINER_CMD}" ]] && ${CONTAINER_CMD} ps --format '{{.Names}}' 2>/dev/null | grep -q "^nexus_db$"; then
+    echo "[STARTUP] Waiting for Postgres to be ready..."
+    waited=0
+    while [[ "${waited}" -lt 30 ]]; do
+        if ${CONTAINER_CMD} exec nexus_db pg_isready -U nexus -d nexus_db >/dev/null 2>&1; then
+            echo "[STARTUP] Postgres is ready."
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if [[ "${waited}" -ge 30 ]]; then
+        echo "[STARTUP WARN] Postgres not ready after 30s — the API may fail to connect to the database."
+    fi
 fi
 
 # --- 3. START THE API SERVER ---
 cd "$(dirname "${BASH_SOURCE[0]}")"
+
+# Kill any existing process holding port 8000 for a clean fresh restart.
+if command -v fuser >/dev/null 2>&1; then
+    if fuser 8000/tcp >/dev/null 2>&1; then
+        echo "[STARTUP] Port 8000 in use — killing existing process for a clean restart..."
+        fuser -k 8000/tcp >/dev/null 2>&1
+        sleep 2
+    fi
+elif command -v lsof >/dev/null 2>&1; then
+    if pid="$(lsof -t -i:8000 2>/dev/null)"; then
+        echo "[STARTUP] Port 8000 in use (pid ${pid}) — killing existing process for a clean restart..."
+        kill "${pid}" 2>/dev/null
+        sleep 2
+    fi
+fi
 
 echo "[STARTUP] Starting API server on :8000..."
 
@@ -354,19 +405,23 @@ BACKEND_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # "<Backend>/Python Libs/common_lib/src" — a near-empty tree (templates only),
 # so --reload never watched the real common_lib sources.
 COMMON_LIB_DIR="$(dirname "${BACKEND_DIR}")/Python Libs/common_lib/src"
-VENV_DIR="${BACKEND_DIR}/.venv"
+VENV_DIR="${BACKEND_DIR}/../../toolchains/backend/.venv"
 
-# Activate virtual environment
-# Idempotently bootstrap any missing isolated toolchain venvs from lockfiles.
-if [[ -x "${BACKEND_DIR}/../../scripts/bootstrap_toolchains.sh" ]]; then
-    "${BACKEND_DIR}/../../scripts/bootstrap_toolchains.sh"
+# Activate virtual environment — install deps on first run, reuse on subsequent runs.
+VENV_PY="${VENV_DIR}/bin/python"
+if [[ ! -x "${VENV_PY}" ]]; then
+    echo "[STARTUP] Virtual environment not found at ${VENV_DIR}; installing deps via toolchains/backend lockfile..."
+    python3 "${BACKEND_DIR}/../../scripts/venv_bootstrap.py" --only backend || {
+        echo "[STARTUP ERROR] Failed to bootstrap backend venv. Aborting." >&2
+        exit 1
+    }
 fi
 
 if [[ -f "${VENV_DIR}/bin/activate" ]]; then
-    echo "[STARTUP] Activating virtual environment..."
+    echo "[STARTUP] Activating virtual environment at ${VENV_DIR}..."
     source "${VENV_DIR}/bin/activate"
 else
-    echo "[STARTUP WARN] Virtual environment not found at ${VENV_DIR}/bin/activate"
+    echo "[STARTUP WARN] Virtual environment not found at ${VENV_DIR}/bin/activate after bootstrap — continuing with system python." >&2
 fi
 
 # Export PYTHONPATH

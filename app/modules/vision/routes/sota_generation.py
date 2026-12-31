@@ -725,7 +725,14 @@ def _coerce_definition(row: Any) -> Dict[str, Any]:
 
 
 def _comfy_hub_list_item(row: Any) -> Dict[str, Any]:
-    """Build the frontend list shape from one DB row (definition-first)."""
+    """Build the frontend list shape from one DB row (definition-first).
+
+    Additive passthrough (2026-12-30): ``metadata``, ``edges``, ``outputs``
+    and per-node ``inputs``/``properties`` are exposed alongside the original
+    keys so checkpoint/HITL-capable workflows (metadata.hitl.supported) can
+    drive a stage-strip UI. Existing fields/values are unchanged; generic
+    workflows simply gain the extra keys (frontend ignores unknown fields).
+    """
     data = _coerce_definition(row)
     workflow_id = str(getattr(row, "id", "") or data.get("id") or "")
     raw_nodes = data.get("nodes") or []
@@ -742,6 +749,8 @@ def _comfy_hub_list_item(row: Any) -> Dict[str, Any]:
                         or f"Step {idx + 1}"
                     ),
                     "type": str(n.get("type") or n.get("node_type") or "node"),
+                    "inputs": n.get("inputs") or {},
+                    "properties": n.get("properties") or {},
                 }
             )
     fallback_name = (
@@ -759,6 +768,29 @@ def _comfy_hub_list_item(row: Any) -> Dict[str, Any]:
         or {},
         "node_count": len(raw_nodes),
         "nodes": node_list,
+        "metadata": {
+            **(data.get("metadata") or {}),
+            **(
+                {
+                    "taxonomy": (getattr(row, "metadata_json", None) or {}).get(
+                        "taxonomy"
+                    )
+                }
+                if isinstance(getattr(row, "metadata_json", None), dict)
+                and (getattr(row, "metadata_json", {}) or {}).get("taxonomy")
+                is not None
+                and not (data.get("metadata") or {}).get("taxonomy")
+                else {}
+            ),
+        },
+        "edges": data.get("edges") or [],
+        "outputs": data.get("outputs") or {},
+        # Taxonomy passthrough (2026-12-30): row columns, additive. The
+        # frontend filter row derives domain/subject/collections from
+        # metadata_json.taxonomy (merged into metadata below when the row
+        # carries it and the definition itself has no metadata.taxonomy).
+        "category": getattr(row, "category", None) or data.get("category") or None,
+        "tags": getattr(row, "tags", None) or data.get("tags") or [],
     }
 
 
@@ -1017,6 +1049,197 @@ async def run_comfy_hub_workflow_stream(
                     "message": "GPU lock is currently held by another workflow run.",
                 }
             )
+            return
+
+        # Checkpoint image->3D workflow: execution is the three_d checkpoint
+        # session machinery, NOT the static isolated runner below. The YAML
+        # is the card/parameter contract; session stages map 1:1 to YAML
+        # node ids (cutout/shape/mesh_cleanup/detail/texture/texture_refine/
+        # rig/animate). Modes (execution_mode override, default checkpointed):
+        #   checkpointed -> run stage 1, emit terminal `hitl_paused`; the
+        #     frontend then drives POST /three-d/pipeline/{id}/approve|redo.
+        #   unified -> auto-approve loop server-side, SSE per stage.
+        # GPU lock semantics above apply unchanged (lock held for the whole
+        # stream; released in the finally below / outer finally).
+        async def _checkpoint_stream():
+            from common_lib.modules.three_d.checkpoint_pipeline import (
+                approve_stage as _ck_approve,
+            )
+            from common_lib.modules.three_d.checkpoint_pipeline import (
+                start_session as _ck_start,
+            )
+
+            ov = dict(body.overrides or {})
+            image_path = str(ov.get("image_path") or "").strip()
+            mode = str(ov.get("execution_mode") or "checkpointed").strip().lower()
+            if not image_path:
+                yield {
+                    "event": "error",
+                    "workflow": fname,
+                    "message": "image_path override is required for the checkpoint pipeline",
+                }
+                return
+            if mode not in ("checkpointed", "unified"):
+                yield {
+                    "event": "error",
+                    "workflow": fname,
+                    "message": f"unknown execution_mode {mode!r} (checkpointed|unified)",
+                }
+                return
+            yield {
+                "event": "started",
+                "workflow": fname,
+                "execution_mode": mode,
+                "checkpoint": True,
+            }
+            params: Dict[str, Any] = {
+                "subject_type": str(ov.get("subject_type") or "auto"),
+            }
+            try:
+                sess = await asyncio.to_thread(_ck_start, image_path, params)
+            except Exception as exc:  # noqa: BLE001
+                yield {
+                    "event": "error",
+                    "workflow": fname,
+                    "stage": "cutout",
+                    "message": f"checkpoint start failed: {exc}",
+                }
+                return
+
+            def _stage_line(s: Dict[str, Any]) -> Dict[str, Any]:
+                return {
+                    "id": s.get("id"),
+                    "label": s.get("label"),
+                    "status": s.get("status"),
+                    "output_url": s.get("output_url"),
+                }
+
+            def _current(sdict: Dict[str, Any]):
+                for s in sdict.get("stages") or []:
+                    if s.get("id") == sdict.get("current_stage"):
+                        return s
+                return None
+
+            cur = _current(sess)
+            stage_index = next(
+                (
+                    i
+                    for i, s in enumerate(sess.get("stages") or [])
+                    if cur and s.get("id") == cur.get("id")
+                ),
+                0,
+            )
+            if cur is not None and cur.get("status") == "failed":
+                yield {
+                    "event": "error",
+                    "workflow": fname,
+                    "session_id": sess.get("session_id"),
+                    "stage": cur.get("id"),
+                    "message": str(cur.get("error") or "stage failed")[:800],
+                }
+                return
+            yield {
+                "event": "stage_completed",
+                "workflow": fname,
+                "session_id": sess.get("session_id"),
+                "stage": (cur or {}).get("id"),
+                "stage_index": stage_index,
+                "output_url": sess.get("stage_output_url"),
+                "output_path": (cur or {}).get("output_path"),
+            }
+            if mode == "checkpointed":
+                yield {
+                    "event": "hitl_paused",
+                    "workflow": fname,
+                    "session_id": sess.get("session_id"),
+                    "stage": (cur or {}).get("id"),
+                    "stage_index": stage_index,
+                    "output_url": sess.get("stage_output_url"),
+                    "stages": [_stage_line(s) for s in sess.get("stages") or []],
+                    "metrics": (cur or {}).get("metrics"),
+                    "execution_mode": mode,
+                }
+                return
+            # unified: auto-approve loop over the same session machinery.
+            for _ in range(20):
+                if sess.get("status") == "complete":
+                    break
+                cur = _current(sess)
+                if cur is None:
+                    break
+                cur_id = str(cur.get("id"))
+                next_params: Dict[str, Any] = {}
+                if cur_id == "mesh_cleanup":
+                    next_params = {"enable_detail": bool(ov.get("enable_detail"))}
+                elif cur_id == "rig":
+                    next_params = {
+                        "animate_enabled": bool(ov.get("enable_animation")),
+                        "animate_mode": "procedural_walk",
+                    }
+                try:
+                    sess = await asyncio.to_thread(
+                        _ck_approve, sess.get("session_id"), cur_id, next_params or None
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    yield {
+                        "event": "error",
+                        "workflow": fname,
+                        "session_id": sess.get("session_id"),
+                        "stage": cur_id,
+                        "message": f"approve failed at stage {cur_id}: {exc}",
+                    }
+                    return
+                cur = _current(sess)
+                if cur is not None and cur.get("status") == "failed":
+                    yield {
+                        "event": "error",
+                        "workflow": fname,
+                        "session_id": sess.get("session_id"),
+                        "stage": cur.get("id"),
+                        "message": str(cur.get("error") or "stage failed")[:800],
+                    }
+                    return
+                yield {
+                    "event": "stage_completed",
+                    "workflow": fname,
+                    "session_id": sess.get("session_id"),
+                    "stage": cur_id,
+                    "next_stage": (cur or {}).get("id"),
+                    "output_url": sess.get("stage_output_url"),
+                    "output_path": (cur or {}).get("output_path"),
+                }
+                if sess.get("status") == "complete":
+                    break
+            outputs = {
+                str(s.get("id")): s.get("output_url")
+                for s in sess.get("stages") or []
+                if s.get("output_url")
+            }
+            final_url = (
+                outputs.get("animate")
+                or outputs.get("rig")
+                or sess.get("stage_output_url")
+            )
+            yield {
+                "event": "completed",
+                "workflow": fname,
+                "session_id": sess.get("session_id"),
+                "execution_mode": mode,
+                "outputs": outputs,
+                "output_url": final_url,
+                "output_path": (cur or {}).get("output_path"),
+            }
+
+        if workflow_id == "comfy_hub_image_to_3d_checkpoint":
+            try:
+                async for _payload in _checkpoint_stream():
+                    yield _sse(_payload)
+            finally:
+                if lock_acquired:
+                    try:
+                        os.remove(_GPU_LOCK_PATH)
+                    except OSError:
+                        pass
             return
 
         result_box: Dict[str, Any] = {"done": False, "error": None, "image_b64": None}
