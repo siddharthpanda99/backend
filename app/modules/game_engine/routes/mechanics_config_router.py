@@ -168,8 +168,109 @@ from common_lib.modules.game_engine.mechanics.water_quality.config_schema import
 from common_lib.modules.game_engine.mechanics.water_quality.presets import list_water_quality_presets
 from common_lib.modules.game_engine.mechanics.world_dynamics.config_schema import WorldDynamicsConfig
 from common_lib.modules.game_engine.mechanics.world_dynamics.presets import list_world_dynamics_presets
+from common_lib.modules.game_engine.mechanics.survival.engine import SurvivalEngine
+from common_lib.modules.game_engine.mechanics.medical.engine import MedicalEngine
+from common_lib.modules.game_engine.mechanics.combat.engine import CombatEngine
+from common_lib.modules.game_engine.mechanics.stealth.engine import StealthEngine
+from common_lib.modules.game_engine.mechanics.detective.engine import DetectiveEngine
+from common_lib.modules.game_engine.mechanics.law.engine import LawEngine
+from common_lib.modules.game_engine.mechanics.economy.engine import EconomyEngine
+from common_lib.modules.game_engine.mechanics.factions.engine import FactionsEngine
+from common_lib.modules.game_engine.mechanics.quests.engine import QuestsEngine
+from common_lib.modules.game_engine.mechanics.crafting.engine import CraftingEngine
+from common_lib.modules.game_engine.mechanics.inventory.engine import InventoryEngine
+from common_lib.modules.game_engine.mechanics.magic.engine import MagicEngine
+from common_lib.modules.game_engine.mechanics.mining.engine import MiningEngine
+from common_lib.modules.game_engine.mechanics.settlement.engine import SettlementEngine
+from common_lib.modules.game_engine.mechanics.farming.engine import FarmingEngine
+from common_lib.modules.game_engine.mechanics.vehicles.engine import VehiclesEngine
+from common_lib.modules.game_engine.mechanics.sailing.engine import SailingEngine
+from common_lib.modules.game_engine.mechanics.time.engine import TimeEngine
+from common_lib.modules.game_engine.mechanics.environment.engine import EnvironmentEngine
+from common_lib.modules.game_engine.mechanics.social.engine import SocialEngine
+from common_lib.modules.game_engine.mechanics.nemesis.engine import NemesisEngine
+from common_lib.modules.game_engine.mechanics.llm_dialogue.engine import LlmDialogueEngine
+from common_lib.modules.game_engine.mechanics.destruction.engine import DestructionEngine
+from common_lib.modules.game_engine.mechanics.security.engine import SecurityEngine
+from common_lib.modules.game_engine.mechanics.psych.engine import PsychEngine
+from common_lib.modules.game_engine.mechanics.infection.engine import InfectionEngine
+from common_lib.modules.game_engine.mechanics.hunting.engine import HuntingEngine
+from common_lib.modules.game_engine.mechanics.crowd.engine import CrowdEngine
+from common_lib.modules.game_engine.mechanics.equipment.engine import EquipmentEngine
+from common_lib.modules.game_engine.mechanics.loot.engine import LootEngine
+from common_lib.modules.game_engine.mechanics.ai_agents.engine import AiAgentsEngine
+from common_lib.modules.game_engine.mechanics.rpg.engine import RpgEngine
+from common_lib.modules.game_engine.mechanics.builds.engine import BuildsEngine
+from common_lib.modules.game_engine.mechanics.traversal.engine import TraversalEngine
+from common_lib.modules.game_engine.mechanics.minigames.engine import MinigamesEngine
+from common_lib.modules.game_engine.mechanics.animation.engine import AnimationEngine
+from common_lib.modules.game_engine.mechanics.assets.engine import AssetsEngine
+from common_lib.modules.game_engine.mechanics.camera.engine import CameraEngine
+from common_lib.modules.game_engine.mechanics.capability.engine import CapabilityEngine
+from common_lib.modules.game_engine.mechanics.character.engine import CharacterEngine
+from common_lib.modules.game_engine.mechanics.chronic.engine import ChronicEngine
+from common_lib.modules.game_engine.mechanics.collaboration.engine import CollaborationEngine
+from common_lib.modules.game_engine.mechanics.cosmetics.engine import CosmeticsEngine
+from common_lib.modules.game_engine.mechanics.creatures.engine import CreaturesEngine
+from common_lib.modules.game_engine.mechanics.disease.engine import DiseaseEngine
+from common_lib.modules.game_engine.mechanics.dishonored.engine import DishonoredEngine
+from common_lib.modules.game_engine.mechanics.ecs.engine import EcsEngine
+from common_lib.modules.game_engine.mechanics.editor.engine import EditorEngine
+from common_lib.modules.game_engine.mechanics.epidemic.engine import EpidemicEngine
 
 router = APIRouter(prefix="/game-engine/mechanics/config", tags=["game_engine_mechanics_config"])
+
+_ENGINE_CLASSES: dict[str, type[Any]] = {
+    "survival": SurvivalEngine,
+    "medical": MedicalEngine,
+    "combat": CombatEngine,
+    "stealth": StealthEngine,
+    "detective": DetectiveEngine,
+    "law": LawEngine,
+    "economy": EconomyEngine,
+    "factions": FactionsEngine,
+    "quests": QuestsEngine,
+    "crafting": CraftingEngine,
+    "inventory": InventoryEngine,
+    "magic": MagicEngine,
+    "mining": MiningEngine,
+    "settlement": SettlementEngine,
+    "farming": FarmingEngine,
+    "vehicles": VehiclesEngine,
+    "sailing": SailingEngine,
+    "time": TimeEngine,
+    "environment": EnvironmentEngine,
+    "social": SocialEngine,
+    "nemesis": NemesisEngine,
+    "llm_dialogue": LlmDialogueEngine,
+    "destruction": DestructionEngine,
+    "security": SecurityEngine,
+    "psych": PsychEngine,
+    "infection": InfectionEngine,
+    "hunting": HuntingEngine,
+    "crowd": CrowdEngine,
+    "equipment": EquipmentEngine,
+    "loot": LootEngine,
+    "ai_agents": AiAgentsEngine,
+    "rpg": RpgEngine,
+    "builds": BuildsEngine,
+    "traversal": TraversalEngine,
+    "minigames": MinigamesEngine,
+    "animation": AnimationEngine,
+    "assets": AssetsEngine,
+    "camera": CameraEngine,
+    "capability": CapabilityEngine,
+    "character": CharacterEngine,
+    "chronic": ChronicEngine,
+    "collaboration": CollaborationEngine,
+    "cosmetics": CosmeticsEngine,
+    "creatures": CreaturesEngine,
+    "disease": DiseaseEngine,
+    "dishonored": DishonoredEngine,
+    "ecs": EcsEngine,
+    "editor": EditorEngine,
+    "epidemic": EpidemicEngine,
+}
 
 _SCHEMA_CLASSES: dict[str, type[BaseModel]] = {
     "world_host": WorldHostConfig,
@@ -1211,3 +1312,70 @@ async def delete_instance(instance_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Instance {instance_id} not found")
     del _INSTANCES[instance_id]
     return {"status": "deleted", "id": instance_id}
+
+
+class SimulatePayload(BaseModel):
+    config_json: dict[str, Any] = Field(default_factory=dict)
+    scenario: str | None = None
+    action: str | None = None
+    action_payload: dict[str, Any] = Field(default_factory=dict)
+    state: dict[str, Any] | None = None
+    ticks: int = Field(default=1, ge=1, le=500)
+    dt: float = Field(default=1.0, gt=0.0, le=86400.0)
+    inputs: dict[str, Any] = Field(default_factory=dict)
+
+
+@router.get("/blueprints/{blueprint_id}/scenarios")
+async def list_blueprint_scenarios(blueprint_id: str) -> dict[str, Any]:
+    engine_cls = _ENGINE_CLASSES.get(blueprint_id)
+    if not engine_cls:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No standalone simulation engine registered for blueprint '{blueprint_id}'",
+        )
+    schema_cls = _SCHEMA_CLASSES[blueprint_id]
+    engine = engine_cls(schema_cls())
+    scenarios = engine.list_scenarios() if hasattr(engine, "list_scenarios") else []
+    return {"blueprint_id": blueprint_id, "scenarios": scenarios, "total": len(scenarios)}
+
+
+@router.post("/blueprints/{blueprint_id}/simulate")
+async def simulate_blueprint(blueprint_id: str, payload: SimulatePayload) -> dict[str, Any]:
+    engine_cls = _ENGINE_CLASSES.get(blueprint_id)
+    if not engine_cls:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No standalone simulation engine registered for blueprint '{blueprint_id}'",
+        )
+    schema_cls = _SCHEMA_CLASSES[blueprint_id]
+    cfg = schema_cls.model_validate(payload.config_json)
+    engine = engine_cls(cfg)
+
+    if payload.scenario:
+        result = engine.run_scenario(payload.scenario)
+        return {"blueprint_id": blueprint_id, "mode": "scenario", "scenario": payload.scenario, "result": result}
+
+    state = payload.state if payload.state is not None else engine.initial_state()
+    events: list[dict[str, Any]] = []
+    metrics: dict[str, Any] = {}
+
+    if payload.action:
+        out = engine.apply_action(state, payload.action, payload.action_payload)
+        state = out["state"]
+        events.extend(out.get("events", []))
+        metrics = out.get("metrics", {})
+    else:
+        for _ in range(payload.ticks):
+            out = engine.step(state, payload.dt, payload.inputs)
+            state = out["state"]
+            events.extend(out.get("events", []))
+            metrics = out.get("metrics", {})
+
+    return {
+        "blueprint_id": blueprint_id,
+        "mode": "action" if payload.action else "step",
+        "ticks_run": 0 if payload.action else payload.ticks,
+        "state": state,
+        "events": events,
+        "metrics": metrics,
+    }
