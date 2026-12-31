@@ -228,6 +228,12 @@ def _authz_router():
     return authz_full_router
 
 
+def _rbac_router():
+    from app.modules.rbac.routes.router import router
+
+    return router
+
+
 def _sota_router():
     from app.modules.sota.routes import router
 
@@ -1201,7 +1207,12 @@ def register_routers(
         return router
 
     def _world_dynamics_router():
-        from app.modules.game_engine.routes import router
+        from app.modules.game_engine.routes.router import router
+
+        return router
+
+    def _mechanics_config_router():
+        from app.modules.game_engine.routes.mechanics_config_router import router
 
         return router
 
@@ -2629,6 +2640,14 @@ def register_routers(
             "flag": "WORLD_DYNAMICS_ENABLED",
         },
         {
+            "router": _mechanics_config_router,
+            "name": "game_engine_mechanics_config",
+            "prefix": "",
+            "tags": ["Game Mechanics Config"],
+            "auth": True,
+            "module": "game_engine",
+        },
+        {
             "router": _video_processing_router,
             "prefix": "/video-processing",
             "tags": ["Video Generation"],
@@ -3650,6 +3669,14 @@ def register_routers(
             "tags": ["Authorization — Agentic RBAC"],
             "auth": True,
             "module": "authorization",
+        },
+        # ── RBAC ───────────────────────────────────────────────────
+        {
+            "router": _rbac_router,
+            "prefix": "/rbac",
+            "tags": ["RBAC"],
+            "auth": True,
+            "module": "rbac",
         },
         # ── Team ───────────────────────────────────────────────────
         {

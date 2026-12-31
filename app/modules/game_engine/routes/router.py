@@ -585,19 +585,3 @@ def get_feature_flags() -> dict[str, Any]:
     flag logic.
     """
     return {"WORLD_DYNAMICS_ENABLED": WORLD_DYNAMICS_ENABLED.is_enabled()}
-
-
-# ----------------------------------------------------------------------
-# Feature flags
-# ----------------------------------------------------------------------
-
-
-@router.get("/flags")
-def get_feature_flags() -> dict[str, Any]:
-    """Return feature flag state for the frontend.
-
-    Returns the current state of WORLD_DYNAMICS_ENABLED so the frontend
-    can gate UI behavior without reading localStorage or duplicating
-    flag logic.
-    """
-    return {"WORLD_DYNAMICS_ENABLED": WORLD_DYNAMICS_ENABLED.is_enabled()}
