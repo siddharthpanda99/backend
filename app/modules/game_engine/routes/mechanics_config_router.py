@@ -217,6 +217,34 @@ from common_lib.modules.game_engine.mechanics.dishonored.engine import Dishonore
 from common_lib.modules.game_engine.mechanics.ecs.engine import EcsEngine
 from common_lib.modules.game_engine.mechanics.editor.engine import EditorEngine
 from common_lib.modules.game_engine.mechanics.epidemic.engine import EpidemicEngine
+from common_lib.modules.game_engine.mechanics.logistics.engine import LogisticsEngine
+from common_lib.modules.game_engine.mechanics.sensors.engine import SensorsEngine
+from common_lib.modules.game_engine.mechanics.debug_tooling.engine import DebugToolingEngine
+from common_lib.modules.game_engine.mechanics.repro.engine import ReproEngine
+from common_lib.modules.game_engine.mechanics.cosmos_space.engine import CosmosSpaceEngine
+from common_lib.modules.game_engine.mechanics.equipment_slots.engine import EquipmentSlotsEngine
+from common_lib.modules.game_engine.mechanics.events.engine import EventsEngine
+from common_lib.modules.game_engine.mechanics.exposure.engine import ExposureEngine
+from common_lib.modules.game_engine.mechanics.field_fabrication.engine import FieldFabricationEngine
+from common_lib.modules.game_engine.mechanics.food_composition.engine import FoodCompositionEngine
+from common_lib.modules.game_engine.mechanics.habitats.engine import HabitatsEngine
+from common_lib.modules.game_engine.mechanics.hazard_dose.engine import HazardDoseEngine
+from common_lib.modules.game_engine.mechanics.host.engine import WorldHostEngine
+from common_lib.modules.game_engine.mechanics.immunity.engine import ImmunityEngine
+from common_lib.modules.game_engine.mechanics.live_ops.engine import LiveOpsEngine
+from common_lib.modules.game_engine.mechanics.localization.engine import LocalizationEngine
+from common_lib.modules.game_engine.mechanics.mods.engine import ModsEngine
+from common_lib.modules.game_engine.mechanics.morale.engine import MoraleEngine
+from common_lib.modules.game_engine.mechanics.multiplayer.engine import MultiplayerEngine
+from common_lib.modules.game_engine.mechanics.npc_identity.engine import NpcIdentityEngine
+from common_lib.modules.game_engine.mechanics.perf_budgets.engine import PerfBudgetsEngine
+from common_lib.modules.game_engine.mechanics.physics.engine import PhysicsEngine
+from common_lib.modules.game_engine.mechanics.save.engine import SaveEngine
+from common_lib.modules.game_engine.mechanics.scene.engine import SceneEngine
+from common_lib.modules.game_engine.mechanics.ui.engine import UiEngine
+from common_lib.modules.game_engine.mechanics.vfx.engine import VfxEngine
+from common_lib.modules.game_engine.mechanics.water_quality.engine import WaterQualityEngine
+from common_lib.modules.game_engine.mechanics.world_dynamics.engine import WorldDynamicsEngine
 
 router = APIRouter(prefix="/game-engine/mechanics/config", tags=["game_engine_mechanics_config"])
 
@@ -270,6 +298,34 @@ _ENGINE_CLASSES: dict[str, type[Any]] = {
     "ecs": EcsEngine,
     "editor": EditorEngine,
     "epidemic": EpidemicEngine,
+    "logistics": LogisticsEngine,
+    "sensors": SensorsEngine,
+    "debug_tooling": DebugToolingEngine,
+    "repro": ReproEngine,
+    "cosmos_space": CosmosSpaceEngine,
+    "equipment_slots": EquipmentSlotsEngine,
+    "events": EventsEngine,
+    "exposure": ExposureEngine,
+    "field_fabrication": FieldFabricationEngine,
+    "food_composition": FoodCompositionEngine,
+    "habitats": HabitatsEngine,
+    "hazard_dose": HazardDoseEngine,
+    "world_host": WorldHostEngine,
+    "immunity": ImmunityEngine,
+    "live_ops": LiveOpsEngine,
+    "localization": LocalizationEngine,
+    "mods": ModsEngine,
+    "morale": MoraleEngine,
+    "multiplayer": MultiplayerEngine,
+    "npc_identity": NpcIdentityEngine,
+    "perf_budgets": PerfBudgetsEngine,
+    "physics": PhysicsEngine,
+    "save": SaveEngine,
+    "scene": SceneEngine,
+    "ui": UiEngine,
+    "vfx": VfxEngine,
+    "water_quality": WaterQualityEngine,
+    "world_dynamics": WorldDynamicsEngine,
 }
 
 _SCHEMA_CLASSES: dict[str, type[BaseModel]] = {
